@@ -931,58 +931,35 @@ pub fn run() {
 
             #[cfg(target_os = "windows")]
             {
-                let (wake, woken) = std::sync::mpsc::channel();
+                let (shortcut_sender, shortcuts) =
+                    std::sync::mpsc::channel::<text_inserter::Shortcut>();
                 let (monitor_wake, monitor_woken) = std::sync::mpsc::channel::<()>();
                 std::thread::spawn(move || {
-                    text_inserter::install_input_hooks(wake, monitor_wake)
+                    text_inserter::install_input_hooks(shortcut_sender, monitor_wake)
                 });
 
-                // Sleeps until the hook thread reports a shortcut, so an idle
-                // app does no work here.
+                // Handles each shortcut in the order the keys were pressed,
+                // sleeping until the hook thread sends one, so an idle app
+                // does no work here.
                 let shortcut_handle = app.handle().clone();
                 std::thread::spawn(move || {
-                    let mut last_hook_log = std::time::Instant::now();
-                    let mut last_hook_event = String::new();
-                    while woken.recv().is_ok() {
-                        // One key press can send several wake-ups; the flags
-                        // below already hold all of them.
-                        while woken.try_recv().is_ok() {}
-                        let should_start = text_inserter::take_press_to_talk_start();
-                        let should_stop = text_inserter::take_press_to_talk_stop();
-                        let should_toggle = text_inserter::take_toggle_recording();
-                        let debug_events = text_inserter::take_debug_events();
-                        if debug_events != 0 {
-                            let desc = text_inserter::describe_debug_events(debug_events);
-                            let now = std::time::Instant::now();
-                            let event_changed = desc != last_hook_event;
-                            let throttle_elapsed = now.duration_since(last_hook_log).as_secs() >= 3;
-                            if event_changed || throttle_elapsed {
-                                debug_log_line(
-                                    "hook",
-                                    &format!(
-                                        "events={} start_pending={} stop_pending={} toggle_pending={}",
-                                        desc, should_start, should_stop, should_toggle
-                                    ),
-                                );
-                                last_hook_log = now;
-                                last_hook_event = desc;
+                    use text_inserter::Shortcut;
+                    for shortcut in shortcuts {
+                        debug_log_line("shortcut", &format!("{shortcut:?}"));
+                        match shortcut {
+                            Shortcut::HoldStart => {
+                                text_inserter::track_foreground();
+                                reveal_window(&shortcut_handle, OverlayRevealIntent::Passive);
+                                let _ = shortcut_handle.emit("press-to-talk-start", ());
                             }
-                        }
-                        if should_start {
-                            debug_log_line("shortcut", "emit press-to-talk-start");
-                            text_inserter::track_foreground();
-                            reveal_window(&shortcut_handle, OverlayRevealIntent::Passive);
-                            let _ = shortcut_handle.emit("press-to-talk-start", ());
-                        }
-                        if should_stop {
-                            debug_log_line("shortcut", "emit press-to-talk-stop");
-                            let _ = shortcut_handle.emit("press-to-talk-stop", ());
-                        }
-                        if should_toggle {
-                            debug_log_line("shortcut", "emit toggle-recording");
-                            text_inserter::track_foreground();
-                            reveal_window(&shortcut_handle, OverlayRevealIntent::Passive);
-                            let _ = shortcut_handle.emit("toggle-recording", ());
+                            Shortcut::HoldStop { .. } => {
+                                let _ = shortcut_handle.emit("press-to-talk-stop", ());
+                            }
+                            Shortcut::Toggle => {
+                                text_inserter::track_foreground();
+                                reveal_window(&shortcut_handle, OverlayRevealIntent::Passive);
+                                let _ = shortcut_handle.emit("toggle-recording", ());
+                            }
                         }
                     }
                 });

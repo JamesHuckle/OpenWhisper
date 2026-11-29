@@ -19,7 +19,7 @@ use openwhisper_core::paste_target::{
 use openwhisper_core::sync::lock;
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -59,18 +59,15 @@ static CTRL_HELD: AtomicBool = AtomicBool::new(false);
 static HOLD_TO_TALK_ENABLED: AtomicBool = AtomicBool::new(true);
 static PRESS_TO_TALK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SPACE_SWALLOWED: AtomicBool = AtomicBool::new(false);
-static PRESS_TO_TALK_START: AtomicBool = AtomicBool::new(false);
-static PRESS_TO_TALK_STOP: AtomicBool = AtomicBool::new(false);
-static TOGGLE_RECORDING: AtomicBool = AtomicBool::new(false);
-static DEBUG_EVENT_BITS: AtomicU32 = AtomicU32::new(0);
 /// Counts the keys the user presses and clicks outside OpenWhisper. A
 /// session remembers the count its last check accepted, so a key pressed
 /// while a piece is being typed is still seen at the next check.
 static USER_INPUT_COUNT: AtomicU64 = AtomicU64::new(0);
 static SESSION: Mutex<Option<PasteSession>> = Mutex::new(None);
-/// Wakes the dispatcher thread in `run()` when a shortcut flag is set.
-/// Nothing polls the flags.
-static DISPATCHER_WAKE: OnceLock<Sender<()>> = OnceLock::new();
+/// Carries each Ctrl+Space action to the dispatcher thread in `run()`, in
+/// the order the keys were pressed, so a quick release and re-press is
+/// never reversed or merged.
+static SHORTCUTS: OnceLock<Sender<Shortcut>> = OnceLock::new();
 /// The monitor the cursor was last seen on (0 between displays).
 static LAST_CURSOR_MONITOR: AtomicIsize = AtomicIsize::new(0);
 /// Wakes the thread in `run()` that moves the pill when the cursor enters
@@ -86,27 +83,16 @@ struct PasteSession {
     input_seen: u64,
 }
 
-const DBG_CTRL_DOWN: u32 = 1 << 0;
-const DBG_CTRL_UP: u32 = 1 << 1;
-const DBG_SPACE_DOWN: u32 = 1 << 2;
-const DBG_SPACE_REPEAT: u32 = 1 << 3;
-const DBG_SPACE_UP: u32 = 1 << 4;
-const DBG_START_FLAG: u32 = 1 << 5;
-const DBG_STOP_BY_CTRL: u32 = 1 << 6;
-const DBG_STOP_BY_SPACE: u32 = 1 << 7;
-const DBG_TOGGLE_FLAG: u32 = 1 << 8;
-/// The name each debug bit has in the log, in log order.
-const DEBUG_EVENT_NAMES: [(u32, &str); 9] = [
-    (DBG_CTRL_DOWN, "ctrl_down"),
-    (DBG_CTRL_UP, "ctrl_up"),
-    (DBG_SPACE_DOWN, "space_down"),
-    (DBG_SPACE_REPEAT, "space_repeat"),
-    (DBG_SPACE_UP, "space_up"),
-    (DBG_START_FLAG, "start_flag"),
-    (DBG_STOP_BY_CTRL, "stop_flag_ctrl_up"),
-    (DBG_STOP_BY_SPACE, "stop_flag_space_up"),
-    (DBG_TOGGLE_FLAG, "toggle_flag"),
-];
+/// A Ctrl+Space action seen by the keyboard hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    /// Ctrl+Space went down with hold-to-talk on.
+    HoldStart,
+    /// The held Space (`by_space`) or Ctrl was released.
+    HoldStop { by_space: bool },
+    /// Ctrl+Space went down with hold-to-talk off.
+    Toggle,
+}
 
 /// Ctrl+V is only queued: the target reads the clipboard when it handles
 /// the key, and browsers read it on another thread a moment later.
@@ -147,12 +133,6 @@ fn focused_control(hwnd: isize) -> isize {
         info.hwndFocus.0 as isize
     } else {
         0
-    }
-}
-
-fn wake_dispatcher() {
-    if let Some(wake) = DISPATCHER_WAKE.get() {
-        let _ = wake.send(());
     }
 }
 
@@ -214,36 +194,8 @@ fn process_name(pid: u32) -> Option<String> {
         .map(|f| f.strip_suffix(".exe").unwrap_or(f).to_string())
 }
 
-/// Returns `true` once when press-to-talk should start.
-pub fn take_press_to_talk_start() -> bool {
-    PRESS_TO_TALK_START.swap(false, Ordering::SeqCst)
-}
-
-/// Returns `true` once when press-to-talk should stop.
-pub fn take_press_to_talk_stop() -> bool {
-    PRESS_TO_TALK_STOP.swap(false, Ordering::SeqCst)
-}
-
-/// Returns `true` once when Ctrl+Space should toggle recording.
-pub fn take_toggle_recording() -> bool {
-    TOGGLE_RECORDING.swap(false, Ordering::SeqCst)
-}
-
 pub fn set_hold_to_talk_enabled(enabled: bool) {
     HOLD_TO_TALK_ENABLED.store(enabled, Ordering::SeqCst);
-}
-
-pub fn take_debug_events() -> u32 {
-    DEBUG_EVENT_BITS.swap(0, Ordering::SeqCst)
-}
-
-pub fn describe_debug_events(bits: u32) -> String {
-    DEBUG_EVENT_NAMES
-        .iter()
-        .filter(|(bit, _)| bits & bit != 0)
-        .map(|(_, name)| *name)
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 // ----- Checking the locked target before a write -----
@@ -615,16 +567,15 @@ fn note_user_input() {
     }
 }
 
-/// Notes a Ctrl or Space event for the debug log and wakes the dispatcher,
-/// which then reads the shortcut flags set just before.
-fn record_key_event(bit: u32) {
-    DEBUG_EVENT_BITS.fetch_or(bit, Ordering::SeqCst);
-    wake_dispatcher();
+fn send_shortcut(shortcut: Shortcut) {
+    if let Some(shortcuts) = SHORTCUTS.get() {
+        let _ = shortcuts.send(shortcut);
+    }
 }
 
 // The hook procs must stay extremely small to avoid Windows timing them
-// out. They only flip atomics, wake the dispatcher and swallow Space while
-// the Ctrl+Space gesture is active.
+// out. They only flip atomics, send shortcuts to the dispatcher and swallow
+// Space while the Ctrl+Space gesture is active.
 unsafe extern "system" fn ll_keyboard_proc(
     n_code: i32,
     w_param: WPARAM,
@@ -644,43 +595,34 @@ unsafe extern "system" fn ll_keyboard_proc(
                 VK_CONTROL | VK_LCONTROL | VK_RCONTROL => {
                     if down {
                         CTRL_HELD.store(true, Ordering::SeqCst);
-                        record_key_event(DBG_CTRL_DOWN);
                     } else if up {
                         CTRL_HELD.store(false, Ordering::SeqCst);
-                        record_key_event(DBG_CTRL_UP);
                         if PRESS_TO_TALK_ACTIVE.swap(false, Ordering::SeqCst) {
-                            PRESS_TO_TALK_STOP.store(true, Ordering::SeqCst);
-                            record_key_event(DBG_STOP_BY_CTRL);
+                            send_shortcut(Shortcut::HoldStop { by_space: false });
                         }
                     }
                 }
                 VK_SPACE => {
                     // Check repeat first: if we're already in press-to-talk, subsequent downs are key repeat
                     if SPACE_SWALLOWED.load(Ordering::SeqCst) && down {
-                        record_key_event(DBG_SPACE_REPEAT);
                         return LRESULT(1);
                     }
 
                     if down && CTRL_HELD.load(Ordering::SeqCst) {
                         SPACE_SWALLOWED.store(true, Ordering::SeqCst);
-                        record_key_event(DBG_SPACE_DOWN);
                         if HOLD_TO_TALK_ENABLED.load(Ordering::SeqCst) {
                             if !PRESS_TO_TALK_ACTIVE.swap(true, Ordering::SeqCst) {
-                                PRESS_TO_TALK_START.store(true, Ordering::SeqCst);
-                                record_key_event(DBG_START_FLAG);
+                                send_shortcut(Shortcut::HoldStart);
                             }
                         } else {
-                            TOGGLE_RECORDING.store(true, Ordering::SeqCst);
-                            record_key_event(DBG_TOGGLE_FLAG);
+                            send_shortcut(Shortcut::Toggle);
                         }
                         return LRESULT(1);
                     }
 
                     if SPACE_SWALLOWED.swap(false, Ordering::SeqCst) && up {
-                        record_key_event(DBG_SPACE_UP);
                         if PRESS_TO_TALK_ACTIVE.swap(false, Ordering::SeqCst) {
-                            PRESS_TO_TALK_STOP.store(true, Ordering::SeqCst);
-                            record_key_event(DBG_STOP_BY_SPACE);
+                            send_shortcut(Shortcut::HoldStop { by_space: true });
                         }
                         return LRESULT(1);
                     }
@@ -757,12 +699,12 @@ unsafe extern "system" fn focus_event_proc(
 }
 
 /// Installs the low-level keyboard and mouse hooks and the focus-change
-/// hooks, then runs a blocking message pump. `wake` is signalled whenever
-/// a shortcut flag is set, and `monitor_wake` whenever the cursor enters
-/// another monitor. Blocks
-/// forever — must be called from a dedicated thread.
-pub fn install_input_hooks(wake: Sender<()>, monitor_wake: Sender<()>) {
-    let _ = DISPATCHER_WAKE.set(wake);
+/// hooks, then runs a blocking message pump. Every Ctrl+Space action goes
+/// to `shortcuts` in order, and `monitor_wake` is signalled whenever the
+/// cursor enters another monitor. Blocks forever — must be called from a
+/// dedicated thread.
+pub fn install_input_hooks(shortcuts: Sender<Shortcut>, monitor_wake: Sender<()>) {
+    let _ = SHORTCUTS.set(shortcuts);
     let _ = MONITOR_WAKE.set(monitor_wake);
     let h_mod = unsafe { GetModuleHandleW(PCWSTR::null()) }
         .ok()
@@ -909,18 +851,49 @@ mod uia {
 mod tests {
     use super::*;
 
+    fn key(vk: VIRTUAL_KEY, msg: u32) {
+        let info = KBDLLHOOKSTRUCT {
+            vkCode: vk.0 as u32,
+            ..Default::default()
+        };
+        let param = LPARAM(&info as *const KBDLLHOOKSTRUCT as isize);
+        let _ = unsafe { ll_keyboard_proc(0, WPARAM(msg as usize), param) };
+    }
+
+    fn tap_space() {
+        key(VK_SPACE, WM_KEYDOWN);
+        key(VK_SPACE, WM_KEYUP);
+    }
+
     #[test]
-    fn debug_events_are_named_in_bit_order() {
-        assert_eq!(describe_debug_events(0), "");
-        assert_eq!(describe_debug_events(DBG_SPACE_UP), "space_up");
+    fn shortcuts_reach_the_dispatcher_in_key_order_without_merging() {
+        let (sender, shortcuts) = std::sync::mpsc::channel();
+        SHORTCUTS.set(sender).unwrap();
+        key(VK_LCONTROL, WM_KEYDOWN);
+        // A quick release and re-press of Space: the stop comes before the
+        // next start, and auto-repeat sends nothing.
+        tap_space();
+        key(VK_SPACE, WM_KEYDOWN);
+        key(VK_SPACE, WM_KEYDOWN);
+        key(VK_LCONTROL, WM_KEYUP);
+        key(VK_SPACE, WM_KEYUP);
+        // Two toggle presses stay two toggles.
+        set_hold_to_talk_enabled(false);
+        key(VK_LCONTROL, WM_KEYDOWN);
+        tap_space();
+        tap_space();
+        key(VK_LCONTROL, WM_KEYUP);
+        set_hold_to_talk_enabled(true);
         assert_eq!(
-            describe_debug_events(DBG_TOGGLE_FLAG | DBG_CTRL_DOWN | DBG_STOP_BY_SPACE),
-            "ctrl_down,stop_flag_space_up,toggle_flag"
-        );
-        assert_eq!(
-            describe_debug_events(u32::MAX),
-            "ctrl_down,ctrl_up,space_down,space_repeat,space_up,start_flag,\
-             stop_flag_ctrl_up,stop_flag_space_up,toggle_flag"
+            shortcuts.try_iter().collect::<Vec<_>>(),
+            [
+                Shortcut::HoldStart,
+                Shortcut::HoldStop { by_space: true },
+                Shortcut::HoldStart,
+                Shortcut::HoldStop { by_space: false },
+                Shortcut::Toggle,
+                Shortcut::Toggle,
+            ]
         );
     }
 }

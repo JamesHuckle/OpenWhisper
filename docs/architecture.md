@@ -172,9 +172,10 @@ with the write rules in `paste_target.rs`:
 
 1. Windows focus-change events (`SetWinEventHook`) track the last focused
    window outside OpenWhisper, so that clicking the pill still knows where
-   the user was. Nothing polls: the keyboard hook wakes a dispatcher thread
-   for Ctrl+Space, the settings menu is sent the program's name only when it
-   changes, and the mouse hook wakes the pill's monitor check only when the
+   the user was. Nothing polls: the keyboard hook sends each Ctrl+Space
+   action to a dispatcher thread in the order the keys were pressed, the
+   settings menu is sent the program's name only when it changes, and the
+   mouse hook wakes the pill's monitor check only when the
    cursor enters another monitor. That check then runs every 100 ms until
    the pill has moved, and otherwise once every 5 s for display changes.
    The pill moves while hidden and is shown once it has settled; if a move
