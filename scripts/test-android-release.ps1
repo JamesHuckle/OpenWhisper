@@ -4,6 +4,10 @@ param(
 
   [string]$ExpectedVersion = "0.1.0",
 
+  # The keystore the APK must be signed with; its alias and store password come
+  # from OPENWHISPER_ANDROID_KEY_ALIAS and OPENWHISPER_ANDROID_STORE_PASSWORD.
+  [string]$ExpectedKeystore,
+
   [switch]$InstallOnConnectedDevice
 )
 
@@ -42,6 +46,28 @@ if (
   $signatureText -notmatch "Verified using v3 scheme \(APK Signature Scheme v3\): true"
 ) {
   throw "APK is missing a verified modern Android signature (v2 or v3)."
+}
+
+if ($ExpectedKeystore) {
+  Write-Host "==> Verifying the APK is signed with the release key"
+  # The digest apksigner prints is the SHA-256 of the DER certificate.
+  $certificatePath = Join-Path ([IO.Path]::GetTempPath()) "openwhisper-release-certificate-$PID.der"
+  & (Join-Path $jdkRoot "bin\keytool.exe") -exportcert -keystore $ExpectedKeystore `
+    -alias $env:OPENWHISPER_ANDROID_KEY_ALIAS "-storepass:env" OPENWHISPER_ANDROID_STORE_PASSWORD `
+    -file $certificatePath | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    throw "Unable to read the release certificate from $ExpectedKeystore"
+  }
+  try {
+    $releaseCertificateDigest = (Get-FileHash -LiteralPath $certificatePath -Algorithm SHA256).Hash.ToLowerInvariant()
+  } finally {
+    Remove-Item -LiteralPath $certificatePath -Force
+  }
+  $apkSignerDigests = [regex]::Matches($signatureText, "Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)") |
+    ForEach-Object { $_.Groups[1].Value }
+  if (-not $apkSignerDigests -or ($apkSignerDigests | Where-Object { $_ -ne $releaseCertificateDigest })) {
+    throw "APK is not signed with the release key in $ExpectedKeystore (alias $env:OPENWHISPER_ANDROID_KEY_ALIAS)."
+  }
 }
 
 Write-Host "==> Verifying release manifest"

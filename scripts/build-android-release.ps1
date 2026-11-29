@@ -61,10 +61,17 @@ if (-not $SkipBuild) {
 
 # Gradle aligns and signs the release APK with the keystore above
 # (signingConfigs in apps/android/app/build.gradle.kts). -SkipBuild reuses the
-# signed APK from an earlier build made with these variables set.
+# signed APK from an earlier build, so it is checked against this keystore
+# before anything is copied to the public folder.
 $signedApk = Join-Path $androidProject "app\build\outputs\apk\release\app-release.apk"
 if (-not (Test-Path -LiteralPath $signedApk)) {
   throw "Signed release APK not found: $signedApk"
+}
+
+& "$PSScriptRoot/test-android-release.ps1" -ApkPath $signedApk -ExpectedVersion $version `
+  -ExpectedKeystore $env:OPENWHISPER_ANDROID_KEYSTORE
+if ($LASTEXITCODE -ne 0) {
+  throw "Signed Android APK verification failed."
 }
 
 $outputDirectory = Join-Path $androidProject "app\build\outputs\apk\public"
@@ -82,11 +89,6 @@ $sha256 = (Get-FileHash -LiteralPath $versionedApk -Algorithm SHA256).Hash.ToLow
   "$sha256  $(Split-Path -Leaf $versionedApk)`n",
   [Text.UTF8Encoding]::new($false)
 )
-
-& "$PSScriptRoot/test-android-release.ps1" -ApkPath $versionedApk -ExpectedVersion $version
-if ($LASTEXITCODE -ne 0) {
-  throw "Signed Android APK verification failed."
-}
 
 Write-Host "Android release artifacts ready:"
 Write-Host "    $versionedApk"
