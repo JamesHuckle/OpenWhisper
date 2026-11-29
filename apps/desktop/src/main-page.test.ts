@@ -526,6 +526,32 @@ describe("pill and menu behaviour once guarded by source text checks", () => {
       menuShown(),
     ]).toEqual(["idle", "Network down", "Network down", false]);
   });
+
+  it("disables Open raw audio when an import fails before it saves a recording", async () => {
+    // Bug: the failure panel kept the button pointing at the last failed
+    // dictation, so it opened that earlier audio after an unrelated import error.
+    const openRecording = document.getElementById("failure-open-recording") as HTMLButtonElement;
+    await startDictation("recording");
+    listeners.get("worker-session-event")!({
+      payload: { session_id: "session-live", event: { type: "error", text: "Network down" }, done: true },
+    });
+    await vi.waitFor(() => expect(widget().dataset.state).toBe("idle"));
+    expect(openRecording.disabled).toBe(false);
+
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "recording_import") throw new Error("Could not copy the audio file");
+      return answerLikeTheApp(command, args);
+    });
+    document.getElementById("menu-import-audio")!.click();
+    await settled();
+    openRecording.click();
+
+    expect([
+      document.getElementById("failure-message")!.textContent,
+      openRecording.disabled,
+      commandCalls("recording_open"),
+    ]).toEqual(["Could not copy the audio file", true, []]);
+  });
 });
 
 describe("Windows update", () => {

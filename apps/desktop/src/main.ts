@@ -688,7 +688,7 @@ function showFailure(message: string, recordingSaved: boolean) {
   failureMessage.textContent = recordingSaved
     ? `${sentence} The raw audio was saved locally and can be opened below.`
     : message;
-  failureOpenRecording.disabled = !dictation.lastFailedRecordingId;
+  failureOpenRecording.disabled = !recordingSaved || !dictation.lastFailedRecordingId;
   failurePanel.classList.remove("hidden");
   // Failures never open the menu or steal the flow: the pill briefly shows a
   // short notice in place, and the menu (with the raw audio) stays one click
