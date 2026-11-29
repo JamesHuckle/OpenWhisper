@@ -354,6 +354,27 @@ describe("dictation controller", () => {
     expect(app.commands()).not.toContain("worker_start_session");
   });
 
+  it("runs an idle task only once a cancelled start's backup has saved its audio and closed", async () => {
+    // F1 (2026-11-29): the update installer closes the app.
+    const { app, mic, dictation } = setup();
+    app.hold("recording_begin");
+    void dictation.toggleRecording();
+    await settle();
+    mic.hear(100, 7);
+    await dictation.cancelTranscription();
+
+    const ran: string[][] = [];
+    const task = dictation.runOnceIdle(async () => void ran.push(app.commands()));
+    await settle();
+    expect(ran).toEqual([]);
+
+    app.release("recording_begin");
+    await task;
+    expect(ran).toHaveLength(1);
+    expect(ran[0]).toContain("recording_append_chunk");
+    expect(ran[0]).toContain("recording_finish");
+  });
+
   it("opens the next recording only once a cancelled start's backup has opened and closed", async () => {
     const { app, mic, dictation, failures } = setup();
     app.trackWriters();

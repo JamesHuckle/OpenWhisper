@@ -174,6 +174,9 @@ export function createDictationController(deps: DictationDeps) {
       else tasksWaitingForIdle.push(refuseStartsThenRun);
     });
     try {
+      // A start cancelled while its backup file opened is idle already, but
+      // still has its audio and metadata to save once the file opens.
+      await backupOpened;
       return await task();
     } finally {
       startsRefused = false;
