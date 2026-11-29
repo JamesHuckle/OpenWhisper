@@ -246,6 +246,21 @@ mod tests {
     }
 
     #[test]
+    fn a_part_saved_after_its_recording_folder_is_pruned_never_brings_it_back() {
+        let folder =
+            std::env::temp_dir().join(format!("openwhisper-parts-{}", uuid::Uuid::new_v4()));
+        let mut saved = SavedParts::new(Some(folder.join("parts.json")), "k".into());
+        let part = SavedPart {
+            start: 0,
+            end: 10,
+            text: "One.".into(),
+        };
+        saved.add(0, part);
+
+        assert!(!folder.exists());
+    }
+
+    #[test]
     fn a_file_with_spaced_json_a_silent_part_and_an_older_saved_prompt_is_read() {
         let path =
             std::env::temp_dir().join(format!("openwhisper-parts-{}.json", uuid::Uuid::new_v4()));
