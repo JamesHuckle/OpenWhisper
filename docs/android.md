@@ -123,8 +123,10 @@ From a Windows PowerShell prompt at the repository root:
 ```
 
 The bootstrap is repository-local: Temurin JDK 17, the Android command-line
-tools, API 36, build tools, Gradle, and a Pixel 9 Pro XL API 36 emulator are
-stored below ignored `.tools` paths.
+tools, API 36, build tools, and a Pixel 9 Pro XL API 36 emulator are stored
+below ignored `.tools` paths. Gradle is not part of it: the checked-in wrapper
+(`apps/android/gradlew.bat`) downloads the version pinned in
+`gradle/wrapper/gradle-wrapper.properties` on the first build and reuses it.
 
 The test command performs a clean build and runs:
 

@@ -10,7 +10,6 @@ $downloads = Join-Path $toolsRoot "downloads"
 $jdkRoot = Join-Path $toolsRoot "jdk-17"
 $androidRoot = Join-Path $toolsRoot "android-sdk"
 $cmdlineRoot = Join-Path $androidRoot "cmdline-tools\latest"
-$gradleRoot = Join-Path $toolsRoot "gradle-9.5.0"
 
 New-Item -ItemType Directory -Force -Path $downloads | Out-Null
 
@@ -53,17 +52,6 @@ $licenseAnswers | & $sdkManager --sdk_root=$androidRoot --licenses | Out-Null
 if ($WithEmulator) {
   & $sdkManager --sdk_root=$androidRoot "emulator" "system-images;android-36;google_apis;x86_64"
 }
-
-if (-not (Test-Path (Join-Path $gradleRoot "bin\gradle.bat"))) {
-  $gradleZip = Join-Path $downloads "gradle-9.5.0-bin.zip"
-  if (-not (Test-Path $gradleZip)) {
-    curl.exe -fL "https://services.gradle.org/distributions/gradle-9.5.0-bin.zip" -o $gradleZip
-  }
-  Expand-Archive -Path $gradleZip -DestinationPath $toolsRoot
-}
-
-$androidProject = Join-Path $repoRoot "apps\android"
-& (Join-Path $gradleRoot "bin\gradle.bat") -p $androidProject wrapper --gradle-version 9.5.0
 
 Write-Host "Android toolchain ready."
 Write-Host "Run: .\scripts\android.ps1 testDebugUnitTest"

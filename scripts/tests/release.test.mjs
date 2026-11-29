@@ -693,6 +693,13 @@ describe("build caches", () => {
     assert.match(job("test-android"), /gradle\/actions\/setup-gradle@/);
   });
 
+  it("downloads Gradle once, through the checked-in wrapper and its one version pin", () => {
+    const bootstrap = readRepo("scripts/bootstrap-android.ps1");
+    assert.doesNotMatch(bootstrap, /gradle/i, "bootstrap-android.ps1 leaves Gradle to the wrapper");
+    assert.match(readRepo("scripts/android.ps1"), /gradlew\.bat/);
+    assert.match(readRepo("apps/android/gradle/wrapper/gradle-wrapper.properties"), /distributionUrl=.*gradle-[\d.]+-bin\.zip/);
+  });
+
   it("caches npm downloads in every job that installs them", () => {
     for (const name of ["test-web", "test-desktop", "build-windows"]) {
       assert.match(job(name), /cache: npm\s+cache-dependency-path: apps\/(web|desktop)\/package-lock\.json/, name);

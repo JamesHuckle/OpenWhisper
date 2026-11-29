@@ -193,10 +193,10 @@ Releases happen **automatically** in GitHub Actions when a push to `main`
 changes app code (see the push-to-release contract above). Releasing needs no
 local tools: commit and push normally.
 
-The workflow caches npm, Cargo and Gradle downloads and builds, and the
-JDK, Android SDK and Gradle that `scripts/bootstrap-android.ps1` installs (they
-download again only when that script changes), so a release only rebuilds what
-changed.
+The workflow caches npm, Cargo and Gradle downloads and builds (the checked-in
+Gradle wrapper fetches Gradle itself), and the JDK and Android SDK that
+`scripts/bootstrap-android.ps1` installs (they download again only when that
+script changes), so a release only rebuilds what changed.
 
 **One-time setup:**
 
