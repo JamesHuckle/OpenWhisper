@@ -898,19 +898,23 @@ describe("dictation controller", () => {
     ]);
   });
 
-  it("shows live text but not progress messages, and warnings as toasts, without ending the session", async () => {
-    const { dictation, pill, toasts } = setup(LIVE_TRANSCRIPTION_MODEL);
+  it("shows and types every Live piece as sent, and warnings as toasts, without ending the session", async () => {
+    const { app, dictation, pill, toasts } = setup(LIVE_TRANSCRIPTION_MODEL);
     await startRecording(dictation);
 
-    await dictation.receiveSessionEvent(sessionEvent({ type: "partial", text: "Refining transcript..." }));
-    await dictation.receiveSessionEvent(sessionEvent({ type: "partial", text: "Transcribing part 2 of 3..." }));
-    await dictation.receiveSessionEvent(sessionEvent({ type: "partial", text: "Hello" }));
-    await dictation.receiveSessionEvent(sessionEvent({ type: "partial", text: " there" }));
+    // Words that once looked like a status message are still dictation.
+    await dictation.receiveSessionEvent(sessionEvent({ type: "partial", text: "Transcribing part one" }));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "partial", text: " of the call" }));
     await dictation.receiveSessionEvent(sessionEvent({ type: "warning", text: "Slow connection" }));
+    await settle();
 
     expect(pill.shown).toEqual([
-      { text: "Hello", final: false },
-      { text: "Hello there", final: false },
+      { text: "Transcribing part one", final: false },
+      { text: "Transcribing part one of the call", final: false },
+    ]);
+    expect(app.named("type_to_target").map((call) => call.args)).toEqual([
+      { text: "Transcribing part one" },
+      { text: " of the call" },
     ]);
     expect(toasts).toEqual(["Slow connection"]);
     expect(pill.cleared).toBe(0);

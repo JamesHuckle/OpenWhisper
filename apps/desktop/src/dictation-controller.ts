@@ -797,7 +797,7 @@ export function createDictationController(deps: DictationDeps) {
   }
 
   // -------------------------------------------------------------------------
-  // Session events: the app pushes progress, live text and the result as
+  // Session events: the app pushes live text, warnings and the result as
   // they happen. They are handled one at a time, in the order they arrive.
   // -------------------------------------------------------------------------
   function queueSessionWork(work: () => Promise<void>): Promise<void> {
@@ -832,7 +832,6 @@ export function createDictationController(deps: DictationDeps) {
   }
 
   function showLiveText(text: string) {
-    if (text === "Refining transcript..." || text.startsWith("Transcribing part ")) return;
     liveTranscript += text;
     deps.showTranscript(liveTranscript, false);
     if (!streamTextToTarget) return;

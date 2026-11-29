@@ -153,12 +153,12 @@ Only the start returns a value. The others return nothing when they succeed,
 and errors as `code: message` text, such as
 `bad_request: Unknown session_id`.
 
-Progress, live text, warnings and the result reach the window as the
+Live text, warnings and the result reach the window as the
 `worker-session-event` Tauri event. `done` marks the session's last event (a
 `final` or `error`), after which the session is forgotten:
 
 ```json
-{ "session_id": "...", "event": { "type": "partial", "text": "Transcribing part 2 of 5..." }, "done": false }
+{ "session_id": "...", "event": { "type": "partial", "text": " and then the meeting" }, "done": false }
 ```
 
 Errors and warnings never quote the request: a failed transcription's

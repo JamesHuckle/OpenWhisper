@@ -153,13 +153,11 @@ impl<A: OpenAiApi> Transcriber<A> {
         &self,
         audio: &SavedAudio,
         prompt: &str,
-        on_progress: &(dyn Fn(usize, usize) + Send + Sync),
     ) -> Result<String, TranscribeError> {
         self.transcribe_file(
             &audio.audio_path,
             &audio.mime_type,
             prompt,
-            on_progress,
             audio.parts_path.clone(),
             audio.microphone,
         )
@@ -176,7 +174,6 @@ impl<A: OpenAiApi> Transcriber<A> {
         path: &Path,
         mime_type: &str,
         prompt: &str,
-        on_progress: &(dyn Fn(usize, usize) + Send + Sync),
         parts_path: Option<PathBuf>,
         flac: bool,
     ) -> Result<String, TranscribeError> {
@@ -189,7 +186,7 @@ impl<A: OpenAiApi> Transcriber<A> {
         let limit = max_upload_bytes();
         if is_wav(mime_type) && (size > limit || flac) {
             return self
-                .transcribe_wav_file(path, prompt, on_progress, parts_path, flac)
+                .transcribe_wav_file(path, prompt, parts_path, flac)
                 .await;
         }
         if size > limit {
@@ -212,7 +209,6 @@ impl<A: OpenAiApi> Transcriber<A> {
         &self,
         path: &Path,
         prompt: &str,
-        on_progress: &(dyn Fn(usize, usize) + Send + Sync),
         parts_path: Option<PathBuf>,
         flac: bool,
     ) -> Result<String, TranscribeError> {
@@ -260,9 +256,6 @@ impl<A: OpenAiApi> Transcriber<A> {
                     {
                         String::new()
                     } else {
-                        if parts.len() > 1 {
-                            on_progress(index + 1, parts.len());
-                        }
                         let previous = previous_part_text(&transcripts);
                         let contextual_prompt = if previous.is_empty() {
                             prompt.to_string()
@@ -842,7 +835,6 @@ mod tests {
         result: Result<String, TranscribeError>,
         prompts: Vec<String>,
         sent: Vec<(String, Option<Vec<u8>>)>,
-        progress: Vec<(usize, usize)>,
         /// The WAV byte ranges read, in order.
         reads: Vec<(u64, u64)>,
         /// Each WAV upload's bytes.
@@ -859,7 +851,6 @@ mod tests {
     ) -> LongRun {
         let count = replies.len();
         let transcriber = transcriber(FakeApi::transcribing(replies));
-        let progress = Mutex::new(Vec::new());
         // Each test has its own folder, so reads of `path` are this run's.
         let reads_before = audio_reads(path).len();
         let result = transcriber
@@ -867,7 +858,6 @@ mod tests {
                 path,
                 "audio/wav",
                 prompt,
-                &|current, total| lock(&progress).push((current, total)),
                 Some(path.with_file_name("parts.json")),
                 flac,
             )
@@ -877,7 +867,6 @@ mod tests {
             "every one of {count} replies was used"
         );
         let sent = lock(&transcriber.api.sent).clone();
-        let progress = lock(&progress).clone();
         let wavs = std::mem::take(&mut *lock(&transcriber.api.wavs));
         LongRun {
             result,
@@ -886,7 +875,6 @@ mod tests {
                 .into_iter()
                 .map(|(mime, _, flac)| (mime, flac))
                 .collect(),
-            progress,
             reads: audio_reads(path).split_off(reads_before),
             wavs,
         }
@@ -939,17 +927,9 @@ mod tests {
         let parts = pcm_bytes.div_ceil(part_bytes()) as usize;
         let replies = (1..=parts).map(|n| Ok(format!("segment-{n}"))).collect();
         let transcriber = transcriber(FakeApi::transcribing(replies));
-        let progress = Mutex::new(Vec::new());
 
         let text = transcriber
-            .transcribe_file(
-                &path,
-                "audio/wav",
-                "",
-                &|current, total| lock(&progress).push((current, total)),
-                None,
-                false,
-            )
+            .transcribe_file(&path, "audio/wav", "", None, false)
             .await
             .unwrap();
 
@@ -961,10 +941,6 @@ mod tests {
                 .map(|n| format!("segment-{n}"))
                 .collect::<Vec<_>>()
                 .join(" ")
-        );
-        assert_eq!(
-            *lock(&progress),
-            (1..=parts).map(|n| (n, parts)).collect::<Vec<_>>()
         );
     }
 
@@ -1017,7 +993,6 @@ mod tests {
                 "Zoon\nPrevious segment transcript: Second.",
             ]
         );
-        assert_eq!(run.progress, [(1, 3), (2, 3), (3, 3)]);
         assert_eq!(
             saved,
             [
@@ -1069,7 +1044,6 @@ mod tests {
                 "Zoon\nPrevious segment transcript: Two.",
             ]
         );
-        assert_eq!(run.progress, [(1, 3), (2, 3), (3, 3)]);
         // The refused part's audio is sent again from the WAV it was encoded
         // from: each part is read once.
         assert!(
@@ -1502,13 +1476,8 @@ mod tests {
         let dir = TempDir::new();
         let recording = recording(&dir.0);
         let transcriber = transcriber(FakeApi::transcribing(ok(&["Hello."])));
-        let progress = Mutex::new(Vec::new());
 
-        let text = transcriber
-            .transcribe_recording(&recording, "Zoon", &|current, total| {
-                lock(&progress).push((current, total))
-            })
-            .await;
+        let text = transcriber.transcribe_recording(&recording, "Zoon").await;
 
         assert_eq!(text.unwrap(), "Hello.");
         let sent = lock(&transcriber.api.sent);
@@ -1517,8 +1486,7 @@ mod tests {
         assert_eq!((mime.as_str(), prompt.as_str()), ("audio/flac", "Zoon"));
         let saved = fs::read(&recording.audio_path).unwrap();
         assert_eq!(decoded_pcm(upload.as_ref().unwrap()), saved[44..]);
-        // One request: no progress, and no parts are saved.
-        assert!(lock(&progress).is_empty());
+        // One request: no parts are saved.
         assert_eq!(files(&dir.0), ["audio.wav"]);
     }
 
@@ -1531,9 +1499,7 @@ mod tests {
             Ok("From WAV.".into()),
         ]));
 
-        let text = transcriber
-            .transcribe_recording(&recording, "Zoon", &|_, _| {})
-            .await;
+        let text = transcriber.transcribe_recording(&recording, "Zoon").await;
 
         assert_eq!(text.unwrap(), "From WAV.");
         let sent = lock(&transcriber.api.sent);
@@ -1562,7 +1528,7 @@ mod tests {
         })]));
 
         let error = transcriber
-            .transcribe_recording(&recording, "Zoon", &|_, _| {})
+            .transcribe_recording(&recording, "Zoon")
             .await
             .unwrap_err();
 
@@ -1583,9 +1549,7 @@ mod tests {
         };
         let transcriber = transcriber(FakeApi::transcribing(ok(&["Imported WAV."])));
 
-        let text = transcriber
-            .transcribe_recording(&imported, "Zoon", &|_, _| {})
-            .await;
+        let text = transcriber.transcribe_recording(&imported, "Zoon").await;
 
         assert_eq!(text.unwrap(), "Imported WAV.");
         assert_eq!(lock(&transcriber.api.sent)[0].0, "audio/wav");
@@ -1604,9 +1568,7 @@ mod tests {
             parts_path: None,
         };
 
-        let text = transcriber
-            .transcribe_recording(&recording, "", &|_, _| {})
-            .await;
+        let text = transcriber.transcribe_recording(&recording, "").await;
 
         assert_eq!(text.unwrap(), "Imported.");
         assert_eq!(lock(&transcriber.api.sent)[0].0, "audio/mpeg");

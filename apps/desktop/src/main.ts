@@ -367,7 +367,7 @@ const dictation = createDictationController({
   log: logDebug,
 });
 
-// The app pushes progress, live text and the result of each session.
+// The app pushes live text, warnings and the result of each session.
 void listen<WorkerSessionEvent>("worker-session-event", ({ payload }) => {
   void dictation.receiveSessionEvent(payload);
 });

@@ -6,9 +6,9 @@
 //! websocket at once and streams the audio while the user speaks
 //! (src/realtime.rs). A Live session finalized with its saved recording
 //! instead (its connection failed) is transcribed from that file with the
-//! Standard model. Either is tidied before its final event. Progress,
-//! live text, warnings and the result reach the window as
-//! `worker-session-event` payloads: `{ session_id, event, done }`.
+//! Standard model. Either is tidied before its final event. Live text,
+//! warnings and the result reach the window as `worker-session-event`
+//! payloads: `{ session_id, event, done }`.
 //!
 //! Stopping a session cancels its token: whatever request it is waiting for
 //! is dropped at once and it sends no more events.
@@ -455,18 +455,10 @@ impl Sessions {
         };
         let transcriber = self.transcriber_for(session, &model);
         let transcribed = match saved {
-            Some(saved) => {
-                let on_progress = |current: usize, total: usize| {
-                    self.emit(
-                        session,
-                        json!({ "type": "partial", "text": format!("Transcribing part {current} of {total}...") }),
-                    );
-                };
-                transcriber
-                    .transcribe_recording(&saved, &session.prompt, &on_progress)
-                    .await
-                    .map_err(|error| error.to_string())
-            }
+            Some(saved) => transcriber
+                .transcribe_recording(&saved, &session.prompt)
+                .await
+                .map_err(|error| error.to_string()),
             None => {
                 let stream = lock(&session.state).stream.take();
                 match stream {
@@ -518,10 +510,6 @@ impl Sessions {
                     text.chars().count(),
                     session.refine_prompt.chars().count()
                 ),
-            );
-            self.emit(
-                session,
-                json!({ "type": "partial", "text": "Refining transcript..." }),
             );
             match transcriber.polish(&text, &session.refine_prompt).await {
                 Ok(tidied) => {
@@ -744,14 +732,11 @@ mod tests {
 
         assert_eq!(
             h.events(),
-            [
-                ("partial".into(), "Refining transcript...".into(), false),
-                (
-                    "final".into(),
-                    "My bank PIN is 4471. Please remind me at noon.".into(),
-                    true
-                ),
-            ]
+            [(
+                "final".into(),
+                "My bank PIN is 4471. Please remind me at noon.".into(),
+                true
+            )]
         );
         let received = server.received();
         assert_eq!(received[0].field("prompt").as_deref(), Some(PROMPT));
@@ -826,14 +811,17 @@ mod tests {
 
         h.dictate(true, "").await;
 
-        let events = h.events();
-        let warning = &events[1];
-        assert_eq!(warning.0, "warning");
         assert_eq!(
-            warning.1,
-            "Refinement failed; using the raw transcript (BadRequestError status=400 code=invalid_input)"
+            h.events(),
+            [
+                (
+                    "warning".into(),
+                    "Refinement failed; using the raw transcript (BadRequestError status=400 code=invalid_input)".into(),
+                    false
+                ),
+                ("final".into(), DICTATED.into(), true),
+            ]
         );
-        assert_eq!(events[2], ("final".into(), DICTATED.into(), true));
     }
 
     #[tokio::test]
@@ -892,9 +880,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn long_recordings_report_their_progress() {
+    async fn long_recordings_send_only_their_final_text_to_the_window() {
         // Every part of a long recording is checked by src/transcriber.rs;
-        // here its progress reaches the window.
+        // here the parts reach the window only as the final text.
         let server =
             TestServer::start(vec![Reply::transcript("One."), Reply::transcript("Two.")]).await;
         let h = harness(&server.base_url);
@@ -926,22 +914,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(
-            h.events(),
-            [
-                (
-                    "partial".into(),
-                    "Transcribing part 1 of 2...".into(),
-                    false
-                ),
-                (
-                    "partial".into(),
-                    "Transcribing part 2 of 2...".into(),
-                    false
-                ),
-                ("final".into(), "One. Two.".into(), true),
-            ]
-        );
+        assert_eq!(h.events(), [("final".into(), "One. Two.".into(), true)]);
         assert!(h.dir.join("parts.json").exists());
     }
 
@@ -1019,10 +992,7 @@ mod tests {
         h.sessions.stop(&id).unwrap();
 
         running.await.unwrap().unwrap();
-        assert_eq!(
-            h.events(),
-            [("partial".into(), "Refining transcript...".into(), false)]
-        );
+        assert!(h.events().is_empty());
     }
 
     #[tokio::test]
