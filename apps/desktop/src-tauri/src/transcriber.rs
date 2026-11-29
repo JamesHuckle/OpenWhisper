@@ -761,23 +761,6 @@ mod tests {
         }
     }
 
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            let dir = std::env::temp_dir()
-                .join(format!("openwhisper-transcriber-{}", uuid::Uuid::new_v4()));
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// A saved desktop recording just long enough to be sent in one part per
     /// entry of `peaks`. Each part is silence with one sample at its level
     /// (0 leaves it silent). The file is sparse, so it costs no disk space.
@@ -907,9 +890,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_sixty_minute_wav_is_transcribed_in_bounded_ordered_chunks() {
-        let dir = TempDir::new();
+        let dir = tempfile::tempdir().unwrap();
         let pcm_bytes: u64 = 60 * 60 * 24_000 * 2;
-        let path = dir.0.join("sixty-minutes.wav");
+        let path = dir.path().join("sixty-minutes.wav");
         let mut file = File::create(&path).unwrap();
         file.write_all(&crate::recording_store::wav_header(
             pcm_bytes as u32,
@@ -962,8 +945,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_long_recording_is_sent_as_flac_parts_with_chained_prompts() {
-        let dir = TempDir::new();
-        let path = long_wav(&dir.0, &[SPEECH; 3]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = long_wav(dir.path(), &[SPEECH; 3]);
         let audio_bytes = fs::metadata(&path).unwrap().len() - 44;
 
         let run = transcribe_long(&path, ok(&["First.", "Second.", "Third."]), "Zoon", true).await;
@@ -1008,8 +991,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_flac_part_is_resent_as_its_wav_and_the_rest_goes_as_wav() {
-        let dir = TempDir::new();
-        let path = long_wav(&dir.0, &[SPEECH; 3]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = long_wav(dir.path(), &[SPEECH; 3]);
         let audio_bytes = fs::metadata(&path).unwrap().len() - 44;
 
         let run = transcribe_long(
@@ -1067,8 +1050,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_retry_after_falling_back_to_wav_sends_only_the_unfinished_audio() {
-        let dir = TempDir::new();
-        let path = long_wav(&dir.0, &[SPEECH; 3]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = long_wav(dir.path(), &[SPEECH; 3]);
         let audio_bytes = fs::metadata(&path).unwrap().len() - 44;
 
         let failed = transcribe_long(
@@ -1100,8 +1083,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_flac_part_too_large_for_one_request_is_sent_as_wav() {
-        let dir = TempDir::new();
-        let path = long_wav(&dir.0, &[SPEECH; 2]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = long_wav(dir.path(), &[SPEECH; 2]);
         let audio_bytes = fs::metadata(&path).unwrap().len() - 44;
         fill_with_noise(&path, 0);
 
@@ -1120,8 +1103,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_silent_flac_part_is_never_uploaded() {
-        let dir = TempDir::new();
-        let path = long_wav(&dir.0, &[SPEECH, 0, 0]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = long_wav(dir.path(), &[SPEECH, 0, 0]);
         let audio_bytes = fs::metadata(&path).unwrap().len() - 44;
 
         let run = transcribe_long(&path, ok(&["Only part."]), "Zoon", true).await;
@@ -1161,13 +1144,13 @@ mod tests {
                     .iter()
                     .map(Value::as_str)
                     .collect();
-                let dir = TempDir::new();
+                let dir = tempfile::tempdir().unwrap();
                 // A silent part (null) never reaches the silence level.
                 let peaks: Vec<i16> = replies
                     .iter()
                     .map(|reply| if reply.is_some() { SPEECH } else { 0 })
                     .collect();
-                let path = long_wav(&dir.0, &peaks);
+                let path = long_wav(dir.path(), &peaks);
 
                 let run = transcribe_long(
                     &path,
@@ -1223,8 +1206,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_retry_after_a_failed_last_part_sends_only_that_part() {
-        let dir = TempDir::new();
-        let path = long_wav(&dir.0, &[SPEECH; 3]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = long_wav(dir.path(), &[SPEECH; 3]);
         let network = ApiError::Connection("reset".into());
 
         let failed = transcribe_long(
@@ -1259,8 +1242,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_wav_part_is_reported_without_sending_it_again() {
-        let dir = TempDir::new();
-        let path = long_wav(&dir.0, &[SPEECH; 3]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = long_wav(dir.path(), &[SPEECH; 3]);
 
         let run = transcribe_long(
             &path,
@@ -1287,8 +1270,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_retry_resumes_parts_saved_with_their_prompts_by_an_older_version() {
-        let dir = TempDir::new();
-        let path = long_wav(&dir.0, &[SPEECH; 3]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = long_wav(dir.path(), &[SPEECH; 3]);
         let failed = transcribe_long(
             &path,
             vec![
@@ -1328,8 +1311,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_cut_short_is_reused_on_a_retry() {
-        let dir = TempDir::new();
-        let path = long_wav(&dir.0, &[SPEECH; 3]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = long_wav(dir.path(), &[SPEECH; 3]);
         // The header claims more audio than the file holds, as after a crash
         // mid-recording: the last part ends where the file does.
         let audio_bytes = fs::metadata(&path).unwrap().len() - 44;
@@ -1369,8 +1352,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_empty_part_that_finished_is_not_sent_again() {
-        let dir = TempDir::new();
-        let path = long_wav(&dir.0, &[SPEECH; 3]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = long_wav(dir.path(), &[SPEECH; 3]);
 
         let failed = transcribe_long(
             &path,
@@ -1396,9 +1379,9 @@ mod tests {
 
     #[tokio::test]
     async fn quiet_speech_and_a_short_last_part_are_still_uploaded() {
-        let dir = TempDir::new();
+        let dir = tempfile::tempdir().unwrap();
         let quiet = rules().silent_pcm_peak as i16;
-        let path = long_wav(&dir.0, &[SPEECH, quiet]);
+        let path = long_wav(dir.path(), &[SPEECH, quiet]);
 
         let run = transcribe_long(&path, ok(&["Loud.", "Quiet."]), "", false).await;
 
@@ -1409,8 +1392,8 @@ mod tests {
     #[tokio::test]
     async fn changed_settings_or_audio_start_the_parts_afresh() {
         for change in ["prompt", "audio"] {
-            let dir = TempDir::new();
-            let path = long_wav(&dir.0, &[SPEECH; 3]);
+            let dir = tempfile::tempdir().unwrap();
+            let path = long_wav(dir.path(), &[SPEECH; 3]);
             let failed = transcribe_long(
                 &path,
                 vec![Ok("One.".into()), Ok("Two.".into()), Err(ApiError::Timeout)],
@@ -1438,8 +1421,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_damaged_parts_file_starts_afresh() {
-        let dir = TempDir::new();
-        let path = long_wav(&dir.0, &[SPEECH; 3]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = long_wav(dir.path(), &[SPEECH; 3]);
         fs::write(path.with_file_name("parts.json"), "{not json").unwrap();
 
         let run = transcribe_long(&path, ok(&["One.", "Two.", "Three."]), "Zoon", false).await;
@@ -1473,8 +1456,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_dictation_is_sent_as_one_flac_file_of_the_saved_audio() {
-        let dir = TempDir::new();
-        let recording = recording(&dir.0);
+        let dir = tempfile::tempdir().unwrap();
+        let recording = recording(dir.path());
         let transcriber = transcriber(FakeApi::transcribing(ok(&["Hello."])));
 
         let text = transcriber.transcribe_recording(&recording, "Zoon").await;
@@ -1487,13 +1470,13 @@ mod tests {
         let saved = fs::read(&recording.audio_path).unwrap();
         assert_eq!(decoded_pcm(upload.as_ref().unwrap()), saved[44..]);
         // One request: no parts are saved.
-        assert_eq!(files(&dir.0), ["audio.wav"]);
+        assert_eq!(files(dir.path()), ["audio.wav"]);
     }
 
     #[tokio::test]
     async fn a_refused_dictation_falls_back_to_the_saved_wav_once() {
-        let dir = TempDir::new();
-        let recording = recording(&dir.0);
+        let dir = tempfile::tempdir().unwrap();
+        let recording = recording(dir.path());
         let transcriber = transcriber(FakeApi::transcribing(vec![
             Err(bad_request(None)),
             Ok("From WAV.".into()),
@@ -1513,13 +1496,13 @@ mod tests {
             *lock(&transcriber.api.wavs),
             [fs::read(&recording.audio_path).unwrap()]
         );
-        assert_eq!(files(&dir.0), ["audio.wav"]);
+        assert_eq!(files(dir.path()), ["audio.wav"]);
     }
 
     #[tokio::test]
     async fn other_upload_failures_are_reported_without_a_second_upload() {
-        let dir = TempDir::new();
-        let recording = recording(&dir.0);
+        let dir = tempfile::tempdir().unwrap();
+        let recording = recording(dir.path());
         let transcriber = transcriber(FakeApi::transcribing(vec![Err(ApiError::Status {
             status: 401,
             code: Some("invalid_api_key".into()),
@@ -1537,15 +1520,15 @@ mod tests {
             "Error code: 401 - Incorrect API key provided"
         );
         assert_eq!(lock(&transcriber.api.sent).len(), 1);
-        assert_eq!(files(&dir.0), ["audio.wav"]);
+        assert_eq!(files(dir.path()), ["audio.wav"]);
     }
 
     #[tokio::test]
     async fn only_microphone_recordings_are_uploaded_as_flac() {
-        let dir = TempDir::new();
+        let dir = tempfile::tempdir().unwrap();
         let imported = SavedAudio {
             microphone: false,
-            ..recording(&dir.0)
+            ..recording(dir.path())
         };
         let transcriber = transcriber(FakeApi::transcribing(ok(&["Imported WAV."])));
 
@@ -1557,8 +1540,8 @@ mod tests {
 
     #[tokio::test]
     async fn compressed_imports_go_straight_to_the_model() {
-        let dir = TempDir::new();
-        let path = dir.0.join("import.mp3");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("import.mp3");
         fs::write(&path, b"ID3 mp3 audio").unwrap();
         let transcriber = transcriber(FakeApi::transcribing(ok(&["Imported."])));
         let recording = SavedAudio {

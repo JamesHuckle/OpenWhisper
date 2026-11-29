@@ -125,29 +125,6 @@ pub fn masked_api_key_preview(api_key: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let dir = std::env::temp_dir().join(format!(
-                "openwhisper-settings-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn with_plain_key(key: &str) -> AppSettings {
         AppSettings {
@@ -158,8 +135,8 @@ mod tests {
 
     #[test]
     fn a_save_without_the_plain_key_clears_it_from_the_backup_too() {
-        let dir = TempDir::new();
-        let path = dir.0.join("settings.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
         save_settings_file(&path, &with_plain_key("sk-legacy")).unwrap();
         save_settings_file(&path, &with_plain_key("sk-legacy")).unwrap();
 
@@ -174,8 +151,8 @@ mod tests {
     #[test]
     fn a_failed_backup_cleanup_still_saves_the_settings() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = TempDir::new();
-        let path = dir.0.join("settings.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
         // A backup holding the plain key that cannot be replaced.
         let backup = json_file::backup_path(&path);
         fs::write(&backup, br#"{"openaiApiKey":"sk-legacy"}"#).unwrap();
@@ -199,8 +176,8 @@ mod tests {
 
     #[test]
     fn a_backup_that_cannot_be_read_or_parsed_needs_cleanup() {
-        let dir = TempDir::new();
-        let path = dir.0.join("settings.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
         let backup = json_file::backup_path(&path);
         assert!(!backup_may_hold_plain_api_key(&path), "no backup is clean");
 
@@ -217,8 +194,8 @@ mod tests {
 
     #[test]
     fn an_unparsable_backup_is_replaced_with_the_clean_file() {
-        let dir = TempDir::new();
-        let path = dir.0.join("settings.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
         fs::write(json_file::backup_path(&path), b"{\"openaiApiKey\": \"sk-legacy").unwrap();
 
         save_settings_file(&path, &AppSettings::default()).unwrap();
@@ -230,8 +207,8 @@ mod tests {
 
     #[test]
     fn a_save_with_no_backup_creates_none() {
-        let dir = TempDir::new();
-        let path = dir.0.join("settings.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
 
         save_settings_file(&path, &AppSettings::default()).unwrap();
 
@@ -240,8 +217,8 @@ mod tests {
 
     #[test]
     fn a_save_that_keeps_the_plain_key_keeps_the_previous_file_as_backup() {
-        let dir = TempDir::new();
-        let path = dir.0.join("settings.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
         save_settings_file(&path, &with_plain_key("sk-legacy")).unwrap();
         let changed = AppSettings {
             refine_prompt: "Use British spelling.".into(),

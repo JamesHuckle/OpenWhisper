@@ -123,7 +123,6 @@ pub fn read_json_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 mod tests {
     use super::*;
     use serde::Deserialize;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Debug, PartialEq, Serialize, Deserialize)]
     struct Details {
@@ -138,35 +137,14 @@ mod tests {
         }
     }
 
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let dir = std::env::temp_dir().join(format!(
-                "openwhisper-json-file-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     fn read(path: &Path) -> Option<Details> {
         read_json_file(path).unwrap()
     }
 
     #[test]
     fn a_save_replaces_the_file_and_keeps_the_old_one_as_backup() {
-        let dir = TempDir::new();
-        let path = dir.0.join("nested").join("metadata.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("metadata.json");
         assert_eq!(read(&path), None);
 
         write_json_atomic(&path, &details("first", 1)).unwrap();
@@ -185,23 +163,23 @@ mod tests {
 
     #[test]
     fn a_save_with_no_backup_keeps_only_the_new_bytes_and_needs_its_folder() {
-        let dir = TempDir::new();
-        let path = dir.0.join("parts.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("parts.json");
         write_file_atomic(&path, b"first").unwrap();
         write_file_atomic(&path, b"second").unwrap();
 
         assert_eq!(fs::read(&path).unwrap(), b"second");
         assert!(!backup_path(&path).exists());
         assert!(!temp_path(&path).exists(), "the temp file is renamed away");
-        let in_missing_folder = dir.0.join("pruned").join("parts.json");
+        let in_missing_folder = dir.path().join("pruned").join("parts.json");
         assert!(write_file_atomic(&in_missing_folder, b"late").is_err());
         assert!(!in_missing_folder.parent().unwrap().exists());
     }
 
     #[test]
     fn a_temp_file_left_by_a_crash_is_ignored() {
-        let dir = TempDir::new();
-        let path = dir.0.join("metadata.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metadata.json");
         write_json_atomic(&path, &details("saved", 5)).unwrap();
         fs::write(temp_path(&path), b"{\"name\": \"half wri").unwrap();
 
@@ -212,8 +190,8 @@ mod tests {
 
     #[test]
     fn a_damaged_file_is_recovered_from_its_backup() {
-        let dir = TempDir::new();
-        let path = dir.0.join("metadata.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metadata.json");
         write_json_atomic(&path, &details("old", 1)).unwrap();
         write_json_atomic(&path, &details("new", 2)).unwrap();
         fs::write(&path, b"{\"name\": \"ne").unwrap();
@@ -230,8 +208,8 @@ mod tests {
 
     #[test]
     fn a_damaged_file_never_overwrites_a_good_backup() {
-        let dir = TempDir::new();
-        let path = dir.0.join("settings.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
         write_json_atomic(&path, &details("old", 1)).unwrap();
         write_json_atomic(&path, &details("good", 2)).unwrap();
         fs::write(&path, b"").unwrap();
@@ -245,8 +223,8 @@ mod tests {
 
     #[test]
     fn valid_json_of_the_wrong_shape_never_overwrites_a_good_backup() {
-        let dir = TempDir::new();
-        let path = dir.0.join("metadata.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metadata.json");
         write_json_atomic(&path, &details("old", 1)).unwrap();
         write_json_atomic(&path, &details("good", 2)).unwrap();
         fs::write(&path, b"null").unwrap();
@@ -259,8 +237,8 @@ mod tests {
 
     #[test]
     fn saves_of_one_file_at_the_same_time_all_succeed() {
-        let dir = TempDir::new();
-        let path = dir.0.join("settings.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
         std::thread::scope(|scope| {
             for thread in 0..8 {
                 let path = &path;
@@ -276,8 +254,8 @@ mod tests {
 
     #[test]
     fn a_file_with_no_good_copy_is_an_error_not_missing() {
-        let dir = TempDir::new();
-        let path = dir.0.join("settings.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
         fs::write(&path, b"not json").unwrap();
         assert!(read_json_file::<Details>(&path).is_err());
 
@@ -287,8 +265,8 @@ mod tests {
 
     #[test]
     fn refreshing_the_backup_drops_the_previous_version() {
-        let dir = TempDir::new();
-        let path = dir.0.join("settings.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
         write_json_atomic(&path, &details("secret", 1)).unwrap();
         write_json_atomic(&path, &details("clean", 2)).unwrap();
 

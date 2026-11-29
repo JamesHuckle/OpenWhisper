@@ -39,3 +39,5 @@ uuid = { version = "1.10.0", features = ["v4"] }
 [dev-dependencies]
 # Decodes the FLAC upload copy in its round-trip test.
 claxon = "0.4"
+# Self-deleting temporary folders for the tests.
+tempfile = "3.26"
