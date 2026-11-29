@@ -43,36 +43,6 @@ export function joinAudioParts(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
 }
 
 /**
- * Starts a recording with the microphone first, so words said right after the
- * shortcut are kept. The paste target is locked at once, alongside capture;
- * the backup file opens once capture runs, and the transcription session starts
- * last, after both. The caller holds the audio captured before the backup opens.
- * onBackupOpened returns false when the recording was cancelled meanwhile;
- * no session is started then and the result is null.
- */
-export async function startCaptureFirst<Capture, Backup, Session>(steps: {
-  lockPasteTarget: () => Promise<unknown>;
-  startCapture: () => Promise<Capture>;
-  onCaptureStarted: (capture: Capture) => void | Promise<void>;
-  openBackup: () => Promise<Backup>;
-  onBackupOpened: (backup: Backup) => boolean | Promise<boolean>;
-  startSession: () => Promise<Session>;
-}): Promise<Session | null> {
-  const pasteTarget = steps.lockPasteTarget();
-  // Its failure is reported below, unless capture fails first.
-  pasteTarget.catch(() => undefined);
-  const capture = await steps.startCapture();
-  await steps.onCaptureStarted(capture);
-  // The backup opens while the paste target is still being locked. It is
-  // handed over first, so a paste target failure still finishes it.
-  const proceed = await steps.onBackupOpened(await steps.openBackup());
-  // A cancelled recording neither waits for nor reports the paste target.
-  if (!proceed) return null;
-  await pasteTarget;
-  return steps.startSession();
-}
-
-/**
  * Keeps audio captured before a session exists, then uploads every chunk
  * serially. Serial uploads make the byte order independent of IPC latency.
  * Each recording gets its own queue, so one's uploads never reach another.

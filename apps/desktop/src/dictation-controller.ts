@@ -5,7 +5,6 @@ import {
   joinAudioParts,
   sendAudioChunk,
   SessionAudioQueue,
-  startCaptureFirst,
   type Invoke,
 } from "./recording-pipeline";
 import { deliverFinalTranscript, type TargetWrite } from "./target-write";
@@ -395,86 +394,87 @@ export function createDictationController(deps: DictationDeps) {
         markBackupOpened = () => resolve(earlierBackupOpened);
       });
 
-      const sessionId = await startCaptureFirst({
-        lockPasteTarget: () => invoke("capture_paste_target"),
-        // Capture is deliberately attached before the backup file, the session
-        // or any network startup. Its opening chunks wait until those are ready.
-        startCapture: () => capture.start(queueAudioChunk),
-        onCaptureStarted: async () => {
-          setState("recording");
-          deps.startMeter();
-          log(`capture ready startup_ms=${Math.round(performance.now() - startupStartedAt)}`);
+      // The microphone starts first, so words said right after the shortcut
+      // are kept. The paste target is locked at once, alongside it; its
+      // failure is reported below, unless capture fails first.
+      const pasteTarget = invoke("capture_paste_target");
+      pasteTarget.catch(() => undefined);
+      // Capture is deliberately attached before the backup file, the session
+      // or any network startup. Its opening chunks wait until those are ready.
+      await capture.start(queueAudioChunk);
+      setState("recording");
+      deps.startMeter();
+      log(`capture ready startup_ms=${Math.round(performance.now() - startupStartedAt)}`);
 
-          // A hold shortcut may be released, or a toggle shortcut may be pressed
-          // again, while microphone permission/capture is still starting.
-          if (op === operationId && ((holdStart && !pressToTalkHeld) || toggleStart?.stopRequested)) {
-            await stopRecording();
+      // A hold shortcut may be released, or a toggle shortcut may be pressed
+      // again, while microphone permission/capture is still starting.
+      if (op === operationId && ((holdStart && !pressToTalkHeld) || toggleStart?.stopRequested)) {
+        await stopRecording();
+      }
+
+      // The backup opens while the paste target is still being locked.
+      await earlierBackupOpened;
+      const backup = (await invoke("recording_begin", {
+        source: "microphone",
+        name: `Recording ${new Date().toLocaleString()}`,
+      })) as { id: string };
+      try {
+        if (op !== operationId) {
+          // Cancelled while the file was opening; the cancel already tidied
+          // up, and a new recording may have started since. A cancelled
+          // recording neither waits for nor reports the paste target.
+          const cancelled = audioCancelledBeforeBackup.get(op);
+          audioCancelledBeforeBackup.delete(op);
+          if (cancelled?.stopping) await cancelled.stopping;
+          const audio = cancelled?.parts;
+          if (audio?.length) {
+            await sendAudioChunk(
+              invoke,
+              "recording_append_chunk",
+              backup.id,
+              joinAudioParts(audio),
+            ).catch((error) => {
+              log(`recording append failed=${errorMessage(error)}`);
+            });
           }
-        },
-        openBackup: async () => {
-          await earlierBackupOpened;
-          return invoke("recording_begin", {
-            source: "microphone",
-            name: `Recording ${new Date().toLocaleString()}`,
-          }) as Promise<{ id: string }>;
-        },
-        onBackupOpened: async (backup) => {
-          try {
-            if (op !== operationId) {
-              // Cancelled while the file was opening; the cancel already tidied
-              // up, and a new recording may have started since.
-              const cancelled = audioCancelledBeforeBackup.get(op);
-              audioCancelledBeforeBackup.delete(op);
-              if (cancelled?.stopping) await cancelled.stopping;
-              const audio = cancelled?.parts;
-              if (audio?.length) {
-                await sendAudioChunk(
-                  invoke,
-                  "recording_append_chunk",
-                  backup.id,
-                  joinAudioParts(audio),
-                ).catch((error) => {
-                  log(`recording append failed=${errorMessage(error)}`);
-                });
-              }
-              await finishRecording(backup.id, "cancelled", "", "Cancelled by user");
-              return false;
-            }
-            currentRecordingId = backup.id;
-            flushAudioBatch();
-            return true;
-          } finally {
-            markBackupOpened();
+          await finishRecording(backup.id, "cancelled", "", "Cancelled by user");
+          return;
+        }
+        currentRecordingId = backup.id;
+        flushAudioBatch();
+      } finally {
+        markBackupOpened();
+      }
+
+      // The backup was handed over first, so a paste target failure still
+      // finishes it with the audio captured so far.
+      await pasteTarget;
+      // The microphone failed to stop while this started: no session opens.
+      if (captureStopError) throw captureStopError;
+      let sessionId: string;
+      if (live) {
+        try {
+          const session = await openSession();
+          if (session.live !== false) liveSession = true;
+          else if (op === operationId) {
+            // Standard was saved since; it reads the saved recording.
+            log("session opened as Standard; not streaming audio");
+            liveAudioQueue = null;
           }
-        },
-        startSession: async () => {
-          // The microphone failed to stop while this started: no session opens.
-          if (captureStopError) throw captureStopError;
-          if (live) {
-            try {
-              const session = await openSession();
-              if (session.live !== false) liveSession = true;
-              else if (op === operationId) {
-                // Standard was saved since; it reads the saved recording.
-                log("session opened as Standard; not streaming audio");
-                liveAudioQueue = null;
-              }
-              return session.session_id;
-            } catch (error) {
-              if (op !== operationId) throw error;
-              // The Live connection could not open. Recording goes on, and
-              // the saved recording is transcribed with Standard on stop.
-              log(`live session start failed=${errorMessage(error)}; using Standard`);
-              liveAudioQueue = null;
-              return startSession(true);
-            }
-          }
-          // Standard was decided above; saying so keeps a Live model saved
-          // since then from opening a Live connection this recording never uses.
-          return startSession(true);
-        },
-      });
-      if (!sessionId) return;
+          sessionId = session.session_id;
+        } catch (error) {
+          if (op !== operationId) throw error;
+          // The Live connection could not open. Recording goes on, and
+          // the saved recording is transcribed with Standard on stop.
+          log(`live session start failed=${errorMessage(error)}; using Standard`);
+          liveAudioQueue = null;
+          sessionId = await startSession(true);
+        }
+      } else {
+        // Standard was decided above; saying so keeps a Live model saved
+        // since then from opening a Live connection this recording never uses.
+        sessionId = await startSession(true);
+      }
       if (op !== operationId) {
         // Cancelled while the session was starting; the cancel already tidied up.
         await stopSession(sessionId);
@@ -497,8 +497,8 @@ export function createDictationController(deps: DictationDeps) {
       }
       log(`startRecording ready session=${currentSessionId ?? "none"} held=${pressToTalkHeld}`);
     } catch (err) {
-      // A start that failed before its backup file opened never reached
-      // onBackupOpened; the next start must not wait on it.
+      // A start that failed before its backup file opened never handed it
+      // over; the next start must not wait on it.
       markBackupOpened();
       audioCancelledBeforeBackup.delete(op);
       log(`startRecording error=${errorMessage(err)}`);
