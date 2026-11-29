@@ -13,10 +13,11 @@
 //! This file needs no Tauri, so its tests run in the `core` crate.
 
 use crate::debug_log::debug_log_line;
+use crate::json_file::write_file_atomic;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -113,7 +114,8 @@ impl SavedParts {
             key: self.key.clone(),
             parts: self.parts.clone(),
         };
-        if let Err(error) = write_json_atomic(path, &file) {
+        let bytes = serde_json::to_vec(&file).expect("numbers and strings always serialize");
+        if let Err(error) = write_file_atomic(path, &bytes) {
             debug_log_line("parts", &format!("save_failed error={:?}", error.kind()));
         }
     }
@@ -145,21 +147,6 @@ fn load(path: &Path, key: &str) -> Vec<SavedPart> {
             Vec::new()
         }
     }
-}
-
-/// Writes `value` beside `path` and moves it into place, so a crash while
-/// saving leaves the previous file, never a half-written one.
-fn write_json_atomic(path: &Path, value: &PartsFile) -> io::Result<()> {
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let temporary = path.with_file_name(format!(".{name}.tmp"));
-    let mut file = File::create(&temporary)?;
-    file.write_all(&serde_json::to_vec(value)?)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temporary, path)
 }
 
 #[cfg(test)]

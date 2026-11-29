@@ -7,14 +7,15 @@
 //! replaces an existing file on Windows too.) The old version is kept as
 //! `<name>.bak`. A read that finds the file damaged or missing uses the
 //! backup instead. A `.tmp` left by a crash is never read and is overwritten
-//! by the next save.
+//! by the next save. Files that need no backup (a transcription's saved
+//! parts) are saved the same way with [`write_file_atomic`].
 
 use crate::sync::lock;
 use anyhow::{anyhow, Result};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -35,28 +36,48 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Saves `value` as pretty JSON at `path`, keeping the previous file as the
-/// backup. A previous file that does not read back as `T` never replaces a
-/// good backup.
+/// Saves `value` as pretty JSON at `path`, creating its folder, and keeps
+/// the previous file as the backup. A previous file that does not read back
+/// as `T` never replaces a good backup.
 pub fn write_json_atomic<T: Serialize + DeserializeOwned>(path: &Path, value: &T) -> Result<()> {
-    let _saving = lock(&SAVING);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let payload = serde_json::to_string_pretty(value)?;
+    write_then_replace(path, payload.as_bytes(), || {
+        if let Ok(previous) = fs::read(path) {
+            if serde_json::from_slice::<T>(&previous).is_ok() {
+                fs::copy(path, backup_path(path))?;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// Saves `bytes` at `path` the same crash-safe way, with no backup. The
+/// folder must exist already.
+pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_then_replace(path, bytes, || Ok(()))
+}
+
+/// Writes `bytes` to the `.tmp` file and flushes it to the disk, runs
+/// `before_replace` (which must not save through this file), then renames
+/// the `.tmp` over `path`.
+fn write_then_replace(
+    path: &Path,
+    bytes: &[u8],
+    before_replace: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let _saving = lock(&SAVING);
     let temp = temp_path(path);
     {
         let mut file = File::create(&temp)?;
-        file.write_all(payload.as_bytes())?;
+        file.write_all(bytes)?;
         file.sync_all()?;
     }
-    if let Ok(previous) = fs::read(path) {
-        if serde_json::from_slice::<T>(&previous).is_ok() {
-            fs::copy(path, backup_path(path))?;
-        }
-    }
-    fs::rename(&temp, path)?;
-    Ok(())
+    before_replace()?;
+    fs::rename(&temp, path)
 }
 
 /// Makes the backup a copy of the file as it is now, for when the previous
@@ -160,6 +181,21 @@ mod tests {
             fs::read_to_string(&path).unwrap(),
             serde_json::to_string_pretty(&details("second", 2)).unwrap()
         );
+    }
+
+    #[test]
+    fn a_save_with_no_backup_keeps_only_the_new_bytes_and_needs_its_folder() {
+        let dir = TempDir::new();
+        let path = dir.0.join("parts.json");
+        write_file_atomic(&path, b"first").unwrap();
+        write_file_atomic(&path, b"second").unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert!(!backup_path(&path).exists());
+        assert!(!temp_path(&path).exists(), "the temp file is renamed away");
+        let in_missing_folder = dir.0.join("pruned").join("parts.json");
+        assert!(write_file_atomic(&in_missing_folder, b"late").is_err());
+        assert!(!in_missing_folder.parent().unwrap().exists());
     }
 
     #[test]

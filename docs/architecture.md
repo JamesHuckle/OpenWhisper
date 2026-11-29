@@ -114,7 +114,8 @@ WhisperFlow is split into two runtime layers, in one process:
    that part's WAV is sent instead, and so are the parts after it. The parts
    are the same as FLAC or WAV, so a retry never sends audio whose text was
    already saved. A recording sent in parts has each finished part saved
-   in `parts.json` beside it (`parts_path`), so a retry after a failure reads and sends
+   in `parts.json` beside it (`parts_path`, saved the same crash-safe way through
+   `json_file.rs`, with no backup), so a retry after a failure reads and sends
    only the parts that did not finish. A silent part (the same silence level
    as the whole-recording check) is never uploaded and is saved as finished
    and empty, and a part whose text only repeats its prompt is kept with no
