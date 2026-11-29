@@ -220,6 +220,32 @@ mod tests {
     }
 
     #[test]
+    fn saving_parts_leaves_no_backup_or_temp_file() {
+        let folder =
+            std::env::temp_dir().join(format!("openwhisper-parts-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&folder).unwrap();
+        let mut saved = SavedParts::new(Some(folder.join("parts.json")), "k".into());
+        for (index, text) in ["One.", "Two."].into_iter().enumerate() {
+            let start = index as u64 * 10;
+            let end = start + 10;
+            let text = text.into();
+            saved.add(index, SavedPart { start, end, text });
+        }
+        let files: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        let again = SavedParts::new(Some(folder.join("parts.json")), "k".into());
+        let _ = fs::remove_dir_all(&folder);
+
+        assert_eq!(files, ["parts.json"]);
+        assert_eq!(
+            again.get(1, 10, 20).map(|part| part.text.as_str()),
+            Some("Two.")
+        );
+    }
+
+    #[test]
     fn a_file_with_spaced_json_a_silent_part_and_an_older_saved_prompt_is_read() {
         let path =
             std::env::temp_dir().join(format!("openwhisper-parts-{}.json", uuid::Uuid::new_v4()));
