@@ -27,7 +27,9 @@ use std::time::UNIX_EPOCH;
 /// 3: the desktop's FLAC upload parts set the boundaries, and a part that
 /// only repeats its prompt is saved with no text.
 /// 4: the key is a hash of the inputs as a JSON array.
-pub const CHUNKING_VERSION: u32 = 4;
+/// 5: FLAC no longer sets the boundaries: every WAV is cut at the upload
+/// size, whether a part is sent as FLAC or as WAV.
+pub const CHUNKING_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedPart {

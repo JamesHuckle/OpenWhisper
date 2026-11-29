@@ -103,18 +103,17 @@ WhisperFlow is split into two runtime layers, in one process:
    pasted over the Live draft. A Live session handed its saved file is also
    transcribed with the Standard model. For standard transcription the shell
    closes the WAV file and the transcriber reads it from disk in parts
-   (`recording_transcribe`). For a microphone recording the transcriber
-   first encodes the WAV once as lossless FLAC (`src-tauri/src/flac_upload.rs`,
-   about half the bytes for speech), split into parts that each fit one
-   upload, with the byte range of the WAV each holds. The log records how
-   long it took (`encode_ms`, about 60 ms per minute of audio in an ignored
-   timing test in that file) and the WAV and FLAC sizes. The transcriber
-   checks the WAV for silence and uploads the parts,
-   one request each; a long recording's later parts are prompted with the
-   text before them. When the service refuses a FLAC part the rest of the
-   recording goes as WAV parts. The encoder writes the FLAC parts to a
-   temporary folder of their own beside the WAV, which the transcriber holds
-   and which is deleted when it returns, fails or is cancelled. A recording sent in parts has each finished part saved
+   (`recording_transcribe`), each part a fixed byte range that fits one
+   upload as WAV, one request each; a long recording's later parts are
+   prompted with the text before them. For a microphone recording each part
+   is encoded in memory as lossless FLAC just before it is sent
+   (`src-tauri/src/flac_upload.rs`, about half the bytes for speech). The log
+   records how long it took (`encode_ms`, about 65 ms per minute of audio in
+   an ignored timing test in that file) and the WAV and FLAC sizes. When the
+   FLAC cannot be made, is larger than one upload or the service refuses it,
+   that part's WAV is sent instead, and so are the parts after it. The parts
+   are the same as FLAC or WAV, so a retry never sends audio whose text was
+   already saved. A recording sent in parts has each finished part saved
    in `parts.json` beside it (`parts_path`), so a retry after a failure reads and sends
    only the parts that did not finish. A silent part (the same silence level
    as the whole-recording check) is never uploaded and is saved as finished

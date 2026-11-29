@@ -1,10 +1,12 @@
 //! Turns a saved recording into text and tidies it, over the OpenAI API.
 //!
-//! A dictation's single FLAC upload part goes in one request. A long
-//! recording goes in parts, in order, each prompted with the end of the text
-//! before it; each finished part is saved (src/saved_parts.rs), so a retry
-//! sends only the rest. The tidy pass splits a long transcript at sentences
-//! and tidies up to five pieces at once.
+//! A dictation goes in one request. A long recording goes in parts of a
+//! fixed size, in order, each prompted with the end of the text before it;
+//! each finished part is saved (src/saved_parts.rs), so a retry sends only
+//! the rest. A microphone recording's parts go as lossless FLAC, made in
+//! memory as each is sent, and as WAV once the service refuses one. The tidy
+//! pass splits a long transcript at sentences and tidies up to five pieces at
+//! once.
 //!
 //! The part rules are shared with the Android app
 //! (packages/protocol/audio-examples/cases.json). This file needs no Tauri,
@@ -12,7 +14,7 @@
 
 use crate::audio_rules::{kept_part_text, max_upload_bytes, pcm_is_silent, previous_part_text};
 use crate::debug_log::debug_log_line;
-use crate::flac_upload::{self, UploadPart};
+use crate::flac_upload;
 use crate::openai_api::{ApiError, OpenAiApi};
 use crate::recording_store::WAV_HEADER_BYTES;
 use crate::saved_parts::{parts_key, SavedPart, SavedParts};
@@ -22,11 +24,10 @@ use futures_util::future::try_join_all;
 use regex::Regex;
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
-use tempfile::TempDir;
 
 const MIN_SENTENCES_PER_POLISH_CHUNK: usize = 4;
 const MAX_PARALLEL_POLISH_CHUNKS: usize = 5;
@@ -77,14 +78,10 @@ impl TranscribeError {
         }
     }
 
-    /// Whether the audio sent could not be used (HTTP 400) or its file could
-    /// not be read: the saved WAV is sent instead.
+    /// Whether the service could not use the audio sent (HTTP 400): the
+    /// part's WAV is sent instead.
     fn upload_refused(&self) -> bool {
-        match self {
-            TranscribeError::Api(error) => error.is_bad_request(),
-            TranscribeError::Io(_) => true,
-            TranscribeError::Message(_) => false,
-        }
+        matches!(self, TranscribeError::Api(error) if error.is_bad_request())
     }
 }
 
@@ -125,15 +122,6 @@ pub struct Transcriber<A> {
     polish: PolishSettings,
 }
 
-/// One part of a long recording: its byte range in the WAV's audio, and the
-/// FLAC copy to upload in its place, if any.
-#[derive(Clone)]
-struct Part {
-    start: u64,
-    end: u64,
-    upload: Option<PathBuf>,
-}
-
 impl<A: OpenAiApi> Transcriber<A> {
     pub fn new(api: A, model: &str, polish: PolishSettings) -> Self {
         Self {
@@ -159,79 +147,30 @@ impl<A: OpenAiApi> Transcriber<A> {
             .await?)
     }
 
-    /// Transcribes a saved recording. A microphone recording goes as its
-    /// FLAC upload parts (src/flac_upload.rs), made here and deleted when
-    /// this returns: a dictation's single part as it is, a long recording's
-    /// parts with the text before each as context. The saved file itself
-    /// goes, in parts when it is long, for any other recording, when no
-    /// parts could be made or the service refuses one.
+    /// Transcribes a saved recording. A microphone recording's parts go as
+    /// lossless FLAC (src/flac_upload.rs), made in memory as each is sent.
     pub async fn transcribe_recording(
         &self,
         audio: &SavedAudio,
         prompt: &str,
         on_progress: &(dyn Fn(usize, usize) + Send + Sync),
     ) -> Result<String, TranscribeError> {
-        // Holds the parts' folder until the transcription ends.
-        let uploads = if audio.microphone {
-            flac_upload_parts(&audio.audio_path).await
-        } else {
-            None
-        };
-        let upload_parts = uploads.as_ref().map_or(&[][..], |(_, parts)| parts);
-        self.transcribe_with_uploads(audio, prompt, on_progress, upload_parts)
-            .await
-    }
-
-    /// Transcribes a saved recording, sending `upload_parts` in place of
-    /// its WAV when they are usable.
-    async fn transcribe_with_uploads(
-        &self,
-        audio: &SavedAudio,
-        prompt: &str,
-        on_progress: &(dyn Fn(usize, usize) + Send + Sync),
-        upload_parts: &[UploadPart],
-    ) -> Result<String, TranscribeError> {
-        let mut parts = usable_upload_parts(upload_parts);
-        if parts.len() == 1 {
-            match self.transcribe_upload_part(&parts[0].path, prompt).await {
-                Err(error) if error.upload_refused() => debug_log_line(
-                    "transcriber",
-                    &format!(
-                        "upload part refused error={}; sending the saved file",
-                        error.describe()
-                    ),
-                ),
-                sent => return sent,
-            }
-            parts.clear();
-        }
         self.transcribe_file(
             &audio.audio_path,
             &audio.mime_type,
             prompt,
             on_progress,
             audio.parts_path.clone(),
-            &parts,
+            audio.microphone,
         )
         .await
     }
 
-    /// Sends the FLAC upload part at `path`. A part that cannot be read
-    /// fails as refused, so the caller sends the WAV instead.
-    async fn transcribe_upload_part(
-        &self,
-        path: &Path,
-        prompt: &str,
-    ) -> Result<String, TranscribeError> {
-        let audio = read_file(path.to_path_buf()).await?;
-        self.transcribe_bytes(audio, flac_upload::MIME_TYPE, prompt)
-            .await
-    }
-
-    /// Transcribes a file on disk. A WAV too large for one request goes in
-    /// parts; with `upload_parts`, a WAV goes as those smaller copies, one
-    /// request each. With `parts_path`, each finished part is saved there
-    /// and a later call with the same audio and settings sends only the rest.
+    /// Transcribes a file on disk. A WAV too large for one request, and any
+    /// WAV with `flac`, goes in parts (`transcribe_wav_file`). With
+    /// `parts_path`, each finished part of a recording sent in more than one
+    /// part is saved there and a later call with the same audio and settings
+    /// sends only the rest.
     async fn transcribe_file(
         &self,
         path: &Path,
@@ -239,7 +178,7 @@ impl<A: OpenAiApi> Transcriber<A> {
         prompt: &str,
         on_progress: &(dyn Fn(usize, usize) + Send + Sync),
         parts_path: Option<PathBuf>,
-        upload_parts: &[UploadPart],
+        flac: bool,
     ) -> Result<String, TranscribeError> {
         let size = fs::metadata(path)
             .map(|metadata| metadata.len())
@@ -248,10 +187,9 @@ impl<A: OpenAiApi> Transcriber<A> {
             return Err(TranscribeError::Message("No audio bytes provided".into()));
         }
         let limit = max_upload_bytes();
-        if is_wav(mime_type) && (size > limit || !upload_parts.is_empty()) {
-            let saved = SavedParts::new(parts_path, parts_key(path, &self.model, prompt)?);
+        if is_wav(mime_type) && (size > limit || flac) {
             return self
-                .transcribe_wav_file(path, prompt, on_progress, saved, upload_parts)
+                .transcribe_wav_file(path, prompt, on_progress, parts_path, flac)
                 .await;
         }
         if size > limit {
@@ -265,65 +203,40 @@ impl<A: OpenAiApi> Transcriber<A> {
         self.transcribe_bytes(audio, mime_type, prompt).await
     }
 
-    /// Sends a saved WAV in parts, in order, each prompted with the end of
-    /// the text before it. The upload parts, when they cover the whole WAV,
-    /// are sent in place of its bytes; once the service refuses one, the
-    /// rest of the recording goes as WAV parts.
+    /// Sends a saved WAV in parts of a fixed size, in order, each prompted
+    /// with the end of the text before it. With `flac` each part goes as
+    /// FLAC until one cannot be (`transcribe_wav_part`); the parts are the
+    /// same either way, so a part saved as WAV is reused when a retry sends
+    /// FLAC, and the other way round.
     async fn transcribe_wav_file(
         &self,
         path: &Path,
         prompt: &str,
         on_progress: &(dyn Fn(usize, usize) + Send + Sync),
-        mut saved: SavedParts,
-        upload_parts: &[UploadPart],
+        parts_path: Option<PathBuf>,
+        flac: bool,
     ) -> Result<String, TranscribeError> {
         let format = read_wav_format(&mut File::open(path)?)?;
         let audio_bytes = format.data_bytes;
         let frame_bytes = format.frame_bytes();
         let wav_part_bytes = ((max_upload_bytes() - 128) / frame_bytes).max(1) * frame_bytes;
-        let wav_parts = |start: u64| -> Vec<Part> {
-            (start..audio_bytes)
-                .step_by(wav_part_bytes as usize)
-                .map(|offset| Part {
-                    start: offset,
-                    end: (offset + wav_part_bytes).min(audio_bytes),
-                    upload: None,
-                })
-                .collect()
-        };
-
-        let mut parts: Vec<Part> = upload_parts
-            .iter()
-            .map(|part| Part {
-                start: part.pcm_start,
-                end: part.pcm_end,
-                upload: Some(part.path.clone()),
-            })
+        let parts: Vec<(u64, u64)> = (0..audio_bytes)
+            .step_by(wav_part_bytes as usize)
+            .map(|start| (start, (start + wav_part_bytes).min(audio_bytes)))
             .collect();
-        if !parts.is_empty() && !parts_cover(&parts, audio_bytes, frame_bytes) {
-            debug_log_line(
-                "parts",
-                "upload parts do not match the recording; sending it as WAV",
-            );
-            parts.clear();
-        }
-        if parts.is_empty() {
-            parts = wav_parts(0);
-        }
+        // A recording sent in one request saves no parts: a retry sends it
+        // whole again anyway.
+        let parts_path = parts_path.filter(|_| parts.len() > 1);
+        let mut saved = SavedParts::new(parts_path, parts_key(path, &self.model, prompt)?);
+        let mut flac = flac && format.sample_width == 2;
 
         let mut transcripts: Vec<String> = Vec::new();
-        let mut index = 0;
-        while index < parts.len() {
-            let Part {
-                start,
-                mut end,
-                upload,
-            } = parts[index].clone();
+        for (index, &(start, mut end)) in parts.iter().enumerate() {
             // A part finished on an earlier try is looked up before its audio
             // is read, so a retry reads only the parts still to send.
             let mut done = saved.get(index, start, end).map(|part| part.text.clone());
             let mut wav = Vec::new();
-            if done.is_none() && upload.is_none() {
+            if done.is_none() {
                 wav = read_wav_file_part(path.to_path_buf(), format, start, end).await?;
                 let audio_read = wav.len() as u64 - WAV_HEADER_BYTES;
                 if audio_read == 0 {
@@ -334,25 +247,22 @@ impl<A: OpenAiApi> Transcriber<A> {
                 end = start + audio_read;
                 done = saved.get(index, start, end).map(|part| part.text.clone());
             }
-            // A silent part is never uploaded: it costs a request and the
-            // model answers it by repeating its prompt. It is saved as
-            // finished and empty, so a retry skips it too.
-            let silent = done.is_none()
-                && format.sample_width == 2
-                && if upload.is_none() {
-                    pcm_is_silent(&mut &wav[WAV_HEADER_BYTES as usize..])?
-                } else {
-                    audio_is_silent(path.to_path_buf(), format, start, end).await?
-                };
             let text = match done {
                 // Its text is reused, and builds the next part's prompt as
                 // before.
                 Some(text) => text,
                 None => {
-                    let text = if silent {
+                    // A silent part is never uploaded: it costs a request and
+                    // the model answers it by repeating its prompt. It is
+                    // saved as finished and empty, so a retry skips it too.
+                    let text = if format.sample_width == 2
+                        && pcm_is_silent(&mut &wav[WAV_HEADER_BYTES as usize..])?
+                    {
                         String::new()
                     } else {
-                        on_progress(index + 1, parts.len());
+                        if parts.len() > 1 {
+                            on_progress(index + 1, parts.len());
+                        }
                         let previous = previous_part_text(&transcripts);
                         let contextual_prompt = if previous.is_empty() {
                             prompt.to_string()
@@ -361,32 +271,10 @@ impl<A: OpenAiApi> Transcriber<A> {
                                 .trim()
                                 .to_string()
                         };
-                        let sent = match &upload {
-                            None => {
-                                self.transcribe_bytes(wav, "audio/wav", &contextual_prompt)
-                                    .await
-                            }
-                            Some(upload) => {
-                                self.transcribe_upload_part(upload, &contextual_prompt)
-                                    .await
-                            }
-                        };
-                        match sent {
-                            Ok(text) => kept_part_text(text.trim(), &contextual_prompt, &previous),
-                            Err(error) if upload.is_some() && error.upload_refused() => {
-                                debug_log_line(
-                                    "parts",
-                                    &format!(
-                                        "upload part refused part={} error={}; sending the rest as WAV",
-                                        index + 1,
-                                        error.describe()
-                                    ),
-                                );
-                                parts.splice(index.., wav_parts(start));
-                                continue;
-                            }
-                            Err(error) => return Err(error),
-                        }
+                        let text = self
+                            .transcribe_wav_part(wav, format, &mut flac, &contextual_prompt, index)
+                            .await?;
+                        kept_part_text(text.trim(), &contextual_prompt, &previous)
                     };
                     saved.add(
                         index,
@@ -400,7 +288,6 @@ impl<A: OpenAiApi> Transcriber<A> {
                 }
             };
             transcripts.push(text);
-            index += 1;
         }
         Ok(transcripts
             .iter()
@@ -410,6 +297,75 @@ impl<A: OpenAiApi> Transcriber<A> {
             .join(" ")
             .trim()
             .to_string())
+    }
+
+    /// Sends one WAV part, encoded as FLAC while `flac` holds. When the FLAC
+    /// cannot be made, is too large for one request or is refused by the
+    /// service, the same WAV is sent instead, and `flac` is cleared so the
+    /// rest of the recording goes as WAV.
+    ///
+    /// Logs how long the encoding took and the sizes before and after, so the
+    /// wait it adds between stopping and the text appearing can be checked.
+    async fn transcribe_wav_part(
+        &self,
+        wav: Vec<u8>,
+        format: WavFormat,
+        flac: &mut bool,
+        prompt: &str,
+        index: usize,
+    ) -> Result<String, TranscribeError> {
+        if !*flac {
+            return self.transcribe_bytes(wav, "audio/wav", prompt).await;
+        }
+        let part = index + 1;
+        let started = Instant::now();
+        // Shared with the encoder's thread, so the WAV is still here to send
+        // if encoding fails, even by a panic.
+        let wav = Arc::new(wav);
+        let encoded = {
+            let wav = Arc::clone(&wav);
+            blocking(move || flac_upload::encode_pcm16(&wav, &format)).await
+        };
+        let wav = Arc::try_unwrap(wav).unwrap_or_else(|wav| wav.to_vec());
+        match encoded {
+            Ok(body) if body.len() as u64 <= max_upload_bytes() => {
+                debug_log_line(
+                    "recording",
+                    &format!(
+                        "FLAC upload part={part} encode_ms={} wav_bytes={} flac_bytes={}",
+                        started.elapsed().as_millis(),
+                        wav.len(),
+                        body.len()
+                    ),
+                );
+                match self
+                    .transcribe_bytes(body, flac_upload::MIME_TYPE, prompt)
+                    .await
+                {
+                    Err(error) if error.upload_refused() => debug_log_line(
+                        "parts",
+                        &format!(
+                            "FLAC part refused part={part} error={}; sending the rest as WAV",
+                            error.describe()
+                        ),
+                    ),
+                    sent => return sent,
+                }
+            }
+            Ok(body) => debug_log_line(
+                "recording",
+                &format!(
+                    "FLAC upload part={part} too large flac_bytes={}; sending the rest as WAV",
+                    body.len()
+                ),
+            ),
+            Err(error) => debug_log_line(
+                "recording",
+                &format!("FLAC upload part={part} failed: {error}; sending the rest as WAV"),
+            ),
+        }
+        *flac = false;
+        self.transcribe_bytes(wav, "audio/wav", prompt).await
     }
 
     /// Runs a fast model pass to strip filler words, fix sentence structure
@@ -529,97 +485,15 @@ pub struct SavedAudio {
     pub audio_path: PathBuf,
     pub mime_type: String,
     /// A 16-bit PCM WAV from the microphone, uploaded as smaller lossless
-    /// FLAC parts.
+    /// FLAC.
     pub microphone: bool,
     /// Where the finished parts of a long recording are saved, so a retry
     /// after a failure sends only the rest.
     pub parts_path: Option<PathBuf>,
 }
 
-/// Writes the smaller, lossless FLAC parts of a microphone recording that are
-/// uploaded in place of its WAV, one request each, in a new folder inside
-/// the recording's. None when they could not be made, and no parts when the
-/// WAV holds no audio: the WAV is then sent, as it is for the rest of a
-/// recording once the service refuses a part.
-///
-/// The parts come with their folder, deleted with them when it is dropped:
-/// when the transcription returns, fails or is cancelled, even while it
-/// encodes, and a retry meanwhile writes to a folder of its own.
-///
-/// Logs how long the encoding took and the sizes before and after, so the
-/// wait it adds between stopping and the text appearing can be checked.
-async fn flac_upload_parts(wav_path: &Path) -> Option<(TempDir, Vec<UploadPart>)> {
-    let wav_bytes = fs::metadata(wav_path).map(|m| m.len()).unwrap_or(0);
-    let started = Instant::now();
-    let path = wav_path.to_path_buf();
-    let written = blocking(move || {
-        let written = flac_upload::write_upload_parts(&path, max_upload_bytes());
-        #[cfg(test)]
-        tests::pause_encoder(&path);
-        written
-    })
-    .await;
-    let encode_ms = started.elapsed().as_millis();
-    match written {
-        Ok(uploads) => {
-            let parts = &uploads.1;
-            let flac_bytes: u64 = parts
-                .iter()
-                .filter_map(|part| fs::metadata(&part.path).ok())
-                .map(|m| m.len())
-                .sum();
-            debug_log_line(
-                "recording",
-                &format!(
-                    "FLAC upload parts: {} parts, encode_ms={encode_ms} wav_bytes={wav_bytes} flac_bytes={flac_bytes}",
-                    parts.len()
-                ),
-            );
-            Some(uploads)
-        }
-        Err(error) => {
-            debug_log_line("recording", &format!("FLAC upload parts failed: {error}"));
-            None
-        }
-    }
-}
-
 fn is_wav(mime_type: &str) -> bool {
     matches!(mime_type, "audio/wav" | "audio/x-wav")
-}
-
-/// The upload parts, in order, or none when any is missing, empty, too large
-/// for one request or not where the one before it ended: the WAV is sent
-/// instead.
-fn usable_upload_parts(parts: &[UploadPart]) -> Vec<UploadPart> {
-    let mut usable: Vec<UploadPart> = Vec::new();
-    for part in parts {
-        let size = fs::metadata(&part.path)
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
-        let expected_start = usable.last().map_or(0, |last| last.pcm_end);
-        if part.pcm_start != expected_start
-            || part.pcm_end <= part.pcm_start
-            || size == 0
-            || size > max_upload_bytes()
-        {
-            return Vec::new();
-        }
-        usable.push(part.clone());
-    }
-    usable
-}
-
-/// Whether `parts` cover the audio, in order, each from a whole sample.
-fn parts_cover(parts: &[Part], audio_bytes: u64, frame_bytes: u64) -> bool {
-    let mut expected = 0;
-    for part in parts {
-        if part.start != expected || part.end <= part.start || part.start % frame_bytes != 0 {
-            return false;
-        }
-        expected = part.end;
-    }
-    expected == audio_bytes
 }
 
 async fn blocking<T: Send + 'static>(
@@ -645,22 +519,6 @@ async fn read_wav_file_part(
     #[cfg(test)]
     lock(&tests::AUDIO_READS).push((path.clone(), start, end));
     blocking(move || read_wav_part(File::open(path)?, format, start, end)).await
-}
-
-/// Whether the WAV's audio from byte `start` to `end` is silent, read a
-/// block at a time so a long part is never held in memory whole.
-async fn audio_is_silent(
-    path: PathBuf,
-    format: WavFormat,
-    start: u64,
-    end: u64,
-) -> io::Result<bool> {
-    blocking(move || {
-        let mut file = File::open(path)?;
-        file.seek(SeekFrom::Start(format.data_offset + start))?;
-        pcm_is_silent(&mut BufReader::new(file).take(end - start))
-    })
-    .await
 }
 
 fn build_polish_system(custom_prompt: &str) -> String {
@@ -820,32 +678,12 @@ mod tests {
     use crate::wav_file::wav_bytes;
     use serde_json::Value;
     use std::collections::VecDeque;
-    use std::io::Write;
-    use std::sync::mpsc;
-    use std::time::Duration;
+    use std::io::{Seek, SeekFrom, Write};
 
     const SPEECH: i16 = 8_000;
 
     /// Every WAV byte range `read_wav_file_part` read, with its file.
     pub(super) static AUDIO_READS: Mutex<Vec<(PathBuf, u64, u64)>> = Mutex::new(Vec::new());
-
-    /// The WAVs whose encoder, once it has written its parts, tells the test
-    /// and waits for it before handing them over.
-    #[allow(clippy::type_complexity)]
-    static ENCODER_PAUSES: Mutex<Vec<(PathBuf, mpsc::Sender<()>, mpsc::Receiver<()>)>> =
-        Mutex::new(Vec::new());
-
-    pub(super) fn pause_encoder(wav_path: &Path) {
-        let pause = {
-            let mut pauses = lock(&ENCODER_PAUSES);
-            let index = pauses.iter().position(|(path, _, _)| path == wav_path);
-            index.map(|index| pauses.remove(index))
-        };
-        if let Some((_, written, release)) = pause {
-            written.send(()).unwrap();
-            release.recv_timeout(Duration::from_secs(10)).unwrap();
-        }
-    }
 
     fn part_bytes() -> u64 {
         (max_upload_bytes() - 128) / 2 * 2
@@ -973,25 +811,12 @@ mod tests {
         path
     }
 
-    /// Stand-ins for the desktop's FLAC upload parts of `path`, split at
-    /// `bounds` (byte offsets in its audio).
-    fn flac_parts(path: &Path, bounds: &[u64]) -> Vec<UploadPart> {
-        let audio_bytes = fs::metadata(path).unwrap().len() - 44;
-        let mut edges = vec![0];
-        edges.extend_from_slice(bounds);
-        edges.push(audio_bytes);
-        edges
-            .windows(2)
-            .enumerate()
-            .map(|(index, edge)| {
-                let part = path.with_file_name(format!("audio.part-{}.flac", index + 1));
-                fs::write(&part, format!("fLaC part {}", index + 1)).unwrap();
-                UploadPart {
-                    path: part,
-                    pcm_start: edge[0],
-                    pcm_end: edge[1],
-                }
-            })
+    /// The PCM bytes a FLAC upload decodes to.
+    fn decoded_pcm(flac: &[u8]) -> Vec<u8> {
+        claxon::FlacReader::new(flac)
+            .unwrap()
+            .samples()
+            .flat_map(|sample| (sample.unwrap() as i16).to_le_bytes())
             .collect()
     }
 
@@ -1024,13 +849,13 @@ mod tests {
         wavs: Vec<Vec<u8>>,
     }
 
-    /// Transcribes `path` with its parts saved beside it, and FLAC upload
-    /// parts when given.
+    /// Transcribes `path` with its parts saved beside it, as FLAC with
+    /// `flac`.
     async fn transcribe_long(
         path: &Path,
         replies: Vec<Result<String, ApiError>>,
         prompt: &str,
-        upload_parts: &[UploadPart],
+        flac: bool,
     ) -> LongRun {
         let count = replies.len();
         let transcriber = transcriber(FakeApi::transcribing(replies));
@@ -1044,7 +869,7 @@ mod tests {
                 prompt,
                 &|current, total| lock(&progress).push((current, total)),
                 Some(path.with_file_name("parts.json")),
-                upload_parts,
+                flac,
             )
             .await;
         assert!(
@@ -1123,7 +948,7 @@ mod tests {
                 "",
                 &|current, total| lock(&progress).push((current, total)),
                 None,
-                &[],
+                false,
             )
             .await
             .unwrap();
@@ -1143,48 +968,74 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_long_recording_is_sent_as_its_flac_parts_with_chained_prompts() {
-        let dir = TempDir::new();
-        let path = long_wav(&dir.0, &[SPEECH; 3]);
-        let audio_bytes = fs::metadata(&path).unwrap().len() - 44;
-        let parts = flac_parts(&path, &[2 * part_bytes()]);
-
-        let run = transcribe_long(&path, ok(&["First.", "Second."]), "Zoon", &parts).await;
-        let saved = saved_texts(&path);
-        // A retry after both finished uploads nothing.
-        let retry = transcribe_long(&path, vec![], "Zoon", &parts).await;
-
-        assert_eq!(run.result.unwrap(), "First. Second.");
-        assert_eq!(
-            run.sent,
-            vec![
-                ("audio/flac".to_string(), Some(b"fLaC part 1".to_vec())),
-                ("audio/flac".to_string(), Some(b"fLaC part 2".to_vec())),
-            ]
-        );
-        assert_eq!(
-            run.prompts,
-            ["Zoon", "Zoon\nPrevious segment transcript: First."]
-        );
-        assert_eq!(run.progress, [(1, 2), (2, 2)]);
-        assert_eq!(
-            saved,
-            [
-                (0, 2 * part_bytes(), "First.".to_string()),
-                (2 * part_bytes(), audio_bytes, "Second.".to_string()),
-            ]
-        );
-        assert_eq!(retry.result.unwrap(), "First. Second.");
-        assert!(retry.sent.is_empty());
+    /// Fills part `index` of the long WAV at `path` with loud noise, which
+    /// FLAC cannot make smaller.
+    fn fill_with_noise(path: &Path, index: u64) {
+        let mut seed = 12_345_u32;
+        let noise: Vec<u8> = (0..part_bytes())
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (seed >> 24) as u8
+            })
+            .collect();
+        let mut file = File::options().write(true).open(path).unwrap();
+        file.seek(SeekFrom::Start(44 + index * part_bytes()))
+            .unwrap();
+        file.write_all(&noise).unwrap();
     }
 
     #[tokio::test]
-    async fn a_refused_flac_part_sends_the_rest_of_the_recording_as_wav() {
+    async fn a_long_recording_is_sent_as_flac_parts_with_chained_prompts() {
         let dir = TempDir::new();
         let path = long_wav(&dir.0, &[SPEECH; 3]);
         let audio_bytes = fs::metadata(&path).unwrap().len() - 44;
-        let parts = flac_parts(&path, &[part_bytes()]);
+
+        let run = transcribe_long(&path, ok(&["First.", "Second.", "Third."]), "Zoon", true).await;
+        let saved = saved_texts(&path);
+        // A retry after every part finished uploads nothing.
+        let retry = transcribe_long(&path, vec![], "Zoon", true).await;
+
+        assert_eq!(run.result.unwrap(), "First. Second. Third.");
+        let ranges = [
+            (0, part_bytes()),
+            (part_bytes(), 2 * part_bytes()),
+            (2 * part_bytes(), audio_bytes),
+        ];
+        assert_eq!(run.sent.len(), 3);
+        for ((mime, flac), (start, end)) in run.sent.iter().zip(ranges) {
+            assert_eq!(mime, "audio/flac");
+            let flac = flac.as_ref().unwrap();
+            assert!(flac.len() as u64 <= max_upload_bytes());
+            // Each part is one whole FLAC file of exactly its WAV range.
+            assert!(decoded_pcm(flac)[..] == wav_part(&path, start, end)[44..]);
+        }
+        assert_eq!(
+            run.prompts,
+            [
+                "Zoon",
+                "Zoon\nPrevious segment transcript: First.",
+                "Zoon\nPrevious segment transcript: Second.",
+            ]
+        );
+        assert_eq!(run.progress, [(1, 3), (2, 3), (3, 3)]);
+        assert_eq!(
+            saved,
+            [
+                (0, part_bytes(), "First.".to_string()),
+                (part_bytes(), 2 * part_bytes(), "Second.".to_string()),
+                (2 * part_bytes(), audio_bytes, "Third.".to_string()),
+            ]
+        );
+        assert_eq!(retry.result.unwrap(), "First. Second. Third.");
+        assert!(retry.sent.is_empty());
+        assert!(retry.reads.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_flac_part_is_resent_as_its_wav_and_the_rest_goes_as_wav() {
+        let dir = TempDir::new();
+        let path = long_wav(&dir.0, &[SPEECH; 3]);
+        let audio_bytes = fs::metadata(&path).unwrap().len() - 44;
 
         let run = transcribe_long(
             &path,
@@ -1195,12 +1046,11 @@ mod tests {
                 Ok("Three.".into()),
             ],
             "Zoon",
-            &parts,
+            true,
         )
         .await;
-        // A retry tries the FLAC part once more, then reuses the WAV parts
-        // that finished.
-        let retry = transcribe_long(&path, vec![Err(bad_request(None))], "Zoon", &parts).await;
+        // The parts are the same as FLAC or WAV, so a retry reuses them all.
+        let retry = transcribe_long(&path, vec![], "Zoon", true).await;
 
         assert_eq!(run.result.unwrap(), "One. Two. Three.");
         assert_eq!(
@@ -1219,8 +1069,9 @@ mod tests {
                 "Zoon\nPrevious segment transcript: Two.",
             ]
         );
-        assert_eq!(run.progress, [(1, 2), (2, 2), (2, 3), (3, 3)]);
-        // The WAV parts are the recording's own audio behind a header.
+        assert_eq!(run.progress, [(1, 3), (2, 3), (3, 3)]);
+        // The refused part's audio is sent again from the WAV it was encoded
+        // from: each part is read once.
         assert!(
             run.wavs
                 == [
@@ -1228,20 +1079,69 @@ mod tests {
                     wav_part(&path, 2 * part_bytes(), audio_bytes),
                 ]
         );
+        assert_eq!(
+            run.reads,
+            [
+                (0, part_bytes()),
+                (part_bytes(), 2 * part_bytes()),
+                (2 * part_bytes(), audio_bytes),
+            ]
+        );
         assert_eq!(retry.result.unwrap(), "One. Two. Three.");
-        assert_eq!(retry.prompts, ["Zoon\nPrevious segment transcript: One."]);
+        assert!(retry.sent.is_empty());
     }
 
     #[tokio::test]
-    async fn flac_parts_that_do_not_cover_the_recording_are_not_sent() {
+    async fn a_retry_after_falling_back_to_wav_sends_only_the_unfinished_audio() {
         let dir = TempDir::new();
         let path = long_wav(&dir.0, &[SPEECH; 3]);
-        let short = &flac_parts(&path, &[part_bytes()])[..1];
+        let audio_bytes = fs::metadata(&path).unwrap().len() - 44;
 
-        let run = transcribe_long(&path, ok(&["A.", "B.", "C."]), "Zoon", short).await;
+        let failed = transcribe_long(
+            &path,
+            vec![
+                Ok("One.".into()),
+                Err(bad_request(None)),
+                Ok("Two.".into()),
+                Err(ApiError::Connection("reset".into())),
+            ],
+            "Zoon",
+            true,
+        )
+        .await;
+        let retry = transcribe_long(&path, ok(&["Three."]), "Zoon", true).await;
 
-        assert_eq!(run.result.unwrap(), "A. B. C.");
+        assert!(failed.result.is_err());
+        assert_eq!(retry.result.unwrap(), "One. Two. Three.");
+        // Only the part that did not finish is read and sent, as FLAC again.
+        assert_eq!(retry.reads, [(2 * part_bytes(), audio_bytes)]);
+        assert_eq!(retry.sent.len(), 1);
+        assert_eq!(retry.sent[0].0, "audio/flac");
+        assert!(
+            decoded_pcm(retry.sent[0].1.as_ref().unwrap())[..]
+                == wav_part(&path, 2 * part_bytes(), audio_bytes)[44..]
+        );
+        assert_eq!(retry.prompts, ["Zoon\nPrevious segment transcript: Two."]);
+    }
+
+    #[tokio::test]
+    async fn a_flac_part_too_large_for_one_request_is_sent_as_wav() {
+        let dir = TempDir::new();
+        let path = long_wav(&dir.0, &[SPEECH; 2]);
+        let audio_bytes = fs::metadata(&path).unwrap().len() - 44;
+        fill_with_noise(&path, 0);
+
+        let run = transcribe_long(&path, ok(&["Noise.", "Speech."]), "Zoon", true).await;
+
+        assert_eq!(run.result.unwrap(), "Noise. Speech.");
         assert!(run.sent.iter().all(|(mime, _)| mime == "audio/wav"));
+        assert!(
+            run.wavs
+                == [
+                    wav_part(&path, 0, part_bytes()),
+                    wav_part(&path, part_bytes(), audio_bytes),
+                ]
+        );
     }
 
     #[tokio::test]
@@ -1249,20 +1149,23 @@ mod tests {
         let dir = TempDir::new();
         let path = long_wav(&dir.0, &[SPEECH, 0, 0]);
         let audio_bytes = fs::metadata(&path).unwrap().len() - 44;
-        let parts = flac_parts(&path, &[part_bytes()]);
 
-        let run = transcribe_long(&path, ok(&["Only part."]), "Zoon", &parts).await;
+        let run = transcribe_long(&path, ok(&["Only part."]), "Zoon", true).await;
 
         assert_eq!(run.result.unwrap(), "Only part.");
         assert_eq!(
-            run.sent,
-            [("audio/flac".to_string(), Some(b"fLaC part 1".to_vec()))]
+            run.sent
+                .iter()
+                .map(|(mime, _)| mime.as_str())
+                .collect::<Vec<_>>(),
+            ["audio/flac"]
         );
         assert_eq!(
             saved_texts(&path),
             [
                 (0, part_bytes(), "Only part.".to_string()),
-                (part_bytes(), audio_bytes, String::new()),
+                (part_bytes(), 2 * part_bytes(), String::new()),
+                (2 * part_bytes(), audio_bytes, String::new()),
             ]
         );
     }
@@ -1291,14 +1194,6 @@ mod tests {
                     .map(|reply| if reply.is_some() { SPEECH } else { 0 })
                     .collect();
                 let path = long_wav(&dir.0, &peaks);
-                let bounds: Vec<u64> = (1..replies.len() as u64)
-                    .map(|n| n * part_bytes())
-                    .collect();
-                let parts = if as_flac {
-                    flac_parts(&path, &bounds)
-                } else {
-                    Vec::new()
-                };
 
                 let run = transcribe_long(
                     &path,
@@ -1308,11 +1203,13 @@ mod tests {
                         .map(|text| Ok(text.to_string()))
                         .collect(),
                     "Zoon",
-                    &parts,
+                    as_flac,
                 )
                 .await;
 
                 assert_eq!(run.result.unwrap(), case["transcript"], "{about}");
+                let mime = if as_flac { "audio/flac" } else { "audio/wav" };
+                assert!(run.sent.iter().all(|(sent, _)| sent == mime), "{about}");
                 let expected_prompts: Vec<String> = case["quoted"]
                     .as_array()
                     .unwrap()
@@ -1364,10 +1261,10 @@ mod tests {
                 Err(network),
             ],
             "Zoon",
-            &[],
+            false,
         )
         .await;
-        let retry = transcribe_long(&path, ok(&["Third part."]), "Zoon", &[]).await;
+        let retry = transcribe_long(&path, ok(&["Third part."]), "Zoon", false).await;
 
         assert!(failed.result.is_err());
         assert_eq!(
@@ -1395,7 +1292,7 @@ mod tests {
             &path,
             vec![Ok("First part.".into()), Err(bad_request(None))],
             "Zoon",
-            &[],
+            false,
         )
         .await;
 
@@ -1426,7 +1323,7 @@ mod tests {
                 Err(ApiError::Connection("reset".into())),
             ],
             "Zoon",
-            &[],
+            false,
         )
         .await;
         // Older versions also saved the prompt each part was sent with.
@@ -1441,7 +1338,7 @@ mod tests {
         }
         fs::write(&parts_path, saved.to_string()).unwrap();
 
-        let retry = transcribe_long(&path, ok(&["Third part."]), "Zoon", &[]).await;
+        let retry = transcribe_long(&path, ok(&["Third part."]), "Zoon", false).await;
 
         assert!(failed.result.is_err());
         assert_eq!(
@@ -1472,8 +1369,8 @@ mod tests {
         .unwrap();
         drop(file);
 
-        let run = transcribe_long(&path, ok(&["One.", "Two.", "Three."]), "Zoon", &[]).await;
-        let retry = transcribe_long(&path, ok(&[]), "Zoon", &[]).await;
+        let run = transcribe_long(&path, ok(&["One.", "Two.", "Three."]), "Zoon", false).await;
+        let retry = transcribe_long(&path, ok(&[]), "Zoon", false).await;
 
         assert_eq!(run.result.unwrap(), "One. Two. Three.");
         // The last part's header states the audio the file holds, not the
@@ -1509,10 +1406,10 @@ mod tests {
                 Err(ApiError::Connection("reset".into())),
             ],
             "Zoon",
-            &[],
+            false,
         )
         .await;
-        let retry = transcribe_long(&path, ok(&["Third part."]), "Zoon", &[]).await;
+        let retry = transcribe_long(&path, ok(&["Third part."]), "Zoon", false).await;
 
         assert!(failed.result.is_err());
         assert_eq!(retry.result.unwrap(), "First part. Third part.");
@@ -1529,7 +1426,7 @@ mod tests {
         let quiet = rules().silent_pcm_peak as i16;
         let path = long_wav(&dir.0, &[SPEECH, quiet]);
 
-        let run = transcribe_long(&path, ok(&["Loud.", "Quiet."]), "", &[]).await;
+        let run = transcribe_long(&path, ok(&["Loud.", "Quiet."]), "", false).await;
 
         assert_eq!(run.result.unwrap(), "Loud. Quiet.");
         assert_eq!(run.prompts, ["", "Previous segment transcript: Loud."]);
@@ -1544,7 +1441,7 @@ mod tests {
                 &path,
                 vec![Ok("One.".into()), Ok("Two.".into()), Err(ApiError::Timeout)],
                 "Zoon",
-                &[],
+                false,
             )
             .await;
             let prompt = if change == "prompt" {
@@ -1557,7 +1454,7 @@ mod tests {
                 "Zoon"
             };
 
-            let retry = transcribe_long(&path, ok(&["Uno.", "Dos.", "Tres."]), prompt, &[]).await;
+            let retry = transcribe_long(&path, ok(&["Uno.", "Dos.", "Tres."]), prompt, false).await;
 
             assert!(failed.result.is_err());
             assert_eq!(retry.result.unwrap(), "Uno. Dos. Tres.", "{change}");
@@ -1571,7 +1468,7 @@ mod tests {
         let path = long_wav(&dir.0, &[SPEECH; 3]);
         fs::write(path.with_file_name("parts.json"), "{not json").unwrap();
 
-        let run = transcribe_long(&path, ok(&["One.", "Two.", "Three."]), "Zoon", &[]).await;
+        let run = transcribe_long(&path, ok(&["One.", "Two.", "Three."]), "Zoon", false).await;
 
         assert_eq!(run.result.unwrap(), "One. Two. Three.");
         assert_eq!(run.prompts.len(), 3);
@@ -1592,8 +1489,7 @@ mod tests {
         }
     }
 
-    /// The files in `dir`: only the recording once its upload parts are
-    /// deleted.
+    /// The files in `dir`.
     fn files(dir: &Path) -> Vec<String> {
         fs::read_dir(dir)
             .unwrap()
@@ -1601,49 +1497,17 @@ mod tests {
             .collect()
     }
 
-    fn single_flac(dir: &Path, bytes: &[u8], end: u64) -> Vec<UploadPart> {
-        let path = dir.join("audio.part-1.flac");
-        fs::write(&path, bytes).unwrap();
-        vec![UploadPart {
-            path,
-            pcm_start: 0,
-            pcm_end: end,
-        }]
-    }
-
-    #[test]
-    fn upload_parts_still_encoding_when_cancelled_are_deleted_once_written() {
-        let dir = TempDir::new();
-        let recording = recording(&dir.0);
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (written, wait_for_written) = mpsc::channel();
-        let (release, wait_for_release) = mpsc::channel();
-        lock(&ENCODER_PAUSES).push((recording.audio_path.clone(), written, wait_for_release));
-        runtime.block_on(async {
-            let mut encoding = std::pin::pin!(flac_upload_parts(&recording.audio_path));
-            // One poll starts the encoder, which then runs on by itself.
-            assert!(futures_util::FutureExt::now_or_never(&mut encoding).is_none());
-            // Cancelled while the encoder still holds the parts it wrote.
-            wait_for_written
-                .recv_timeout(Duration::from_secs(10))
-                .expect("the encoder wrote its parts");
-            assert_eq!(files(&dir.0).len(), 2);
-        });
-        release.send(()).unwrap();
-        // Dropping the runtime waits for the encoder to finish.
-        drop(runtime);
-
-        assert_eq!(files(&dir.0), ["audio.wav"]);
-    }
-
     #[tokio::test]
-    async fn a_dictations_single_upload_part_is_sent_in_place_of_the_saved_wav() {
+    async fn a_dictation_is_sent_as_one_flac_file_of_the_saved_audio() {
         let dir = TempDir::new();
         let recording = recording(&dir.0);
         let transcriber = transcriber(FakeApi::transcribing(ok(&["Hello."])));
+        let progress = Mutex::new(Vec::new());
 
         let text = transcriber
-            .transcribe_recording(&recording, "Zoon", &|_, _| {})
+            .transcribe_recording(&recording, "Zoon", &|current, total| {
+                lock(&progress).push((current, total))
+            })
             .await;
 
         assert_eq!(text.unwrap(), "Hello.");
@@ -1651,12 +1515,15 @@ mod tests {
         assert_eq!(sent.len(), 1);
         let (mime, prompt, upload) = &sent[0];
         assert_eq!((mime.as_str(), prompt.as_str()), ("audio/flac", "Zoon"));
-        assert!(upload.as_ref().unwrap().starts_with(b"fLaC"));
+        let saved = fs::read(&recording.audio_path).unwrap();
+        assert_eq!(decoded_pcm(upload.as_ref().unwrap()), saved[44..]);
+        // One request: no progress, and no parts are saved.
+        assert!(lock(&progress).is_empty());
         assert_eq!(files(&dir.0), ["audio.wav"]);
     }
 
     #[tokio::test]
-    async fn a_refused_single_upload_part_falls_back_to_the_saved_wav_once() {
+    async fn a_refused_dictation_falls_back_to_the_saved_wav_once() {
         let dir = TempDir::new();
         let recording = recording(&dir.0);
         let transcriber = transcriber(FakeApi::transcribing(vec![
@@ -1675,6 +1542,10 @@ mod tests {
                 .map(|(mime, _, _)| mime.as_str())
                 .collect::<Vec<_>>(),
             ["audio/flac", "audio/wav"]
+        );
+        assert_eq!(
+            *lock(&transcriber.api.wavs),
+            [fs::read(&recording.audio_path).unwrap()]
         );
         assert_eq!(files(&dir.0), ["audio.wav"]);
     }
@@ -1700,50 +1571,7 @@ mod tests {
             "Error code: 401 - Incorrect API key provided"
         );
         assert_eq!(lock(&transcriber.api.sent).len(), 1);
-        // The upload part is deleted on an error too.
         assert_eq!(files(&dir.0), ["audio.wav"]);
-    }
-
-    #[tokio::test]
-    async fn missing_empty_oversized_or_misplaced_upload_parts_send_the_saved_wav() {
-        let dir = TempDir::new();
-        let missing = vec![UploadPart {
-            path: dir.0.join("gone.flac"),
-            pcm_start: 0,
-            pcm_end: 48_000,
-        }];
-        let empty_path = dir.0.join("empty.flac");
-        fs::write(&empty_path, b"").unwrap();
-        let empty = vec![UploadPart {
-            path: empty_path,
-            pcm_start: 0,
-            pcm_end: 48_000,
-        }];
-        let misplaced = vec![UploadPart {
-            pcm_start: 2,
-            ..single_flac(&dir.0, b"fLaC", 48_000)[0].clone()
-        }];
-        let oversized_path = dir.0.join("oversized.flac");
-        File::create(&oversized_path)
-            .unwrap()
-            .set_len(max_upload_bytes() + 1)
-            .unwrap();
-        let oversized = vec![UploadPart {
-            path: oversized_path,
-            pcm_start: 0,
-            pcm_end: 48_000,
-        }];
-        for parts in [missing, empty, oversized, misplaced] {
-            let recording = recording(&dir.0);
-            let transcriber = transcriber(FakeApi::transcribing(ok(&["From WAV."])));
-
-            let text = transcriber
-                .transcribe_with_uploads(&recording, "Zoon", &|_, _| {}, &parts)
-                .await;
-
-            assert_eq!(text.unwrap(), "From WAV.");
-            assert_eq!(lock(&transcriber.api.sent)[0].0, "audio/wav");
-        }
     }
 
     #[tokio::test]

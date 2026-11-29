@@ -51,20 +51,17 @@ websocket while the user speaks. No copy of the chunks is kept; the desktop
 only counts their bytes and loudest sample to report silence or a quick tap
 as no audio.
 
-A Standard dictation is sent from the saved WAV once the user stops. For a
-microphone recording the desktop also encodes the WAV once as smaller
-lossless FLAC, split into parts that each fit one upload
-(`audio.part-1.flac`, `audio.part-2.flac`, ... beside the WAV), each with the
-byte range of the WAV's audio data it holds; together they cover the audio
-in order. The WAV is still checked for silence or a quick tap, then the
-parts are uploaded, one request each, in place of the WAV. The WAV is sent
-instead when a part is missing, empty, larger than one upload or not where
-the part before it ended, and, from the refused part on, when the service
-refuses one (HTTP 400). The parts are removed when the transcription
-finishes.
+A Standard dictation is sent from the saved WAV once the user stops. The WAV
+is checked for silence or a quick tap, then read in parts of a fixed size
+that each fit one upload as WAV. For a microphone recording the desktop
+encodes each part as smaller lossless FLAC in memory, just before sending it,
+in place of that part's WAV. The part's WAV is sent instead, and so are all
+later parts, when the FLAC cannot be made, is larger than one upload or the
+service refuses it (HTTP 400). The parts are the same either way, so a part
+saved as WAV is reused when a retry sends FLAC.
 
-A recording too long for one request is sent in parts: its FLAC parts, or the
-WAV cut at the upload size. Each part after the first is prompted with the
+A recording too long for one request is sent in parts: the WAV cut at the
+upload size. Each part after the first is prompted with the
 end of the text before it, and a part whose text only repeats that prompt
 (the model answering a part that is mostly silence) is kept with no text, so
 a sentence is never pasted twice. Android keeps the same rules; both apps run
@@ -84,9 +81,9 @@ building the next part's prompt from the saved text. A part that never
 reaches `silent_pcm_peak` is not uploaded: it is saved as finished with no
 text, so a retry skips it too, and the next part's prompt quotes the last
 part that had text. The key is the SHA-256 of the compact JSON array
-`[audio_bytes, "audio_modified_ns", "model", "prompt", 4]`, made from the
+`[audio_bytes, "audio_modified_ns", "model", "prompt", 5]`, made from the
 audio's size and modified time (nanoseconds, as a string), the model, the
-vocabulary prompt and the chunking version (4); when any of them changes, the transcription starts fresh.
+vocabulary prompt and the chunking version (5); when any of them changes, the transcription starts fresh.
 The tidy pass is not part of the key, so changing its prompt never uploads
 audio again. The desktop deletes the file when the transcription completes
 (so transcribing a finished recording again starts fresh) and when the

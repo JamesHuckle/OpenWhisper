@@ -1,8 +1,8 @@
 //! Reads the format of a PCM WAV file and reads part of its audio as a WAV
 //! file of its own, with the one header writer in src/recording_store.rs.
 //!
-//! The FLAC encoder (src/flac_upload.rs) and the transcriber
-//! (src/transcriber.rs) both read saved recordings through this one parser.
+//! The transcriber (src/transcriber.rs) reads saved recordings through this
+//! one parser, and encodes the parts it reads as FLAC (src/flac_upload.rs).
 //! This file needs no Tauri, so its tests run in the `core` crate.
 
 use crate::recording_store::{wav_header, WAV_HEADER_BYTES};
