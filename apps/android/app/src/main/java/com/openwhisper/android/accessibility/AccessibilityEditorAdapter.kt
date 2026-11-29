@@ -31,27 +31,25 @@ class AccessibilityEditorProvider(
         return FocusedEditorSearch.find(
             roots = listOf(root),
             children = { node ->
-                (0 until node.childCount).mapNotNull(node::getChild)
+                FocusedEditorSearch.childrenOnDemand(node.childCount, node::getChild)
             },
             matches = ::isUsableEditor,
             maxVisited = MAX_TRAVERSED_NODES,
         )
     }
 
-    private fun isUsableEditor(node: AccessibilityNodeInfo): Boolean {
-        val supportsSetText = node.actionList.any {
-            it.id == AccessibilityNodeInfo.ACTION_SET_TEXT
-        }
-        return EditorNodeEligibility.isUsable(
+    private fun isUsableEditor(node: AccessibilityNodeInfo): Boolean =
+        EditorNodeEligibility.isUsable(
             isEnabled = node.isEnabled,
             isInputFocused = node.isFocused,
             isEditable = node.isEditable,
-            supportsSetText = supportsSetText,
+            supportsSetText = {
+                node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
+            },
         )
-    }
 
     private companion object {
-        // Each visited node is a slow cross-process call into the other app.
+        // A child lookup that misses Android's cache is a slow call into the other app.
         // Real screens hold a few hundred nodes, so this limit still finds the
         // editor while keeping a huge or malformed hierarchy off the main thread.
         const val MAX_TRAVERSED_NODES = 2_000
