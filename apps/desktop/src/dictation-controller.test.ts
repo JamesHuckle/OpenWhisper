@@ -229,6 +229,80 @@ describe("dictation controller", () => {
     expect(app.commands()).toContain("worker_start_session");
   });
 
+  it("records while the paste target and backup are slow, and starts the session only after both", async () => {
+    const { app, mic, dictation } = setup();
+    app.hold("capture_paste_target");
+    app.hold("recording_begin");
+    app.hold("worker_start_session");
+
+    void dictation.toggleRecording();
+    await settle();
+    // Neither has answered, yet the microphone is capturing and the pill shows recording.
+    expect(dictation.state).toBe("recording");
+    expect(mic.capture.isActive()).toBe(true);
+    expect(app.commands()).toEqual(["capture_paste_target", "recording_begin"]);
+
+    app.release("recording_begin");
+    await settle();
+    expect(app.commands()).not.toContain("worker_start_session");
+
+    app.release("capture_paste_target");
+    await settle();
+    expect(app.commands()).toContain("worker_start_session");
+    // A slow session never takes the recording pill away.
+    expect(dictation.state).toBe("recording");
+    app.release("worker_start_session");
+    await settle();
+    expect(dictation.state).toBe("recording");
+  });
+
+  it("saves the audio and marks it failed when the paste target fails after capture begins", async () => {
+    const { app, mic, dictation, failures } = setup();
+    app.hold("capture_paste_target");
+    app.hold("recording_begin");
+    void dictation.toggleRecording();
+    await settle();
+    mic.hear(100, 7);
+
+    app.reject("capture_paste_target", new Error("no target"));
+    await settle();
+    app.release("recording_begin");
+    await settle();
+
+    const saved = app.named("recording_append_chunk");
+    expect(saved.map((call) => call.headers)).toEqual([{ "recording-id": "rec-1" }]);
+    expect(Array.from(saved[0].args as Uint8Array)).toEqual(Array(100).fill(7));
+    expect(app.named("recording_finish").map((call) => call.args)).toEqual([
+      { recordingId: "rec-1", status: "failed", transcript: "", error: "no target" },
+    ]);
+    expect(failures).toEqual([{ message: "no target", recordingSaved: true }]);
+    expect(app.commands()).not.toContain("worker_start_session");
+    expect(dictation.state).toBe("idle");
+  });
+
+  it("closes a start cancelled while its backup opens without waiting for the paste target", async () => {
+    const { app, mic, dictation } = setup();
+    app.hold("capture_paste_target");
+    app.hold("recording_begin");
+    void dictation.toggleRecording();
+    await settle();
+    mic.hear(100, 7);
+    await dictation.cancelTranscription();
+
+    const ran: string[][] = [];
+    const task = dictation.runOnceIdle(async () => void ran.push(app.commands()));
+    app.release("recording_begin");
+    await task;
+
+    // The paste target never answered, yet the audio is saved and closed.
+    expect(ran).toHaveLength(1);
+    expect(ran[0]).toContain("recording_append_chunk");
+    expect(app.named("recording_finish").map((call) => call.args)).toEqual([
+      { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" },
+    ]);
+    expect(app.commands()).not.toContain("worker_start_session");
+  });
+
   it("asks for a Standard session when Live is saved while a Standard recording starts", async () => {
     const { app, config, dictation } = setup();
     app.hold("recording_begin");
