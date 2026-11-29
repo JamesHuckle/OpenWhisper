@@ -1907,6 +1907,51 @@ describe("dictation controller", () => {
     expect(dictation.state).toBe("recording");
   });
 
+  it("runs an idle task only once an import whose picker was open has transcribed", async () => {
+    // F2 (2026-11-29): the update installer closes the app.
+    const { app, dictation, toasts } = setup();
+    app.hold("recording_import");
+    const importing = dictation.transcribeImportedFile();
+    await settle();
+
+    let ran = false;
+    const task = dictation.runOnceIdle(async () => {
+      ran = true;
+    });
+    await settle();
+    expect(ran).toBe(false);
+
+    app.release("recording_import");
+    await importing;
+    expect(toasts).toEqual([]);
+    expect(dictation.state).toBe("transcribing");
+    expect(ran).toBe(false);
+
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Imported" }, true));
+    await task;
+    expect(ran).toBe(true);
+  });
+
+  it("runs an idle task once an import's picker closes with no file", async () => {
+    const { app, dictation } = setup();
+    app.hold("recording_import");
+    const importing = dictation.transcribeImportedFile();
+    await settle();
+
+    let ran = false;
+    const task = dictation.runOnceIdle(async () => {
+      ran = true;
+    });
+    await settle();
+    expect(ran).toBe(false);
+
+    app.answers.recording_import = null;
+    app.release("recording_import");
+    await importing;
+    await task;
+    expect(ran).toBe(true);
+  });
+
   it("refuses a picked file when a dictation started while the picker was open", async () => {
     const { app, dictation, toasts, failures } = setup();
     app.hold("recording_import");

@@ -140,16 +140,26 @@ export function createDictationController(deps: DictationDeps) {
   let startsRefused = false;
   // runOnceIdle's tasks waiting for the current dictation to finish.
   let tasksWaitingForIdle: (() => void)[] = [];
+  // Imports whose picker or file copy runs; runOnceIdle's task waits for them.
+  let importsPicking = 0;
 
   function setState(next: WidgetState) {
     log(`setState ${state} -> ${next}`);
     state = next;
     deps.setState(next);
-    if (isIdle()) for (const startTask of tasksWaitingForIdle.splice(0)) startTask();
+    startTasksWaitingForIdle();
+  }
+
+  function startTasksWaitingForIdle() {
+    if (readyForIdleTasks()) for (const startTask of tasksWaitingForIdle.splice(0)) startTask();
   }
 
   function isIdle() {
     return state === "idle" && !storedAudioStarting;
+  }
+
+  function readyForIdleTasks() {
+    return isIdle() && importsPicking === 0;
   }
 
   // True, after telling the user why, while runOnceIdle's task runs.
@@ -170,7 +180,7 @@ export function createDictationController(deps: DictationDeps) {
         startsRefused = true;
         resolve();
       };
-      if (isIdle()) refuseStartsThenRun();
+      if (readyForIdleTasks()) refuseStartsThenRun();
       else tasksWaitingForIdle.push(refuseStartsThenRun);
     });
     try {
@@ -683,6 +693,8 @@ export function createDictationController(deps: DictationDeps) {
     // Set once the import reserves the controller; until then it owns none of
     // the current recording's state.
     let op: number | null = null;
+    let picking = true;
+    importsPicking += 1;
     try {
       const settings = await deps.settings();
       if (!settings.hasOpenaiApiKey) {
@@ -692,6 +704,10 @@ export function createDictationController(deps: DictationDeps) {
       // from disk; the audio never passes through this window.
       const stored = (await invoke("recording_import")) as { id: string } | null;
       if (!stored) return;
+      // Handed straight on: refused below only while something else runs,
+      // which starts the waiting tasks itself as it ends.
+      picking = false;
+      importsPicking -= 1;
       if (refuseWhileBusy()) return;
       storedAudioStarting = true;
       op = ++operationId;
@@ -707,6 +723,11 @@ export function createDictationController(deps: DictationDeps) {
         return;
       }
       await failStoredAudio(op, error);
+    } finally {
+      if (picking) {
+        importsPicking -= 1;
+        startTasksWaitingForIdle();
+      }
     }
   }
 
