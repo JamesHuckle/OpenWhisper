@@ -921,6 +921,18 @@ describe("dictation controller", () => {
     expect(dictation.state).toBe("recording");
   });
 
+  it("clears a Live partial from the pill when the dictation is cancelled", async () => {
+    const { dictation, pill } = setup(LIVE_TRANSCRIPTION_MODEL);
+    await startRecording(dictation);
+    await dictation.receiveSessionEvent(sessionEvent({ type: "partial", text: "sample" }));
+
+    await dictation.cancelTranscription();
+
+    expect(pill.shown).toEqual([{ text: "sample", final: false }]);
+    expect(pill.cleared).toBe(1);
+    expect(dictation.state).toBe("idle");
+  });
+
   it("copies the final transcript of an imported file instead of pasting it", async () => {
     const { app, dictation } = setup();
 
@@ -1031,6 +1043,20 @@ describe("dictation controller", () => {
       expect(run.app.named("worker_stop_session").map((call) => call.args)).toEqual([
         { sessionId: "s-1" },
       ]);
+    });
+
+    it("clears a Live partial from the pill when the microphone cannot stop", async () => {
+      const run = setup(LIVE_TRANSCRIPTION_MODEL);
+      await startRecording(run.dictation);
+      await run.dictation.receiveSessionEvent(sessionEvent({ type: "partial", text: "sample" }));
+      run.mic.failEveryStop(new Error("Microphone stop failed"));
+
+      await run.dictation.toggleRecording();
+      await settle();
+
+      expect(run.failures).toEqual([{ message: "Microphone stop failed", recordingSaved: true }]);
+      expect(run.pill.cleared).toBe(1);
+      expect(run.dictation.state).toBe("idle");
     });
 
     it("fails a recording whose session opens while the stop fails", async () => {

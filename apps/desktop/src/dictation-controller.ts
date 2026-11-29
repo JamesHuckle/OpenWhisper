@@ -793,6 +793,7 @@ export function createDictationController(deps: DictationDeps) {
     pendingAudioParts = [];
     pendingAudioBytes = 0;
     liveTranscript = "";
+    deps.clearTranscript();
     streamTextToTarget = false;
   }
 
@@ -891,7 +892,6 @@ export function createDictationController(deps: DictationDeps) {
 
   function endSession() {
     cleanup();
-    deps.clearTranscript();
     setState("idle");
   }
 
