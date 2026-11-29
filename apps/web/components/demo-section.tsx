@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import { AudioVisualizer } from "./audio-visualizer";
+import { MicIcon } from "./icons";
+import { useMicStream, WAVE_HEIGHTS } from "./use-mic-stream";
 
 const DEMO_APPS = [
   {
@@ -31,37 +33,15 @@ const DEMO_APPS = [
   },
 ];
 
-const WAVE_HEIGHTS = [4, 8, 11, 7, 10, 5, 8];
-
 type Phase = "idle" | "recording" | "done";
 
 export function DemoSection() {
   const [activeApp, setActiveApp] = useState(0);
   const [phase, setPhase] = useState<Phase>("idle");
   const [typed, setTyped] = useState("");
-  const [audioStream, setAudioStream] = useState<MediaStream | null>(null);
+  const [audioStream, handleMicClick] = useMicStream();
   const typingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      audioStream?.getTracks().forEach((t) => t.stop());
-    };
-  }, [audioStream]);
-
-  const handleMicClick = useCallback(async () => {
-    if (audioStream) {
-      audioStream.getTracks().forEach((t) => t.stop());
-      setAudioStream(null);
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      setAudioStream(stream);
-    } catch {
-      // Mic permission denied
-    }
-  }, [audioStream]);
 
   const runDemo = useCallback((appIndex: number) => {
     if (typingRef.current) clearInterval(typingRef.current);
@@ -179,21 +159,11 @@ export function DemoSection() {
                 }
               `}
             >
-              <svg
+              <MicIcon
                 className={`h-3.5 w-3.5 flex-shrink-0 transition-colors ${
                   phase === "recording" || audioStream ? "text-black" : "text-text-muted"
                 }`}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={1.5}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                <line x1="12" x2="12" y1="19" y2="22" />
-              </svg>
+              />
               {phase === "recording" || audioStream ? (
                 audioStream ? (
                   <div className="flex h-4 items-center">
