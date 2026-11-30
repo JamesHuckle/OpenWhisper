@@ -498,7 +498,8 @@ async fn worker_finalize_session_audio(
     live_audio_lost: Option<bool>,
 ) -> Result<(), String> {
     let sessions = transcription(&state)?;
-    // A recording that cannot be read leaves the Live text to stand alone.
+    // A recording that cannot be read leaves the Live text to stand alone;
+    // it fails when some of its audio was not sent.
     let saved = recording_id.and_then(|id| {
         saved_recording(&state, &app_handle, &id)
             .inspect_err(|error| {

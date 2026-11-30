@@ -575,9 +575,13 @@ impl Sessions {
                 audio_lost || state.audio_lost,
             )
         };
-        if let Some(saved) = saved.as_ref().filter(|_| audio_lost) {
-            // The counters miss the audio that was not sent, so the file is
+        if audio_lost {
+            // The Live text would miss words, so it is never pasted. The
+            // counters miss the audio that was not sent, so the file is
             // checked for speech instead.
+            let Some(saved) = &saved else {
+                return Err(NoTranscript::Failed("Live audio could not be sent".into()));
+            };
             debug_log_line(
                 "transcriber",
                 &format!(
@@ -1467,6 +1471,34 @@ mod tests {
         assert!(
             text.contains("closed before the transcript arrived"),
             "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_text_missing_audio_is_not_pasted_when_there_is_no_saved_file() {
+        let realtime = RealtimeServer::start(vec![Script {
+            on_commit: vec![completed("Only part of it.")],
+            ..Script::default()
+        }])
+        .await;
+        let h = harness(&realtime.base_url);
+        let id = h.start("gpt-live-transcribe", false, "").await;
+        h.sessions.append(&id, &tone(0.5, 6_000)).await.unwrap();
+
+        h.sessions
+            .finalize(
+                &id,
+                FinalizeAudio::Live {
+                    saved: None,
+                    audio_lost: true,
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            h.events(),
+            [("error".into(), "Live audio could not be sent".into(), true)]
         );
     }
 
