@@ -1,68 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { registerHooks } from "node:module";
 import test from "node:test";
+import "./load-components.mjs";
+import { mount } from "./fake-react.mjs";
 
-// The hook is loaded with a stand-in for "react" that runs it like one mounted
-// component: state, refs and effects keep their slots across renders, a state
-// change re-renders, and unmount runs every effect cleanup. While
-// holdStateUpdates is set, a state change is dropped, as React drops an update
-// still queued when the component unmounts.
-const hookSlots = { component: null };
-globalThis.__micStreamHookSlots = hookSlots;
-const fakeReactSource = `
-  const slots = globalThis.__micStreamHookSlots;
-  const slot = (create) => {
-    const c = slots.component;
-    const i = c.index++;
-    if (!(i in c.slots)) c.slots[i] = create();
-    return c.slots[i];
-  };
-  export const useState = (initial) => {
-    const c = slots.component;
-    const s = slot(() => ({ value: initial }));
-    return [s.value, (value) => {
-      if (c.holdStateUpdates) return;
-      s.value = value;
-      c.render();
-    }];
-  };
-  export const useRef = (initial) => slot(() => ({ current: initial }));
-  export const useCallback = (fn) => fn;
-  export const useEffect = (effect, deps) => {
-    const c = slots.component;
-    const s = slot(() => ({}));
-    if (s.deps && deps.every((d, i) => Object.is(d, s.deps[i]))) return;
-    s.deps = deps;
-    c.pendingEffects.push(() => { s.cleanup?.(); s.cleanup = effect(); });
-  };
-`;
-registerHooks({
-  resolve: (specifier, context, nextResolve) =>
-    specifier === "react"
-      ? { url: `data:text/javascript,${encodeURIComponent(fakeReactSource)}`, shortCircuit: true }
-      : nextResolve(specifier, context),
-});
+// A dynamic import, so load-components.mjs is in place first.
 const { useMicStream, WAVE_HEIGHTS } = await import("../components/use-mic-stream.ts");
 
-function mountMicStream() {
-  const component = {
-    slots: [],
-    result: null,
-    render() {
-      component.index = 0;
-      component.pendingEffects = [];
-      hookSlots.component = component;
-      component.result = useMicStream();
-      component.pendingEffects.forEach((run) => run());
-    },
-    unmount() {
-      component.slots.forEach((s) => s.cleanup?.());
-    },
-  };
-  component.render();
-  return component;
-}
+const mountMicStream = () => mount(useMicStream);
 
 function fakeMicrophone() {
   const requests = [];
