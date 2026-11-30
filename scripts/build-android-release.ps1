@@ -1,7 +1,3 @@
-param(
-  [switch]$SkipBuild
-)
-
 $ErrorActionPreference = "Stop"
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -36,53 +32,96 @@ if (-not $versionMatch.Success) {
 }
 $version = $versionMatch.Groups[1].Value
 
-if (-not $SkipBuild) {
-  Write-Host "==> Building and linting Android release"
-  & "$PSScriptRoot/android.ps1" --stop | Out-Null
-  $buildSucceeded = $false
-  for ($attempt = 1; $attempt -le 2; $attempt += 1) {
-    # Gradle owns incremental invalidation. Avoid its clean task here because
-    # OneDrive and antivirus scanners can transiently lock generated files.
-    & "$PSScriptRoot/android.ps1" assembleRelease lintRelease
-    if ($LASTEXITCODE -eq 0) {
-      $buildSucceeded = $true
-      break
-    }
-    if ($attempt -lt 2) {
-      Write-Warning "Gradle build attempt $attempt failed; stopping the daemon and retrying once."
-      & "$PSScriptRoot/android.ps1" --stop | Out-Null
-      Start-Sleep -Seconds 1
-    }
+Write-Host "==> Building and linting Android release"
+& "$PSScriptRoot/android.ps1" --stop | Out-Null
+$buildSucceeded = $false
+for ($attempt = 1; $attempt -le 2; $attempt += 1) {
+  # Gradle owns incremental invalidation. Avoid its clean task here because
+  # OneDrive and antivirus scanners can transiently lock generated files.
+  & "$PSScriptRoot/android.ps1" assembleRelease lintRelease
+  if ($LASTEXITCODE -eq 0) {
+    $buildSucceeded = $true
+    break
   }
-  if (-not $buildSucceeded) {
-    throw "Android release build failed after two attempts."
+  if ($attempt -lt 2) {
+    Write-Warning "Gradle build attempt $attempt failed; stopping the daemon and retrying once."
+    & "$PSScriptRoot/android.ps1" --stop | Out-Null
+    Start-Sleep -Seconds 1
   }
+}
+if (-not $buildSucceeded) {
+  throw "Android release build failed after two attempts."
 }
 
 # Gradle aligns and signs the release APK with the keystore above
-# (signingConfigs in apps/android/app/build.gradle.kts). -SkipBuild reuses the
-# signed APK from an earlier build, so it is checked against this keystore
-# before anything is copied to the public folder.
+# (signingConfigs in apps/android/app/build.gradle.kts). Check it before
+# anything is copied to the public folder.
 $signedApk = Join-Path $androidProject "app\build\outputs\apk\release\app-release.apk"
 if (-not (Test-Path -LiteralPath $signedApk)) {
   throw "Signed release APK not found: $signedApk"
 }
 
-& "$PSScriptRoot/test-android-release.ps1" -ApkPath $signedApk -ExpectedVersion $version `
-  -ExpectedKeystore $env:OPENWHISPER_ANDROID_KEYSTORE
+# android.ps1 set JAVA_HOME and ANDROID_HOME to the repository toolchain.
+$buildTools = Get-ChildItem -LiteralPath (Join-Path $env:ANDROID_HOME "build-tools") -Directory |
+  Sort-Object { [version]$_.Name } -Descending |
+  Select-Object -First 1
+
+Write-Host "==> Verifying Android release signature"
+$signatureReport = & (Join-Path $buildTools.FullName "apksigner.bat") verify --verbose --print-certs $signedApk 2>&1
 if ($LASTEXITCODE -ne 0) {
-  throw "Signed Android APK verification failed."
+  throw "APK signature verification failed:`n$($signatureReport -join "`n")"
+}
+$signatureText = $signatureReport -join "`n"
+if (
+  $signatureText -notmatch "Verified using v2 scheme \(APK Signature Scheme v2\): true" -and
+  $signatureText -notmatch "Verified using v3 scheme \(APK Signature Scheme v3\): true"
+) {
+  throw "APK is missing a verified modern Android signature (v2 or v3)."
+}
+
+Write-Host "==> Verifying the APK is signed with the release key"
+# The digest apksigner prints is the SHA-256 of the DER certificate.
+$certificatePath = Join-Path ([IO.Path]::GetTempPath()) "openwhisper-release-certificate-$PID.der"
+& (Join-Path $env:JAVA_HOME "bin\keytool.exe") -exportcert -keystore $env:OPENWHISPER_ANDROID_KEYSTORE `
+  -alias $env:OPENWHISPER_ANDROID_KEY_ALIAS "-storepass:env" OPENWHISPER_ANDROID_STORE_PASSWORD `
+  -file $certificatePath | Out-Null
+if ($LASTEXITCODE -ne 0) {
+  throw "Unable to read the release certificate from $env:OPENWHISPER_ANDROID_KEYSTORE"
+}
+try {
+  $releaseCertificateDigest = (Get-FileHash -LiteralPath $certificatePath -Algorithm SHA256).Hash.ToLowerInvariant()
+} finally {
+  Remove-Item -LiteralPath $certificatePath -Force
+}
+$apkSignerDigests = [regex]::Matches($signatureText, "Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)") |
+  ForEach-Object { $_.Groups[1].Value }
+if (-not $apkSignerDigests -or ($apkSignerDigests | Where-Object { $_ -ne $releaseCertificateDigest })) {
+  throw "APK is not signed with the release key in $env:OPENWHISPER_ANDROID_KEYSTORE (alias $env:OPENWHISPER_ANDROID_KEY_ALIAS)."
+}
+
+Write-Host "==> Verifying release manifest"
+$badging = & (Join-Path $buildTools.FullName "aapt.exe") dump badging $signedApk 2>&1
+if ($LASTEXITCODE -ne 0) {
+  throw "Unable to inspect APK manifest:`n$($badging -join "`n")"
+}
+$packageLine = $badging | Where-Object { $_ -like "package: name=*" } | Select-Object -First 1
+if ($packageLine -notmatch "name='com\.openwhisper\.android'") {
+  throw "Unexpected Android package identity: $packageLine"
+}
+if ($packageLine -notmatch "versionName='$([regex]::Escape($version))'") {
+  throw "Unexpected Android version: $packageLine"
+}
+if ($badging -contains "application-debuggable") {
+  throw "Public APK must not be debuggable."
 }
 
 $outputDirectory = Join-Path $androidProject "app\build\outputs\apk\public"
 New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
 
 $versionedApk = Join-Path $outputDirectory "OpenWhisper-Android-v$version.apk"
-$stableApk = Join-Path $outputDirectory "OpenWhisper-Android.apk"
 $checksumPath = Join-Path $outputDirectory "OpenWhisper-Android-v$version.apk.sha256"
 
 Copy-Item -LiteralPath $signedApk -Destination $versionedApk -Force
-Copy-Item -LiteralPath $versionedApk -Destination $stableApk -Force
 $sha256 = (Get-FileHash -LiteralPath $versionedApk -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText(
   $checksumPath,
@@ -92,5 +131,4 @@ $sha256 = (Get-FileHash -LiteralPath $versionedApk -Algorithm SHA256).Hash.ToLow
 
 Write-Host "Android release artifacts ready:"
 Write-Host "    $versionedApk"
-Write-Host "    $stableApk"
 Write-Host "    $checksumPath"

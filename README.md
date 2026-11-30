@@ -228,8 +228,9 @@ base64 -w0 openwhisper-release.jks | gh secret set OPENWHISPER_ANDROID_KEYSTORE_
 1. Test and production-build the website; test the desktop's Rust logic,
    including the transcriber against local stand-ins for OpenAI
    (`cargo test --locked -p openwhisper_core` in `apps/desktop/src-tauri`, the
-   app's Rust files that need no Tauri, built with the app's own `Cargo.lock`), the desktop UI, the Android unit tests and
-   `scripts/release.mjs`.
+   app's Rust files that need no Tauri, built with the app's own `Cargo.lock`), the desktop UI, the Android unit tests,
+   `scripts/release.mjs` and, with stand-in build tools,
+   `scripts/build-android-release.ps1`.
 2. Decide whether app code changed since the last tag and choose the version
    (`node scripts/release.mjs plan`).
 3. On Windows runners, set that version (`set-version`), then build and sign

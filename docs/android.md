@@ -254,7 +254,7 @@ rotation/multi-window layouts.
 ## APKs and reports
 
 - Debug APK: `apps/android/app/build/outputs/apk/debug/app-debug.apk`
-- Signed public APK: `apps/android/app/build/outputs/apk/public/OpenWhisper-Android.apk`
+- Signed public APK: `apps/android/app/build/outputs/apk/public/OpenWhisper-Android-v<version>.apk`
 - JVM report: `apps/android/app/build/reports/tests/testDebugUnitTest/index.html`
 - Device report: `apps/android/app/build/reports/androidTests/connected/debug/index.html`
 - Lint report: `apps/android/app/build/reports/lint-results-debug.html`

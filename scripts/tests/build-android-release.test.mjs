@@ -108,7 +108,8 @@ describe("build-android-release.ps1", { skip: noPowerShell }, () => {
     const build = runBuild(t);
     assert.equal(build.status, 0, build.output);
     assert.deepEqual(build.gradle, ["--stop", "assembleRelease lintRelease"]);
-    assert.ok(build.files.includes(apkName) && build.files.includes(`${apkName}.sha256`), build.files.join());
+    // publish makes the fixed-name OpenWhisper-Android.apk from the versioned one.
+    assert.deepEqual(build.files, [apkName, `${apkName}.sha256`]);
     assert.equal(build.read(apkName), "signed apk");
     assert.equal(build.read(`${apkName}.sha256`), `${sha256("signed apk")}  ${apkName}\n`);
   });
