@@ -43,9 +43,10 @@ during dictation still cancel insertion.
 
 - `OpenWhisperAccessibilityService` observes focus and IME windows, owns the
   overlay, and coordinates dictation.
-- `EditorSessionController` snapshots stable editor identity, text, selection,
-  password state, and sensitivity. Commit is refused if focus or content
-  changed during dictation.
+- `EditorSessionController` snapshots stable editor identity, text, and
+  selection. Commit is refused if focus or content changed during dictation,
+  or if the field became a password or sensitive field. `EditorAvailability`
+  holds that password/sensitive rule for the overlay and for dictation.
 - `AndroidAudioRecorder` captures mono 16 kHz PCM and `WavEncoder` writes every
   WAV header: the saved recording's and each WAV upload's. While recording,
   the WAV header is brought up to date about once a second, without waiting

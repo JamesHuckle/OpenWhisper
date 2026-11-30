@@ -1,5 +1,7 @@
 package com.openwhisper.android.overlay
 
+import com.openwhisper.android.editor.EditorAvailability
+
 data class ScreenPoint(val x: Int, val y: Int)
 
 data class ScreenRect(
@@ -28,12 +30,6 @@ data class OverlayContext(
         OverlayMovementBounds.within(displayBounds, controlWidthPx, controlHeightPx, marginPx)
 }
 
-/** What the overlay needs to know about the field that has input focus. */
-data class FocusedField(
-    val isPassword: Boolean = false,
-    val isSensitive: Boolean = false,
-)
-
 sealed interface OverlayDecision {
     data object Hidden : OverlayDecision
     data class Show(val topLeft: ScreenPoint) : OverlayDecision
@@ -50,10 +46,10 @@ class OverlayPolicy {
      * accessibility tree, so [focusedField] is not called then. A null field means no
      * editable field has focus.
      */
-    fun decide(context: OverlayContext, focusedField: () -> FocusedField?): OverlayDecision {
+    fun decide(context: OverlayContext, focusedField: () -> EditorAvailability?): OverlayDecision {
         val keyboard = context.keyboardBounds
         val field = keyboard?.let { focusedField() }
-        if (keyboard == null || field == null || field.isPassword || field.isSensitive) {
+        if (keyboard == null || field == null || !field.allowsDictation) {
             return if (context.dictationActive) OverlayDecision.Float else OverlayDecision.Hidden
         }
 

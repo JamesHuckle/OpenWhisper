@@ -210,6 +210,47 @@ class EditorSessionControllerTest {
     }
 
     @Test
+    fun neverReadsTheTextOfAPasswordOrSensitiveField() {
+        listOf(
+            EditorAvailability(isPassword = true),
+            EditorAvailability(isSensitive = true),
+        ).forEach { flags ->
+            val node = FakeEditableNode("same", EditorSnapshot("One", 3, 3), flags)
+            val input = FakeInputConnectionEditor("same", EditorSnapshot("One", 3, 3), flags)
+
+            accessibilityEditor = node
+            assertNull(controller.begin())
+            accessibilityEditor = FakeEditableNode("same", EditorSnapshot("One", 3, 3))
+            val accessibilitySession = requireNotNull(controller.begin())
+            accessibilityEditor = node
+            controller.commit(accessibilitySession, "secret")
+
+            accessibilityEditor = null
+            inputConnectionEditor = input
+            assertNull(controller.begin())
+            inputConnectionEditor = FakeInputConnectionEditor("same", EditorSnapshot("One", 3, 3))
+            val inputSession = requireNotNull(controller.begin())
+            inputConnectionEditor = input
+            controller.commit(inputSession, "secret")
+
+            assertEquals(0, node.textReads)
+            assertEquals(0, input.textReads)
+        }
+    }
+
+    @Test
+    fun readsAvailabilityOnceAtStartAndOnceAtCommit() {
+        val node = FakeEditableNode("node", EditorSnapshot("Hi", 2, 2))
+        accessibilityEditor = node
+
+        val session = requireNotNull(controller.begin())
+        assertEquals(1, node.availabilityReads)
+
+        assertEquals(EditorCommitResult.Committed, controller.commit(session, "there"))
+        assertEquals(2, node.availabilityReads)
+    }
+
+    @Test
     fun reportsChangedFocusWhenAnotherFieldIsPassword() {
         accessibilityEditor = FakeEditableNode("field-1", EditorSnapshot("One", 3, 3))
         val session = requireNotNull(controller.begin())
@@ -322,14 +363,21 @@ class EditorSessionControllerTest {
 private class FakeEditableNode(
     override val stableId: String,
     private val value: EditorSnapshot,
-    override val availability: EditorAvailability = EditorAvailability(),
+    private val flags: EditorAvailability = EditorAvailability(),
     private val acceptSetText: Boolean = true,
 ) : EditableNode {
+    var availabilityReads = 0
+    var textReads = 0
     var setTextValue: String? = null
     var selectionValue: Int? = null
 
-    override fun snapshot(): EditorSnapshot =
-        value.copy(isPassword = availability.isPassword, isSensitive = availability.isSensitive)
+    override val availability: EditorAvailability
+        get() = flags.also { availabilityReads += 1 }
+
+    override fun snapshot(): EditorSnapshot {
+        textReads += 1
+        return value
+    }
 
     override fun setText(text: String): Boolean {
         if (!acceptSetText) return false
@@ -348,10 +396,13 @@ private class FakeInputConnectionEditor(
     private val value: EditorSnapshot,
     override val availability: EditorAvailability = EditorAvailability(),
 ) : InputConnectionEditor {
+    var textReads = 0
     var committedText: String? = null
 
-    override fun surroundingText(): EditorSnapshot =
-        value.copy(isPassword = availability.isPassword, isSensitive = availability.isSensitive)
+    override fun surroundingText(): EditorSnapshot {
+        textReads += 1
+        return value
+    }
 
     override fun commitText(text: String): Boolean {
         committedText = text

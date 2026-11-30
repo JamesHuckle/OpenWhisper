@@ -3,7 +3,6 @@ package com.openwhisper.android.accessibility
 import com.openwhisper.android.editor.EditableNode
 import com.openwhisper.android.editor.EditorAvailability
 import com.openwhisper.android.editor.InputConnectionEditor
-import com.openwhisper.android.overlay.FocusedField
 
 /**
  * Tells the overlay whether a field has focus and whether it is a password or
@@ -23,23 +22,19 @@ internal class FocusedFieldLookup<N : Any>(
 ) {
     private var remembered: Remembered? = null
 
-    fun focusedField(): FocusedField? {
+    fun focusedField(): EditorAvailability? {
         val focused = focusedNode()
         val key = focused?.let(focusKey)
         val accessibility = remembered?.takeIf { it.key == key }
-            ?: Remembered(key, editorFor(focused)?.availability?.toFocusedField())
-                .also { remembered = it }
+            ?: Remembered(key, editorFor(focused)?.availability).also { remembered = it }
         accessibility.field?.let { return it }
         // Rich-text editors without an editable node may still hold the input connection.
-        return inputConnectionEditor()?.availability?.toFocusedField()
+        return inputConnectionEditor()?.availability
     }
 
     fun forget() {
         remembered = null
     }
 
-    private class Remembered(val key: String?, val field: FocusedField?)
-
-    private fun EditorAvailability.toFocusedField() =
-        FocusedField(isPassword = isPassword, isSensitive = isSensitive)
+    private class Remembered(val key: String?, val field: EditorAvailability?)
 }

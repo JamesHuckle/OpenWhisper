@@ -95,8 +95,6 @@ class OpenWhisperInputMethod(
                 text = surrounding.text.toString(),
                 selectionStart = surrounding.selectionStart,
                 selectionEnd = surrounding.selectionEnd,
-                isPassword = availability.isPassword,
-                isSensitive = availability.isSensitive,
             )
         }
 

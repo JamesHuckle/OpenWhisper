@@ -3,7 +3,9 @@ package com.openwhisper.android.editor
 data class EditorAvailability(
     val isPassword: Boolean = false,
     val isSensitive: Boolean = false,
-)
+) {
+    val allowsDictation: Boolean get() = !isPassword && !isSensitive
+}
 
 /** A focused field dictation can read and write, through either channel. */
 interface DictationField {
@@ -99,9 +101,8 @@ class EditorSessionController(
             EditorSessionChannel.InputConnection
         }
         val field = accessibilityEditor ?: inputConnection.currentEditor() ?: return null
-        if (field.availability.isPassword || field.availability.isSensitive) return null
+        if (!field.availability.allowsDictation) return null
         val snapshot = field.snapshot() ?: return null
-        if (snapshot.isPassword || snapshot.isSensitive) return null
         return EditorSession(field.stableId, snapshot, channel)
     }
 
@@ -114,6 +115,8 @@ class EditorSessionController(
                 if (accessibilityEditor == null) inputConnection.currentEditor() else null
         } ?: return EditorCommitResult.FocusChanged
         if (field.stableId != session.stableId) return EditorCommitResult.FocusChanged
+        // The field may have become a password or sensitive field since the start.
+        if (!field.availability.allowsDictation) return EditorCommitResult.ContentChanged
         val current = field.snapshot() ?: return EditorCommitResult.Unsupported
         if (current != session.snapshot) return EditorCommitResult.ContentChanged
 

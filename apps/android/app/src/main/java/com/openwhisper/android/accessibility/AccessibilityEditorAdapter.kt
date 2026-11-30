@@ -67,15 +67,11 @@ private class AccessibilityEditableNode(
             isSensitive = Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive,
         )
 
-    override fun snapshot(): EditorSnapshot = availability.let {
-        EditorSnapshot(
-            text = node.text?.toString().orEmpty(),
-            selectionStart = node.textSelectionStart,
-            selectionEnd = node.textSelectionEnd,
-            isPassword = it.isPassword,
-            isSensitive = it.isSensitive,
-        )
-    }
+    override fun snapshot() = EditorSnapshot(
+        text = node.text?.toString().orEmpty(),
+        selectionStart = node.textSelectionStart,
+        selectionEnd = node.textSelectionEnd,
+    )
 
     override fun setText(text: String): Boolean {
         val arguments = Bundle().apply {

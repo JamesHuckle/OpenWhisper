@@ -4,7 +4,6 @@ import com.openwhisper.android.editor.EditableNode
 import com.openwhisper.android.editor.EditorAvailability
 import com.openwhisper.android.editor.EditorSnapshot
 import com.openwhisper.android.editor.InputConnectionEditor
-import com.openwhisper.android.overlay.FocusedField
 import com.openwhisper.android.overlay.OverlayContext
 import com.openwhisper.android.overlay.OverlayDecision
 import com.openwhisper.android.overlay.OverlayPolicy
@@ -48,7 +47,7 @@ class FocusedFieldLookupTest {
         fields.editors["note"] = TextlessEditor("note")
         val lookup = fields.lookup()
 
-        repeat(5) { assertEquals(FocusedField(), lookup.focusedField()) }
+        repeat(5) { assertEquals(EditorAvailability(), lookup.focusedField()) }
 
         assertEquals(1, fields.editorLookups)
         assertEquals(5, fields.focusLookups)
@@ -81,7 +80,7 @@ class FocusedFieldLookupTest {
 
         // Focus moved without an event yet: the focus key still catches it.
         fields.focused = "password"
-        assertEquals(FocusedField(isPassword = true), lookup.focusedField())
+        assertEquals(EditorAvailability(isPassword = true), lookup.focusedField())
         assertEquals(2, fields.editorLookups)
 
         // A focus or window event forgets the field even if the key is unchanged.
@@ -96,8 +95,8 @@ class FocusedFieldLookupTest {
         fields.inputConnection = TextlessInputConnection(EditorAvailability(isPassword = true))
         val lookup = fields.lookup()
 
-        assertEquals(FocusedField(isPassword = true), lookup.focusedField())
-        assertEquals(FocusedField(isPassword = true), lookup.focusedField())
+        assertEquals(EditorAvailability(isPassword = true), lookup.focusedField())
+        assertEquals(EditorAvailability(isPassword = true), lookup.focusedField())
         assertEquals(1, fields.editorLookups)
     }
 

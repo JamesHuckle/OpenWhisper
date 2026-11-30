@@ -1,5 +1,6 @@
 package com.openwhisper.android.overlay
 
+import com.openwhisper.android.editor.EditorAvailability
 import org.junit.Assert.assertEquals
 import org.junit.Assert.fail
 import org.junit.Test
@@ -11,7 +12,7 @@ class OverlayPolicyTest {
     fun hidesWhenKeyboardIsNotVisible() {
         assertEquals(
             OverlayDecision.Hidden,
-            policy.decide(OverlayContext(keyboardBounds = null)) { FocusedField() },
+            policy.decide(OverlayContext(keyboardBounds = null)) { EditorAvailability() },
         )
     }
 
@@ -28,11 +29,11 @@ class OverlayPolicyTest {
         val keyboard = OverlayContext(keyboardBounds = ScreenRect(0, 1400, 1080, 2400))
         assertEquals(
             OverlayDecision.Hidden,
-            policy.decide(keyboard) { FocusedField(isPassword = true) },
+            policy.decide(keyboard) { EditorAvailability(isPassword = true) },
         )
         assertEquals(
             OverlayDecision.Hidden,
-            policy.decide(keyboard) { FocusedField(isSensitive = true) },
+            policy.decide(keyboard) { EditorAvailability(isSensitive = true) },
         )
     }
 
@@ -46,7 +47,7 @@ class OverlayPolicyTest {
                 controlHeightPx = 128,
                 marginPx = 24,
             ),
-        ) { FocusedField() }
+        ) { EditorAvailability() }
 
         assertEquals(OverlayDecision.Show(ScreenPoint(24, 1736)), decision)
     }
@@ -61,7 +62,7 @@ class OverlayPolicyTest {
                 controlHeightPx = 128,
                 marginPx = 24,
             ),
-        ) { FocusedField() }
+        ) { EditorAvailability() }
 
         assertEquals(OverlayDecision.Show(ScreenPoint(-476, 160)), decision)
     }
@@ -76,7 +77,7 @@ class OverlayPolicyTest {
                 controlHeightPx = 128,
                 marginPx = 24,
             ),
-        ) { FocusedField() }
+        ) { EditorAvailability() }
 
         assertEquals(OverlayDecision.Show(ScreenPoint(34, 44)), decision)
     }
@@ -100,7 +101,7 @@ class OverlayPolicyTest {
                     keyboardBounds = ScreenRect(0, 1400, 1080, 2400),
                     dictationActive = true,
                 ),
-            ) { FocusedField(isPassword = true) },
+            ) { EditorAvailability(isPassword = true) },
         )
     }
 
@@ -114,7 +115,7 @@ class OverlayPolicyTest {
                 marginPx = 24,
                 dictationActive = true,
             ),
-        ) { FocusedField() }
+        ) { EditorAvailability() }
 
         assertEquals(OverlayDecision.Show(ScreenPoint(24, 1736)), decision)
     }
@@ -137,7 +138,7 @@ class OverlayPolicyTest {
 
     @Test
     fun skipsTheFocusedFieldLookupWhileTheKeyboardIsClosed() {
-        val lookup: () -> FocusedField? = { fail("focused field looked up without a keyboard"); null }
+        val lookup: () -> EditorAvailability? = { fail("focused field looked up without a keyboard"); null }
 
         assertEquals(
             OverlayDecision.Hidden,
@@ -161,17 +162,17 @@ class OverlayPolicyTest {
 
         assertEquals(
             OverlayDecision.Show(ScreenPoint(24, 1736)),
-            policy.decide(keyboard) { lookups += 1; FocusedField() },
+            policy.decide(keyboard) { lookups += 1; EditorAvailability() },
         )
         assertEquals(1, lookups)
         assertEquals(OverlayDecision.Hidden, policy.decide(keyboard) { null })
         assertEquals(
             OverlayDecision.Hidden,
-            policy.decide(keyboard) { FocusedField(isPassword = true) },
+            policy.decide(keyboard) { EditorAvailability(isPassword = true) },
         )
         assertEquals(
             OverlayDecision.Hidden,
-            policy.decide(keyboard) { FocusedField(isSensitive = true) },
+            policy.decide(keyboard) { EditorAvailability(isSensitive = true) },
         )
     }
 }

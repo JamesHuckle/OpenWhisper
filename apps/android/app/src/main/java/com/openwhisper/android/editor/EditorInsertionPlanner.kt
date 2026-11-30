@@ -4,8 +4,6 @@ data class EditorSnapshot(
     val text: String,
     val selectionStart: Int,
     val selectionEnd: Int,
-    val isPassword: Boolean = false,
-    val isSensitive: Boolean = false,
 )
 
 sealed interface InsertionPlan {
