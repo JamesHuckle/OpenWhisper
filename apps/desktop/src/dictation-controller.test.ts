@@ -326,7 +326,8 @@ describe("dictation controller", () => {
   });
 
   it("streams no audio when the app opens a Standard session for a Live recording", async () => {
-    // Standard was saved after this dictation chose Live, so the app opened Standard.
+    // Standard was saved after this dictation chose Live, or its Live
+    // connection could not open, so the app opened Standard.
     const { app, mic, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
     app.answers.worker_start_session = { session_id: "s-1", live: false };
     await startRecording(dictation);
@@ -387,7 +388,7 @@ describe("dictation controller", () => {
     expect(app.named("worker_finalize_session_audio")).toEqual([
       {
         command: "worker_finalize_session_audio",
-        args: { sessionId: "s-1" },
+        args: { sessionId: "s-1", recordingId: "rec-1", liveAudioLost: false },
       },
     ]);
     expect(app.named("recording_transcribe")).toEqual([]);
@@ -1124,47 +1125,6 @@ describe("dictation controller", () => {
       expect(run.app.commands()).not.toContain("worker_start_session");
     });
 
-    // A Live error arrives while the stop waits for the microphone, so the
-    // Standard fallback starts; then the stop fails. closingLiveSession: it
-    // fails while the fallback is still closing the Live session.
-    async function liveErrorWhileStopFails(closingLiveSession: boolean) {
-      const run = setup(LIVE_TRANSCRIPTION_MODEL);
-      await startRecording(run.dictation);
-      run.mic.hear(BATCH, 6);
-      run.mic.hear(640, 7);
-      await settle();
-      run.app.answers.worker_start_session = { session_id: "s-2" };
-      run.mic.holdStop();
-      const stopping = run.dictation.stopRecording();
-      await settle();
-      expect(run.dictation.state).toBe("transcribing");
-      if (closingLiveSession) run.app.hold("worker_stop_session");
-
-      await run.dictation.receiveSessionEvent(
-        sessionEvent({ type: "error", text: "Realtime transcription session is closed" }, true),
-      );
-      await settle();
-      run.mic.failEveryStop(new Error("Microphone stop failed"));
-      run.mic.failStop(new Error("Microphone stop failed"));
-      await settle();
-      if (closingLiveSession) {
-        run.app.stopHolding("worker_stop_session");
-        run.app.release("worker_stop_session");
-      }
-      await stopping;
-      await settle();
-
-      expectMicrophoneStopFailure(run, [...Array(BATCH).fill(6), ...Array(640).fill(7)]);
-      expect(run.app.named("worker_start_session")).toHaveLength(1);
-    }
-
-    it("fails a Live dictation whose Standard fallback starts while the stop fails", async () => {
-      await liveErrorWhileStopFails(false);
-    });
-
-    it("fails a Live dictation whose stop fails while its fallback closes the Live session", async () => {
-      await liveErrorWhileStopFails(true);
-    });
   });
 
   it("stops once the microphone is open after a second toggle press during startup", async () => {
@@ -1428,30 +1388,29 @@ describe("dictation controller", () => {
 
       expect(liveAudioSent(app)).toEqual(["s-1:4", "s-2:5"]);
       expect(app.named("worker_finalize_session_audio").map((call) => call.args)).toEqual([
-        { sessionId: "s-2" },
+        { sessionId: "s-2", recordingId: "rec-2", liveAudioLost: false },
       ]);
       expect(failures).toEqual([]);
       expect(dictation.state).toBe("transcribing");
     });
   });
 
-  it("stops the Live session when its audio could not be sent and transcribes the saved recording with Standard", async () => {
-    const { app, mic, dictation, failures } = setup(LIVE_TRANSCRIPTION_MODEL);
+  it("still finalizes a Live dictation whose audio could not be sent, so the app transcribes its recording with Standard", async () => {
+    const { app, mic, dictation, failures, logs } = setup(LIVE_TRANSCRIPTION_MODEL);
     app.fail("worker_append_audio_chunk", new Error("Connection lost"));
     await startRecording(dictation);
     mic.hear(BATCH);
-    app.answers.worker_start_session = { session_id: "s-2" };
 
     await dictation.toggleRecording();
     await settle();
 
-    expect(app.commands()).not.toContain("worker_finalize_session_audio");
-    expect(app.named("worker_stop_session").map((call) => call.args)).toEqual([
-      { sessionId: "s-1" },
+    expect(app.named("worker_finalize_session_audio").map((call) => call.args)).toEqual([
+      { sessionId: "s-1", recordingId: "rec-1", liveAudioLost: true },
     ]);
-    expect(app.named("recording_transcribe").map((call) => call.args)).toEqual([
-      { recordingId: "rec-1", sessionId: "s-2" },
-    ]);
+    expect(logs).toContain("live audio upload failed=Connection lost");
+    expect(app.commands()).not.toContain("worker_stop_session");
+    expect(app.commands()).not.toContain("recording_transcribe");
+    expect(app.named("worker_start_session")).toHaveLength(1);
     expect(failures).toEqual([]);
     expect(dictation.state).toBe("transcribing");
   });
@@ -1466,7 +1425,6 @@ describe("dictation controller", () => {
     await settle();
     app.hold("recording_append_chunk");
     app.fail("worker_append_audio_chunk", new Error("Connection lost"));
-    app.answers.worker_start_session = { session_id: "s-2" };
     mic.holdStop();
     // The stop now waits for the held write, so it is not awaited here.
     void dictation.toggleRecording();
@@ -1477,29 +1435,30 @@ describe("dictation controller", () => {
     return env;
   }
 
-  it("transcribes the saved recording with Standard only after its last samples are written when Live upload fails", async () => {
+  it("finalizes a Live dictation whose upload failed only after its last samples are written", async () => {
     const { app, failures } = await liveUploadFailsWhileLastSamplesAreSaved();
-    expect(app.commands()).not.toContain("recording_transcribe");
+    expect(app.commands()).not.toContain("worker_finalize_session_audio");
 
     app.release("recording_append_chunk");
     await settle();
 
     const commands = app.commands();
     expect(commands.lastIndexOf("recording_append_chunk")).toBeLessThan(
-      commands.indexOf("recording_transcribe"),
+      commands.indexOf("worker_finalize_session_audio"),
     );
-    expect(app.named("recording_transcribe").map((call) => call.args)).toEqual([
-      { recordingId: "rec-1", sessionId: "s-2" },
+    expect(app.named("worker_finalize_session_audio").map((call) => call.args)).toEqual([
+      { sessionId: "s-1", recordingId: "rec-1", liveAudioLost: true },
     ]);
     expect(failures).toEqual([]);
   });
 
-  it("reports a failed Live dictation whose last samples could not be saved instead of transcribing it with Standard", async () => {
+  it("reports a failed Live dictation whose last samples could not be saved instead of finalizing it", async () => {
     const { app, dictation, failures } = await liveUploadFailsWhileLastSamplesAreSaved();
 
     app.reject("recording_append_chunk", new Error("Disk full"));
     await settle();
 
+    expect(app.commands()).not.toContain("worker_finalize_session_audio");
     expect(app.commands()).not.toContain("recording_transcribe");
     expect(app.named("worker_start_session")).toHaveLength(1);
     expect(failures).toEqual([{ message: "Disk full", recordingSaved: true }]);
@@ -1512,136 +1471,23 @@ describe("dictation controller", () => {
       await startRecording(env.dictation);
       env.mic.hear(BATCH);
       await settle();
-      env.app.answers.worker_start_session = { session_id: "s-2" };
       return env;
     }
 
-    async function expectStandardTranscriptPasted(env: Awaited<ReturnType<typeof liveDictationStopped>>) {
-      const { app, dictation, failures } = env;
-      expect(app.named("worker_start_session").map((call) => call.args)).toEqual([
-        {},
-        { standardOnly: true },
+    it("is reported, and its session stopped, when finalizing it fails", async () => {
+      const { app, dictation, failures } = await liveDictationStopped();
+      app.fail("worker_finalize_session_audio", new Error("Session is already finalizing"));
+
+      await dictation.toggleRecording();
+      await settle();
+
+      expect(app.named("worker_stop_session").map((call) => call.args)).toEqual([
+        { sessionId: "s-1" },
       ]);
-      expect(app.named("recording_transcribe").map((call) => call.args)).toEqual([
-        { recordingId: "rec-1", sessionId: "s-2" },
-      ]);
-      await dictation.receiveSessionEvent({
-        session_id: "s-2",
-        event: { type: "final", text: "Hello from Standard" },
-        done: true,
-      });
-      // Pasted, so it replaces the Live draft in the field.
-      expect(app.named("insert_final_text").map((call) => call.args)).toEqual([
-        { text: "Hello from Standard" },
-      ]);
-      expect(app.named("recording_finish").map((call) => call.args)).toEqual([
-        { recordingId: "rec-1", status: "complete", transcript: "Hello from Standard", error: "" },
-      ]);
-        expect(failures).toEqual([]);
+      expect(app.commands()).not.toContain("recording_transcribe");
+      expect(failures).toEqual([{ message: "Session is already finalizing", recordingSaved: true }]);
       expect(dictation.state).toBe("idle");
-    }
-
-    it("is transcribed with Standard when finalizing it fails", async () => {
-      const env = await liveDictationStopped();
-      env.app.fail("worker_finalize_session_audio", new Error("Session is already finalizing"));
-
-      await env.dictation.toggleRecording();
-      await settle();
-
-      expect(env.app.named("worker_stop_session").map((call) => call.args)).toEqual([
-        { sessionId: "s-1" },
-      ]);
-      await expectStandardTranscriptPasted(env);
     });
-
-    it("stops the Standard session when transcribing the saved recording fails", async () => {
-      const env = await liveDictationStopped();
-      env.app.fail("worker_finalize_session_audio", new Error("Session is already finalizing"));
-      env.app.fail("recording_transcribe", new Error("Could not read saved recording"));
-
-      await env.dictation.toggleRecording();
-      await settle();
-
-      expect(env.app.named("worker_stop_session").map((call) => call.args)).toEqual([
-        { sessionId: "s-1" },
-        { sessionId: "s-2" },
-      ]);
-      expect(env.failures).toEqual([{ message: "Could not read saved recording", recordingSaved: true }]);
-      expect(env.dictation.state).toBe("idle");
-    });
-
-    it("is transcribed with Standard when its session reports an error", async () => {
-      const env = await liveDictationStopped();
-      await env.dictation.toggleRecording();
-      await settle();
-      expect(env.app.named("worker_finalize_session_audio")).toHaveLength(1);
-
-      await env.dictation.receiveSessionEvent(
-        sessionEvent({ type: "error", text: "Realtime transcription session is closed" }, true),
-      );
-      await settle();
-
-      await expectStandardTranscriptPasted(env);
-    });
-
-    it("is transcribed with Standard once, with its last samples, when its session errs while the microphone stops", async () => {
-      const env = await liveDictationStopped();
-      env.mic.hear(640, 7);
-      env.mic.holdStop();
-      const stopping = env.dictation.stopRecording();
-      await settle();
-
-      await env.dictation.receiveSessionEvent(
-        sessionEvent({ type: "error", text: "Realtime transcription session is closed" }, true),
-      );
-      await settle();
-      expect(env.app.commands()).not.toContain("recording_transcribe");
-      env.mic.finishStop();
-      await stopping;
-      await settle();
-
-      const saved = env.app.named("recording_append_chunk").map((call) => Array.from(call.args as Uint8Array));
-      expect(saved.flat()).toEqual([...Array(BATCH).fill(1), ...Array(640).fill(7)]);
-      const commands = env.app.commands();
-      expect(commands.lastIndexOf("recording_append_chunk")).toBeLessThan(
-        commands.indexOf("recording_transcribe"),
-      );
-      expect(env.app.commands()).not.toContain("worker_finalize_session_audio");
-      expect(env.app.named("worker_stop_session").map((call) => call.args)).toEqual([
-        { sessionId: "s-1" },
-      ]);
-      await expectStandardTranscriptPasted(env);
-    });
-
-    // Its last audio is still being sent to the Live session as it stops, so
-    // finalizing waits; the session errs meanwhile and Standard takes over.
-    for (const outcome of ["arrives", "fails"] as const) {
-      it(`is transcribed with Standard once when its last Live upload ${outcome} after Standard took over`, async () => {
-        const env = await liveDictationStopped();
-        env.app.hold("worker_append_audio_chunk");
-        env.app.hold("worker_stop_session");
-        env.mic.hear(640, 7);
-        // Finalizing waits for the held upload, so the stop is not awaited here.
-        void env.dictation.toggleRecording();
-        await settle();
-
-        await env.dictation.receiveSessionEvent(
-          sessionEvent({ type: "error", text: "Realtime transcription session is closed" }, true),
-        );
-        await settle();
-        if (outcome === "arrives") env.app.release("worker_append_audio_chunk");
-        else env.app.reject("worker_append_audio_chunk", new Error("Realtime transcription session is closed"));
-        await settle();
-        env.app.release("worker_stop_session");
-        await settle();
-
-        expect(env.app.commands()).not.toContain("worker_finalize_session_audio");
-        expect(env.app.named("worker_stop_session").map((call) => call.args)).toEqual([
-          { sessionId: "s-1" },
-        ]);
-        await expectStandardTranscriptPasted(env);
-      });
-    }
 
     it("is not transcribed again when it held no audio", async () => {
       const { app, dictation, failures } = await liveDictationStopped();
@@ -1656,69 +1502,20 @@ describe("dictation controller", () => {
       expect(dictation.state).toBe("idle");
     });
 
-    it("falls back only once: a failed Standard transcription is reported", async () => {
+    it("leaves a finalize cancelled while it runs alone when it fails late", async () => {
       const { app, dictation, failures } = await liveDictationStopped();
-      await dictation.toggleRecording();
-      await settle();
-      await dictation.receiveSessionEvent(
-        sessionEvent({ type: "error", text: "Realtime transcription timed out" }, true),
-      );
-      await settle();
-
-      await dictation.receiveSessionEvent({
-        session_id: "s-2",
-        event: { type: "error", text: "OpenAI is unreachable" },
-        done: true,
-      });
-
-      expect(app.named("recording_transcribe")).toHaveLength(1);
-      expect(failures).toEqual([{ message: "OpenAI is unreachable", recordingSaved: true }]);
-      expect(app.named("recording_finish").map((call) => call.args)).toEqual([
-        { recordingId: "rec-1", status: "failed", transcript: "", error: "OpenAI is unreachable" },
-      ]);
-      expect(dictation.state).toBe("idle");
-    });
-
-    it("stops the Standard session when cancelled while it starts", async () => {
-      const { app, dictation, failures } = await liveDictationStopped();
-      await dictation.toggleRecording();
-      await settle();
-      app.hold("worker_start_session");
-      await dictation.receiveSessionEvent(
-        sessionEvent({ type: "error", text: "Realtime transcription timed out" }, true),
-      );
+      app.hold("worker_finalize_session_audio");
+      // The stop waits for the held finalize.
+      const stopping = dictation.toggleRecording();
       await settle();
 
       await dictation.cancelTranscription();
-      app.release("worker_start_session");
-      await settle();
-
-      expect(app.commands()).not.toContain("recording_transcribe");
-      expect(app.named("worker_stop_session").at(-1)?.args).toEqual({ sessionId: "s-2" });
-      expect(app.named("recording_finish").map((call) => call.args)).toEqual([
-        { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" },
-      ]);
-      expect(failures).toEqual([]);
-      expect(dictation.state).toBe("idle");
-    });
-
-    it("leaves a Standard transcription cancelled while it runs alone when it fails late", async () => {
-      const { app, dictation, failures } = await liveDictationStopped();
-      await dictation.toggleRecording();
-      await settle();
-      app.hold("recording_transcribe");
-      await dictation.receiveSessionEvent(
-        sessionEvent({ type: "error", text: "Realtime transcription timed out" }, true),
-      );
-      await settle();
-
-      await dictation.cancelTranscription();
-      app.reject("recording_transcribe", new Error("Session was stopped"));
+      app.reject("worker_finalize_session_audio", new Error("Session was stopped"));
+      await stopping;
       await settle();
 
       expect(app.named("worker_stop_session").map((call) => call.args)).toEqual([
         { sessionId: "s-1" },
-        { sessionId: "s-2" },
       ]);
       expect(app.named("recording_finish").map((call) => call.args)).toEqual([
         { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" },
@@ -1730,7 +1527,6 @@ describe("dictation controller", () => {
     it("leaves the next recording alone when cancelled while its failure is saved", async () => {
       const { app, mic, dictation, failures } = await liveDictationStopped();
       app.fail("worker_finalize_session_audio", new Error("Session is already finalizing"));
-      app.fail("recording_transcribe", new Error("Could not read saved recording"));
       app.hold("recording_finish");
       // The stop waits for the held failure save.
       void dictation.toggleRecording();
@@ -1748,35 +1544,6 @@ describe("dictation controller", () => {
       expect(dictation.state).toBe("recording");
       expect(mic.capture.isActive()).toBe(true);
     });
-  });
-
-  it("keeps recording for Standard when the Live connection cannot open", async () => {
-    const { app, mic, dictation, failures } = setup(LIVE_TRANSCRIPTION_MODEL);
-    app.hold("worker_start_session");
-    void dictation.toggleRecording();
-    await settle();
-    mic.hear(BATCH);
-    app.reject("worker_start_session", new Error("Realtime connection failed"));
-    await settle();
-    app.release("worker_start_session");
-    await settle();
-
-    expect(dictation.state).toBe("recording");
-    expect(app.named("worker_start_session").map((call) => call.args)).toEqual([
-      {},
-      { standardOnly: true },
-    ]);
-    mic.hear(BATCH);
-    await dictation.toggleRecording();
-    await settle();
-
-    expect(app.commands()).not.toContain("worker_append_audio_chunk");
-    expect(app.commands()).not.toContain("worker_finalize_session_audio");
-    expect(app.named("recording_append_chunk")).toHaveLength(2);
-    expect(app.named("recording_transcribe").map((call) => call.args)).toEqual([
-      { recordingId: "rec-1", sessionId: "s-1" },
-    ]);
-    expect(failures).toEqual([]);
   });
 
   it("transcribes imported and saved audio with Standard while Live is selected", async () => {

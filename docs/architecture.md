@@ -71,9 +71,9 @@ WhisperFlow is split into two runtime layers, in one process:
    then saved first. The recording file commands run off the main thread.
 2. The shell starts a session (`worker_start_session`) with the settings
    saved at that moment. A Live session opens its Realtime websocket at
-   once. If it cannot, the page starts the session again with
-   `standardOnly: true` (no websocket), keeps recording, and transcribes the
-   saved recording with Standard when the user stops. A dictation the page
+   once. If it cannot, the shell opens a Standard session instead and
+   answers `live: false`; the page keeps recording and transcribes the saved
+   recording when the user stops. A dictation the page
    started as Standard, and every import and retry, always starts its session
    with `standardOnly: true`, so Live saved meanwhile or selected opens no
    websocket.
@@ -95,13 +95,15 @@ WhisperFlow is split into two runtime layers, in one process:
    connection every 25 minutes of audio and joins the text.
 4. The session pushes transcript updates and the final text as events.
 5. The shell finalizes the transcription. A Live session commits its audio
-   and waits for the text (`worker_finalize_session_audio`); a connection
-   that closes without it is an error. When a Live dictation fails (its
-   audio could not be sent, finalizing fails, or its session reports an
-   error other than "No audio found"), the page stops it and transcribes the
-   saved recording once with Standard, in a new session; that final text is
-   pasted over the Live draft. A Live session handed its saved file is also
-   transcribed with the Standard model. For standard transcription the shell
+   and waits for the text (`worker_finalize_session_audio`, given the
+   recording's id); a connection that closes without it is an error. When
+   the Live text cannot be had (a chunk could not be sent, which the page
+   reports as `liveAudioLost`; the connection is gone; or finalizing fails),
+   the shell transcribes the saved recording once with the Standard model in
+   the same session, and that final text is pasted over the Live draft. A
+   Live session whose audio was not all sent checks the file for speech, not
+   the bytes it was sent. The development smoke run saves no recording, so it
+   has no fallback. For standard transcription the shell
    closes the WAV file and the transcriber reads it from disk in parts
    (`recording_transcribe`), each part a fixed byte range that fits one
    upload as WAV, one request each; a long recording's later parts are
@@ -137,12 +139,14 @@ One-way data flow rule:
 The window calls five commands; they kept the names they had when a Python
 worker did the work:
 
-- `worker_start_session { standardOnly? }` returns `{ session_id }`, using the
-  saved key and model; `standardOnly: true` opens no Live connection.
+- `worker_start_session { standardOnly? }` returns `{ session_id, live }`,
+  using the saved key and model; `standardOnly: true` opens no Live
+  connection, and `live` is false when the session is a Standard one.
 - `worker_append_audio_chunk` (raw bytes, `session-id` header) sends Live
   audio.
-- `worker_finalize_session_audio { sessionId }` finishes a Live session
-  (its audio is always 24 kHz 16-bit mono PCM);
+- `worker_finalize_session_audio { sessionId, recordingId?, liveAudioLost? }`
+  finishes a Live session (its audio is always 24 kHz 16-bit mono PCM),
+  falling back to the saved recording with Standard;
   `recording_transcribe { recordingId, sessionId }` finishes a Standard one
   from its saved recording.
 - `worker_stop_session { sessionId }` cancels the session's token: a running
