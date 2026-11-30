@@ -591,10 +591,127 @@ describe("dictation controller", () => {
     await settle();
 
     const saved = app.named("recording_append_chunk").map((call) => Array.from(call.args as Uint8Array));
-    expect(saved.flat()).toEqual([...Array(100).fill(7), ...Array(50).fill(8)]);
+    expect(saved).toEqual([[...Array(100).fill(7), ...Array(50).fill(8)]]);
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" },
     ]);
+  });
+
+  describe("audio of a start cancelled while recording_begin is pending", () => {
+    const cancelledRec1 = {
+      recordingId: "rec-1",
+      status: "cancelled",
+      transcript: "",
+      error: "Cancelled by user",
+    };
+
+    // Cancels a start whose first file is still opening and which heard 100
+    // bytes of 7; a later start's file opens at once as rec-2, in session s-2.
+    async function cancelWhileBackupOpens(test: ReturnType<typeof setup>) {
+      const { app, mic, dictation } = test;
+      app.trackWriters();
+      app.hold("recording_begin");
+      void dictation.toggleRecording();
+      await settle();
+      mic.hear(100, 7);
+      await dictation.cancelTranscription();
+      expect(dictation.state).toBe("idle");
+      app.stopHolding("recording_begin");
+      app.answers.recording_begin = { id: "rec-2" };
+      app.answers.worker_start_session = { session_id: "s-2" };
+    }
+
+    function savedAudio(app: ReturnType<typeof setup>["app"]) {
+      return app
+        .named("recording_append_chunk")
+        .map((call) => [call.headers!["recording-id"], ...new Set(call.args as Uint8Array)]);
+    }
+
+    it("is saved before its recording is finished, without sound heard after the cancel", async () => {
+      const test = setup();
+      const { app, mic } = test;
+      await cancelWhileBackupOpens(test);
+      mic.hear(BATCH, 8);
+
+      app.release("recording_begin", { id: "rec-1" });
+      await settle();
+
+      expect(savedAudio(app)).toEqual([["rec-1", 7]]);
+      const commands = app.commands();
+      expect(commands.indexOf("recording_append_chunk")).toBeLessThan(
+        commands.indexOf("recording_finish"),
+      );
+    });
+
+    it("is logged when it cannot be saved, and never fails the next recording", async () => {
+      const test = setup();
+      const { app, dictation, logs, failures } = test;
+      await cancelWhileBackupOpens(test);
+      void dictation.pressToTalkStart();
+      await settle();
+
+      app.fail("recording_append_chunk", new Error("Disk full"));
+      app.release("recording_begin", { id: "rec-1" });
+      await settle();
+
+      expect(logs.filter((line) => line.includes("append failed"))).toEqual([
+        "recording append failed=Disk full",
+      ]);
+      expect(app.named("recording_finish").map((call) => call.args)).toEqual([cancelledRec1]);
+      await dictation.pressToTalkStop();
+      await settle();
+      expect(failures).toEqual([]);
+      expect(app.named("recording_transcribe").map((call) => call.args)).toEqual([
+        { recordingId: "rec-2", sessionId: "s-2" },
+      ]);
+    });
+
+    it("never reaches the Live recording started meanwhile, whose own audio waits for its own file", async () => {
+      const test = setup(LIVE_TRANSCRIPTION_MODEL);
+      const { app, mic, dictation } = test;
+      await cancelWhileBackupOpens(test);
+      void dictation.pressToTalkStart();
+      await settle();
+      mic.hear(BATCH, 9);
+
+      app.release("recording_begin", { id: "rec-1" });
+      await settle();
+
+      expect(savedAudio(app)).toEqual([
+        ["rec-1", 7],
+        ["rec-2", 9],
+      ]);
+      expect(app.refusedChunks).toEqual([]);
+      expect(
+        app
+          .named("worker_append_audio_chunk")
+          .map((call) => [call.headers!["session-id"], ...new Set(new Uint8Array(call.args as ArrayBuffer))]),
+      ).toEqual([["s-2", 9]]);
+    });
+
+    it("is saved without waiting for the next recording's microphone to stop", async () => {
+      const test = setup();
+      const { app, mic, dictation } = test;
+      await cancelWhileBackupOpens(test);
+      void dictation.pressToTalkStart();
+      await settle();
+      mic.holdStop();
+      const stopping = dictation.pressToTalkStop();
+      await settle();
+
+      app.release("recording_begin", { id: "rec-1" });
+      await settle();
+      expect(app.named("recording_finish").map((call) => call.args)).toEqual([cancelledRec1]);
+
+      mic.hear(50, 9);
+      mic.finishStop();
+      await stopping;
+      await settle();
+      expect(savedAudio(app)).toEqual([
+        ["rec-1", 7],
+        ["rec-2", 9],
+      ]);
+    });
   });
 
   it("stops the session that was starting when cancelled while worker_start_session is pending", async () => {
