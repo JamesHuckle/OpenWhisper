@@ -27,7 +27,7 @@ use regex::Regex;
 use std::fmt;
 use std::fs::{self, File};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -149,47 +149,25 @@ impl<A: OpenAiApi> Transcriber<A> {
             .await?)
     }
 
-    /// Transcribes a saved recording. A microphone recording's parts go as
-    /// lossless FLAC (src/flac_upload.rs), made in memory as each is sent.
+    /// Transcribes a saved recording. A WAV too large for one request, and
+    /// any microphone WAV, goes in parts (`transcribe_wav_file`). With a
+    /// `parts_path`, each finished part of a recording sent in more than one
+    /// part is saved there and a later call with the same audio and settings
+    /// sends only the rest.
     pub async fn transcribe_recording(
         &self,
         audio: &SavedAudio,
         prompt: &str,
     ) -> Result<String, TranscribeError> {
-        self.transcribe_file(
-            &audio.audio_path,
-            &audio.mime_type,
-            prompt,
-            audio.parts_path.clone(),
-            audio.microphone,
-        )
-        .await
-    }
-
-    /// Transcribes a file on disk. A WAV too large for one request, and any
-    /// WAV with `flac`, goes in parts (`transcribe_wav_file`). With
-    /// `parts_path`, each finished part of a recording sent in more than one
-    /// part is saved there and a later call with the same audio and settings
-    /// sends only the rest.
-    async fn transcribe_file(
-        &self,
-        path: &Path,
-        mime_type: &str,
-        prompt: &str,
-        parts_path: Option<PathBuf>,
-        flac: bool,
-    ) -> Result<String, TranscribeError> {
-        let size = fs::metadata(path)
+        let size = fs::metadata(&audio.audio_path)
             .map(|metadata| metadata.len())
             .unwrap_or(0);
         if size == 0 {
             return Err(TranscribeError::Message("No audio bytes provided".into()));
         }
         let limit = max_upload_bytes();
-        if is_wav(mime_type) && (size > limit || flac) {
-            return self
-                .transcribe_wav_file(path, prompt, parts_path, flac)
-                .await;
+        if is_wav(&audio.mime_type) && (size > limit || audio.microphone) {
+            return self.transcribe_wav_file(audio, prompt).await;
         }
         if size > limit {
             return Err(TranscribeError::Message(format!(
@@ -198,22 +176,22 @@ impl<A: OpenAiApi> Transcriber<A> {
                 limit / (1 << 20)
             )));
         }
-        let audio = read_file(path.to_path_buf()).await?;
-        self.transcribe_bytes(audio, mime_type, prompt).await
+        let bytes = read_file(audio.audio_path.clone()).await?;
+        self.transcribe_bytes(bytes, &audio.mime_type, prompt).await
     }
 
     /// Sends a saved WAV in parts of a fixed size, in order, each prompted
-    /// with the end of the text before it. With `flac` each part goes as
-    /// FLAC until one cannot be (`transcribe_wav_part`); the parts are the
-    /// same either way, so a part saved as WAV is reused when a retry sends
-    /// FLAC, and the other way round.
+    /// with the end of the text before it. A microphone recording's parts go
+    /// as lossless FLAC (src/flac_upload.rs), made in memory as each is sent,
+    /// until one cannot be (`transcribe_wav_part`); the parts are the same
+    /// either way, so a part saved as WAV is reused when a retry sends FLAC,
+    /// and the other way round.
     async fn transcribe_wav_file(
         &self,
-        path: &Path,
+        audio: &SavedAudio,
         prompt: &str,
-        parts_path: Option<PathBuf>,
-        flac: bool,
     ) -> Result<String, TranscribeError> {
+        let path = &audio.audio_path;
         let format = read_wav_format(&mut File::open(path)?)?;
         let audio_bytes = format.data_bytes;
         let frame_bytes = format.frame_bytes();
@@ -237,9 +215,10 @@ impl<A: OpenAiApi> Transcriber<A> {
         }
         // A recording sent in one request saves no parts: a retry sends it
         // whole again anyway.
-        let parts_path = parts_path.filter(|_| parts.len() > 1);
-        let mut saved = SavedParts::new(parts_path, parts_key(path, &self.model, prompt)?);
-        let mut flac = flac && format.sample_width == 2;
+        let parts_path = audio.parts_path.as_ref().filter(|_| parts.len() > 1);
+        let key = parts_key(path, &self.model, prompt)?;
+        let mut saved = SavedParts::new(parts_path.cloned(), key);
+        let mut flac = audio.microphone && format.sample_width == 2;
 
         let mut transcripts: Vec<String> = Vec::new();
         for (index, &(start, mut end)) in parts.iter().enumerate() {
@@ -248,7 +227,7 @@ impl<A: OpenAiApi> Transcriber<A> {
             let mut done = saved.get(index, start, end).map(|part| part.text.clone());
             let mut wav = Vec::new();
             if done.is_none() {
-                wav = read_wav_file_part(path.to_path_buf(), format, start, end).await?;
+                wav = read_wav_file_part(path.clone(), format, start, end).await?;
                 let audio_read = wav.len() as u64 - WAV_HEADER_BYTES;
                 if audio_read == 0 {
                     break;
@@ -687,6 +666,7 @@ mod tests {
     use serde_json::Value;
     use std::collections::VecDeque;
     use std::io::{Seek, SeekFrom, Write};
+    use std::path::Path;
 
     const SPEECH: i16 = 8_000;
 
@@ -839,27 +819,25 @@ mod tests {
         wavs: Vec<Vec<u8>>,
     }
 
-    /// Transcribes `path` with its parts saved beside it, as FLAC with
-    /// `flac`.
+    /// Transcribes the WAV at `path` with its parts saved beside it, as a
+    /// microphone recording or an import.
     async fn transcribe_long(
         path: &Path,
         replies: Vec<Result<String, ApiError>>,
         prompt: &str,
-        flac: bool,
+        microphone: bool,
     ) -> LongRun {
         let count = replies.len();
         let transcriber = transcriber(FakeApi::transcribing(replies));
         // Each test has its own folder, so reads of `path` are this run's.
         let reads_before = audio_reads(path).len();
-        let result = transcriber
-            .transcribe_file(
-                path,
-                "audio/wav",
-                prompt,
-                Some(path.with_file_name("parts.json")),
-                flac,
-            )
-            .await;
+        let recording = SavedAudio {
+            audio_path: path.to_path_buf(),
+            mime_type: "audio/wav".into(),
+            microphone,
+            parts_path: Some(path.with_file_name("parts.json")),
+        };
+        let result = transcriber.transcribe_recording(&recording, prompt).await;
         assert!(
             lock(&transcriber.api.transcripts).is_empty() || result.is_err(),
             "every one of {count} replies was used"
@@ -926,8 +904,15 @@ mod tests {
         let replies = (1..=parts).map(|n| Ok(format!("segment-{n}"))).collect();
         let transcriber = transcriber(FakeApi::transcribing(replies));
 
+        let imported = SavedAudio {
+            audio_path: path,
+            mime_type: "audio/wav".into(),
+            microphone: false,
+            parts_path: None,
+        };
+
         let text = transcriber
-            .transcribe_file(&path, "audio/wav", "", None, false)
+            .transcribe_recording(&imported, "")
             .await
             .unwrap();
 
