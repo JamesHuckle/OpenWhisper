@@ -5,7 +5,9 @@ import test from "node:test";
 
 // The hook is loaded with a stand-in for "react" that runs it like one mounted
 // component: state, refs and effects keep their slots across renders, a state
-// change re-renders, and unmount runs every effect cleanup.
+// change re-renders, and unmount runs every effect cleanup. While
+// holdStateUpdates is set, a state change is dropped, as React drops an update
+// still queued when the component unmounts.
 const hookSlots = { component: null };
 globalThis.__micStreamHookSlots = hookSlots;
 const fakeReactSource = `
@@ -19,7 +21,11 @@ const fakeReactSource = `
   export const useState = (initial) => {
     const c = slots.component;
     const s = slot(() => ({ value: initial }));
-    return [s.value, (value) => { s.value = value; c.render(); }];
+    return [s.value, (value) => {
+      if (c.holdStateUpdates) return;
+      s.value = value;
+      c.render();
+    }];
   };
   export const useRef = (initial) => slot(() => ({ current: initial }));
   export const useCallback = (fn) => fn;
@@ -125,6 +131,33 @@ test("a stream granted after the control unmounts is stopped at once", async () 
   await click;
   assert.equal(stream.track.stopped, 1);
   assert.equal(mic.result[0], null);
+});
+
+test("a click through the handler from before an uncommitted grant turns the microphone off", async () => {
+  const requests = fakeMicrophone();
+  const mic = mountMicStream();
+  const toggleBeforeGrant = mic.result[1];
+  const click = toggleBeforeGrant();
+  mic.holdStateUpdates = true;
+  const stream = fakeStream();
+  requests[0].resolve(stream);
+  await click;
+  assert.equal(mic.result[0], null, "the granted stream was never committed");
+  await toggleBeforeGrant();
+  assert.equal(requests.length, 1, "the stale handler turns the microphone off, not on again");
+  assert.equal(stream.track.stopped, 1);
+});
+
+test("unmounting before a granted stream's state commits still stops its tracks", async () => {
+  const requests = fakeMicrophone();
+  const mic = mountMicStream();
+  const click = mic.result[1]();
+  mic.holdStateUpdates = true;
+  const stream = fakeStream();
+  requests[0].resolve(stream);
+  await click;
+  mic.unmount();
+  assert.equal(stream.track.stopped, 1);
 });
 
 test("unmounting with the microphone on stops its tracks", async () => {

@@ -14,6 +14,9 @@ function stopTracks(stream: MediaStream | null) {
  */
 export function useMicStream(): [MediaStream | null, () => Promise<void>] {
   const [audioStream, setAudioStream] = useState<MediaStream | null>(null);
+  // The granted stream, held from the moment it arrives, so a click or an
+  // unmount before React commits the state still finds and stops it.
+  const grantedStream = useRef<MediaStream | null>(null);
   const requestPending = useRef(false);
   const mounted = useRef(true);
 
@@ -21,14 +24,15 @@ export function useMicStream(): [MediaStream | null, () => Promise<void>] {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      stopTracks(grantedStream.current);
+      grantedStream.current = null;
     };
   }, []);
 
-  useEffect(() => () => stopTracks(audioStream), [audioStream]);
-
   const toggleMic = useCallback(async () => {
-    if (audioStream) {
-      stopTracks(audioStream);
+    if (grantedStream.current) {
+      stopTracks(grantedStream.current);
+      grantedStream.current = null;
       setAudioStream(null);
       return;
     }
@@ -36,14 +40,16 @@ export function useMicStream(): [MediaStream | null, () => Promise<void>] {
     requestPending.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (mounted.current) setAudioStream(stream);
-      else stopTracks(stream);
+      if (mounted.current) {
+        grantedStream.current = stream;
+        setAudioStream(stream);
+      } else stopTracks(stream);
     } catch {
       // Mic permission denied
     } finally {
       requestPending.current = false;
     }
-  }, [audioStream]);
+  }, []);
 
   return [audioStream, toggleMic];
 }
