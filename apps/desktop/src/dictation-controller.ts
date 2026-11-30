@@ -133,7 +133,7 @@ export function createDictationController(deps: DictationDeps) {
   // stopRequested: the toggle was pressed again while it started.
   let holdStart: object | null = null;
   let toggleStart: { stopRequested: boolean } | null = null;
-  // Set from when an import or retry is sure to run until the pill shows it
+  // Set while a retry reads its settings, until the pill shows it
   // transcribing, so no other transcription or dictation starts meanwhile.
   let storedAudioStarting = false;
   // Set while a task runOnceIdle started runs (the update installing), so no
@@ -649,7 +649,6 @@ export function createDictationController(deps: DictationDeps) {
       picking = false;
       importsPicking -= 1;
       if (refuseWhileBusy()) return;
-      storedAudioStarting = true;
       op = ++operationId;
       await transcribeStoredAudio(stored.id, op);
     } catch (error) {
@@ -704,12 +703,6 @@ export function createDictationController(deps: DictationDeps) {
     shouldPasteFinalTranscript = false;
     liveTranscript = "";
     targetWriteQueue = Promise.resolve();
-    await invoke("recording_finish", {
-      recordingId,
-      status: "transcribing",
-      transcript: "",
-      error: "",
-    });
     setState("transcribing");
     storedAudioStarting = false;
     deps.closeMenu();

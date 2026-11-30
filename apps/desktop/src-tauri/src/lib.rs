@@ -18,9 +18,9 @@ use overlay_geometry::{
 };
 use paste_target::WriteOutcome;
 use recordings::{
-    begin_recording, close_active_recording, finish_recording, import_recording,
-    list_menu_recordings, read_recording_metadata, recording_parts_path, recover_interrupted,
-    ActiveRecording, RecordingMetadata, RecordingStartResponse,
+    begin_recording, begin_transcription, finish_recording, import_recording, list_menu_recordings,
+    read_recording_metadata, recording_parts_path, recover_interrupted, ActiveRecording,
+    RecordingMetadata, RecordingStartResponse,
 };
 use serde::Deserialize;
 use settings::{frontend_settings_from, AppSettings, FrontendSettings};
@@ -268,16 +268,16 @@ async fn recording_import(app_handle: AppHandle) -> Result<Option<RecordingStart
         .map(Some)
 }
 
-/// Closes a saved recording's file and describes it for a session to
-/// transcribe from disk, so its audio never passes through the UI.
+/// Marks a saved recording as being transcribed and describes it for a
+/// session to read from disk, so its audio never passes through the UI.
 fn saved_recording(
     state: &AppState,
     app_handle: &AppHandle,
     recording_id: &str,
 ) -> Result<SavedAudio, String> {
     let root = recordings_root(app_handle)?;
-    close_active_recording(&state.recordings, &root, recording_id)?;
-    let metadata = read_recording_metadata(&root, recording_id).map_err(|e| e.to_string())?;
+    let metadata =
+        begin_transcription(&state.recordings, &root, recording_id).map_err(|e| e.to_string())?;
     let audio_path = root.join(recording_id).join(&metadata.file_name);
     let microphone = metadata.source == "microphone";
     if microphone {

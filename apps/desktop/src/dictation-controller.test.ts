@@ -1073,12 +1073,8 @@ describe("dictation controller", () => {
     const { app, dictation } = setup();
 
     await dictation.retranscribeRecording("rec-9");
-    expect(app.named("recording_finish")[0].args).toEqual({
-      recordingId: "rec-9",
-      status: "transcribing",
-      transcript: "",
-      error: "",
-    });
+    // recording_transcribe itself saves "transcribing" before it reads the audio.
+    expect(app.commands()).not.toContain("recording_finish");
     expect(app.named("worker_start_session").map((call) => call.args)).toEqual([
       { standardOnly: true },
     ]);
@@ -1744,7 +1740,6 @@ describe("dictation controller", () => {
     expect(mic.capture.isActive()).toBe(true);
     expect(dictation.lastFailedRecordingId).toBeNull();
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
-      { recordingId: "rec-9", status: "transcribing", transcript: "", error: "" },
       { recordingId: "rec-9", status: "cancelled", transcript: "", error: "Cancelled by user" },
     ]);
     app.release("worker_start_session");
@@ -1769,7 +1764,6 @@ describe("dictation controller", () => {
 
     expect(app.named("worker_stop_session").map((call) => call.args)).toEqual([{ sessionId: "s-1" }]);
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
-      { recordingId: "rec-9", status: "transcribing", transcript: "", error: "" },
       { recordingId: "rec-9", status: "cancelled", transcript: "", error: "Cancelled by user" },
     ]);
     expect(failures).toEqual([]);
@@ -1801,7 +1795,6 @@ describe("dictation controller", () => {
 
     expect(failures).toEqual([{ message: "Could not connect", recordingSaved: true }]);
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
-      { recordingId: "rec-9", status: "transcribing", transcript: "", error: "" },
       { recordingId: "rec-9", status: "failed", transcript: "", error: "Could not connect" },
     ]);
     expect(dictation.lastFailedRecordingId).toBe("rec-9");
@@ -1863,21 +1856,24 @@ describe("dictation controller", () => {
   });
 
   it("starts one transcription when a saved recording's retry is clicked twice", async () => {
-    const { app, dictation, toasts } = setup();
-    app.hold("recording_finish");
+    let answerSettings = () => undefined as void;
+    const { app, dictation, toasts } = setup(DEFAULT_TRANSCRIPTION_MODEL, {
+      settings: () =>
+        new Promise((resolve) => {
+          const settings = { hasOpenaiApiKey: true, transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL };
+          answerSettings = () => resolve(settings);
+        }),
+    });
 
     const first = dictation.retranscribeRecording("rec-9");
     await settle();
     await dictation.retranscribeRecording("rec-8");
     await dictation.toggleRecording();
-    app.release("recording_finish");
+    answerSettings();
     await first;
     await settle();
 
     expect(toasts).toContain("Finish the current recording first");
-    expect(app.named("recording_finish").map((call) => call.args)).toEqual([
-      { recordingId: "rec-9", status: "transcribing", transcript: "", error: "" },
-    ]);
     expect(app.named("worker_start_session")).toHaveLength(1);
     expect(app.commands()).not.toContain("recording_begin");
     expect(app.named("recording_transcribe").map((call) => call.args)).toEqual([

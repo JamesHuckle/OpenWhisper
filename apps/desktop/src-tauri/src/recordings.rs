@@ -117,10 +117,43 @@ pub fn list_menu_recordings(root: &std::path::Path) -> Result<Vec<RecordingMetad
     Ok(recordings)
 }
 
-/// Saves a recording's status, transcript and error, then prunes old
-/// recordings. A recording still being written is closed first, and its final
-/// size is saved with the outcome in one save. A completed transcription no
-/// longer needs its saved parts, so transcribing it again starts fresh.
+/// Saves a recording's status, transcript and error, and returns its details.
+/// A recording still being written is closed first, and its final size is
+/// saved with them in one save.
+fn save_status(
+    recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
+    root: &std::path::Path,
+    id: &str,
+    status: String,
+    transcript: String,
+    error: String,
+) -> Result<RecordingMetadata> {
+    let mut metadata = match close_recording_file(recordings, id)? {
+        Some(metadata) => metadata,
+        None => read_recording_metadata(root, id)?,
+    };
+    metadata.status = status;
+    metadata.transcript = transcript;
+    metadata.error = error;
+    write_recording_metadata(root, &metadata)?;
+    Ok(metadata)
+}
+
+/// Marks a recording "transcribing", with no transcript or error, before its
+/// audio is read. A recording still being written is closed. Should the app
+/// stop part way, [`recover_interrupted`] then knows it was the transcription
+/// that stopped.
+pub fn begin_transcription(
+    recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
+    root: &std::path::Path,
+    id: &str,
+) -> Result<RecordingMetadata> {
+    save_status(recordings, root, id, "transcribing".into(), String::new(), String::new())
+}
+
+/// Saves a recording's outcome, closing one still being written, then prunes
+/// old recordings. A completed transcription no longer needs its saved parts,
+/// so transcribing it again starts fresh.
 pub fn finish_recording(
     recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
     root: &std::path::Path,
@@ -129,15 +162,8 @@ pub fn finish_recording(
     transcript: String,
     error: String,
 ) -> Result<()> {
-    let mut metadata = match close_recording_file(recordings, id)? {
-        Some(metadata) => metadata,
-        None => read_recording_metadata(root, id)?,
-    };
     let complete = status == "complete";
-    metadata.status = status;
-    metadata.transcript = transcript;
-    metadata.error = error;
-    write_recording_metadata(root, &metadata)?;
+    save_status(recordings, root, id, status, transcript, error)?;
     if complete {
         match fs::remove_file(recording_parts_path(root, id)) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
@@ -200,20 +226,6 @@ pub fn now_ms() -> u128 {
         .unwrap_or(0)
 }
 
-/// Writes the final header and size of a recording still being written, and
-/// closes its file. Does nothing for a recording that is not open.
-pub fn close_active_recording(
-    recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
-    root: &std::path::Path,
-    recording_id: &str,
-) -> Result<(), String> {
-    let closed = close_recording_file(recordings, recording_id).map_err(|e| e.to_string())?;
-    let Some(metadata) = closed else {
-        return Ok(());
-    };
-    write_recording_metadata(root, &metadata).map_err(|e| e.to_string())
-}
-
 /// Writes the final header of a recording still being written and closes
 /// its file, returning its details with the final size, not yet saved.
 /// Returns None for a recording that is not open.
@@ -266,7 +278,10 @@ pub fn begin_recording(
 ) -> Result<RecordingStartResponse, String> {
     let left_open: Vec<String> = lock(recordings).keys().cloned().collect();
     for recording_id in left_open {
-        close_active_recording(recordings, root, &recording_id)?;
+        let closed = close_recording_file(recordings, &recording_id).map_err(|e| e.to_string())?;
+        if let Some(metadata) = closed {
+            write_recording_metadata(root, &metadata).map_err(|e| e.to_string())?;
+        }
     }
     let id = Uuid::new_v4().to_string();
     let dir = root.join(&id);
@@ -487,21 +502,49 @@ mod tests {
     }
 
     #[test]
-    fn closing_an_open_recording_writes_its_final_length() {
+    fn beginning_a_transcription_writes_an_open_recordings_final_length() {
         let root = std::env::temp_dir().join(format!("openwhisper-wav-test-{}", Uuid::new_v4()));
         let (recordings, id) = start_open_recording(&root);
         let id = id.as_str();
 
-        close_active_recording(&recordings, &root, id).unwrap();
+        let begun = begin_transcription(&recordings, &root, id).unwrap();
 
+        assert_eq!((begun.status.as_str(), begun.bytes), ("transcribing", 48));
         let wav = fs::read(root.join(id).join("audio.wav")).unwrap();
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 4);
         assert_eq!(&wav[44..], &[1, 2, 3, 4]);
         assert_eq!(read_recording_metadata(&root, id).unwrap().bytes, 48);
         assert!(recordings.lock().unwrap().is_empty());
-        // Closing again (transcribe, then finish) is harmless.
-        close_active_recording(&recordings, &root, id).unwrap();
+        // A retry, once it is closed, is harmless.
+        begin_transcription(&recordings, &root, id).unwrap();
+        assert_eq!(read_recording_metadata(&root, id).unwrap().bytes, 48);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_transcription_the_app_stopped_during_is_recovered_as_one() {
+        let root = std::env::temp_dir().join(format!("openwhisper-begin-test-{}", Uuid::new_v4()));
+        let (recordings, dictated) = start_open_recording(&root);
+        let (closed, retried) = start_open_recording(&root);
+        let (status, error) = ("failed".into(), "Network".into());
+        finish_recording(&closed, &root, &retried, status, "Old text.".into(), error).unwrap();
+
+        for (id, recordings) in [(&dictated, &recordings), (&retried, &closed)] {
+            begin_transcription(recordings, &root, id).unwrap();
+
+            let begun = read_recording_metadata(&root, id).unwrap();
+            assert_eq!(begun.status, "transcribing");
+            assert_eq!((begun.transcript.as_str(), begun.error.as_str()), ("", ""));
+        }
+        recover_interrupted(&root).unwrap();
+
+        for id in [&dictated, &retried] {
+            let recovered = read_recording_metadata(&root, id).unwrap();
+            assert_eq!(recovered.status, "failed");
+            assert_eq!(recovered.error, TRANSCRIPTION_INTERRUPTED_MESSAGE);
+            assert_eq!(recovered.bytes, 48);
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -511,7 +554,7 @@ mod tests {
         let (open, open_id) = start_open_recording(&root);
         let (closed, closed_id) = start_open_recording(&root);
         // Transcribing a saved recording closes it before it finishes.
-        close_active_recording(&closed, &root, &closed_id).unwrap();
+        begin_transcription(&closed, &root, &closed_id).unwrap();
 
         for (label, id, recordings) in [("open", &open_id, &open), ("closed", &closed_id, &closed)]
         {

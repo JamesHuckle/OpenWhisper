@@ -83,7 +83,9 @@ WhisperFlow is split into two runtime layers, in one process:
    text. The file stays open while recording; its header is brought up to
    date about once a second. Its `metadata.json` is written only when the
    recording starts and closes: meanwhile the recordings list reads its size
-   from the WAV file. At start-up, before the window can act, a recording an
+   from the WAV file. The shell saves "transcribing" as it closes the file to
+   transcribe it, or when an import or retry's `recording_transcribe` starts
+   (`begin_transcription`). At start-up, before the window can act, a recording an
    earlier run left "recording" (its header repaired) or "transcribing" is
    marked failed with a message to press Transcribe, as Android does
    (`recover_interrupted` in `src-tauri/src/recordings.rs`).
