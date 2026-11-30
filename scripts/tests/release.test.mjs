@@ -660,6 +660,13 @@ describe("build scripts", () => {
     assert.ok(build.includes('$OutDir = Join-Path $OriginalRepoRoot "artifacts/windows-installer"'));
   });
 
+  it("installs the locked desktop dependencies before every Windows build", () => {
+    assert.match(
+      readRepo("scripts/build-windows-installer.ps1"),
+      /if \(Test-Path "package-lock\.json"\) \{\s+npm ci\s+\} else \{\s+npm install\s+\}\s+if \(\$LASTEXITCODE -ne 0\) \{ throw "Desktop dependency installation failed\./,
+    );
+  });
+
   it("never stops processes the Windows build did not start", () => {
     // Fixed in da44f50: the build stopped Node processes it had not started.
     assert.ok(!readRepo("scripts/build-windows-installer.ps1").includes("Stop-Process"));
