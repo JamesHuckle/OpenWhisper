@@ -12,7 +12,9 @@
 //! (packages/protocol/audio-examples/cases.json). This file needs no Tauri,
 //! so its tests run in the `core` crate.
 
-use crate::audio_rules::{kept_part_text, max_upload_bytes, pcm_is_silent, previous_part_text};
+use crate::audio_rules::{
+    kept_part_text, max_upload_bytes, pcm_is_silent, previous_part_text, rules,
+};
 use crate::debug_log::debug_log_line;
 use crate::flac_upload;
 use crate::openai_api::{ApiError, OpenAiApi};
@@ -216,10 +218,23 @@ impl<A: OpenAiApi> Transcriber<A> {
         let audio_bytes = format.data_bytes;
         let frame_bytes = format.frame_bytes();
         let wav_part_bytes = ((max_upload_bytes() - 128) / frame_bytes).max(1) * frame_bytes;
-        let parts: Vec<(u64, u64)> = (0..audio_bytes)
+        let mut parts: Vec<(u64, u64)> = (0..audio_bytes)
             .step_by(wav_part_bytes as usize)
             .map(|start| (start, (start + wav_part_bytes).min(audio_bytes)))
             .collect();
+        // The service refuses a clip that is too short, so a last part
+        // shorter than the shortest recording worth sending takes the end of
+        // the part before it.
+        let min_part_frames = (rules().min_speech_seconds * f64::from(format.sample_rate)).ceil();
+        let min_part_bytes = min_part_frames as u64 * frame_bytes;
+        if let [.., (previous_start, previous_end), (last_start, _)] = parts.as_mut_slice() {
+            if audio_bytes - *last_start < min_part_bytes
+                && audio_bytes.saturating_sub(min_part_bytes) > *previous_start
+            {
+                *previous_end = audio_bytes - min_part_bytes;
+                *last_start = *previous_end;
+            }
+        }
         // A recording sent in one request saves no parts: a retry sends it
         // whole again anyway.
         let parts_path = parts_path.filter(|_| parts.len() > 1);
@@ -1387,6 +1402,36 @@ mod tests {
 
         assert_eq!(run.result.unwrap(), "Loud. Quiet.");
         assert_eq!(run.prompts, ["", "Previous segment transcript: Loud."]);
+    }
+
+    #[tokio::test]
+    async fn a_last_part_too_short_to_send_takes_the_end_of_the_part_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // 50 ms of speech past one full part.
+        let audio_bytes = part_bytes() + 2_400;
+        let path = dir.path().join("audio.wav");
+        let mut file = File::create(&path).unwrap();
+        file.write_all(&crate::recording_store::wav_header(
+            audio_bytes as u32,
+            1,
+            2,
+            24_000,
+        ))
+        .unwrap();
+        file.set_len(44 + audio_bytes).unwrap();
+        for offset in [1_000, audio_bytes - 100] {
+            file.seek(SeekFrom::Start(44 + offset)).unwrap();
+            file.write_all(&SPEECH.to_le_bytes()).unwrap();
+        }
+        let min_part_bytes = (rules().min_speech_seconds * 24_000.0).ceil() as u64 * 2;
+        let split = audio_bytes - min_part_bytes;
+
+        let run = transcribe_long(&path, ok(&["First.", "Last."]), "", false).await;
+
+        assert_eq!(run.result.unwrap(), "First. Last.");
+        assert_eq!(run.reads, [(0, split), (split, audio_bytes)]);
+        assert!(run.wavs[0] == wav_part(&path, 0, split));
+        assert!(run.wavs[1] == wav_part(&path, split, audio_bytes));
     }
 
     #[tokio::test]
