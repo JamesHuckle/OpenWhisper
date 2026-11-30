@@ -62,13 +62,15 @@ class EditorSessionControllerTest {
     fun neverStartsSessionForPasswordOrSensitiveField() {
         accessibilityEditor = FakeEditableNode(
             "password",
-            EditorSnapshot("", 0, 0, isPassword = true),
+            EditorSnapshot("", 0, 0),
+            EditorAvailability(isPassword = true),
         )
         assertNull(controller.begin())
 
         accessibilityEditor = FakeEditableNode(
             "sensitive",
-            EditorSnapshot("", 0, 0, isSensitive = true),
+            EditorSnapshot("", 0, 0),
+            EditorAvailability(isSensitive = true),
         )
         assertNull(controller.begin())
     }
@@ -78,12 +80,20 @@ class EditorSessionControllerTest {
         accessibilityEditor = FakeEditableNode("field-1", EditorSnapshot("One", 3, 3))
         val session = requireNotNull(controller.begin())
 
-        val password = FakeEditableNode("field-1", EditorSnapshot("One", 3, 3, isPassword = true))
+        val password = FakeEditableNode(
+            "field-1",
+            EditorSnapshot("One", 3, 3),
+            EditorAvailability(isPassword = true),
+        )
         accessibilityEditor = password
         assertEquals(EditorCommitResult.ContentChanged, controller.commit(session, " secret"))
         assertNull(password.setTextValue)
 
-        val sensitive = FakeEditableNode("field-1", EditorSnapshot("One", 3, 3, isSensitive = true))
+        val sensitive = FakeEditableNode(
+            "field-1",
+            EditorSnapshot("One", 3, 3),
+            EditorAvailability(isSensitive = true),
+        )
         accessibilityEditor = sensitive
         assertEquals(EditorCommitResult.ContentChanged, controller.commit(session, " secret"))
         assertNull(sensitive.setTextValue)
@@ -173,6 +183,45 @@ class EditorSessionControllerTest {
             EditorSnapshot("text", -1, -1),
         )
         assertNull(controller.begin())
+    }
+
+    @Test
+    fun neverCommitsIntoAnInputConnectionThatBecamePasswordOrSensitive() {
+        inputConnectionEditor = FakeInputConnectionEditor("same", EditorSnapshot("One", 3, 3))
+        val session = requireNotNull(controller.begin())
+
+        val password = FakeInputConnectionEditor(
+            "same",
+            EditorSnapshot("One", 3, 3),
+            EditorAvailability(isPassword = true),
+        )
+        inputConnectionEditor = password
+        assertEquals(EditorCommitResult.ContentChanged, controller.commit(session, "secret"))
+        assertNull(password.committedText)
+
+        val sensitive = FakeInputConnectionEditor(
+            "same",
+            EditorSnapshot("One", 3, 3),
+            EditorAvailability(isSensitive = true),
+        )
+        inputConnectionEditor = sensitive
+        assertEquals(EditorCommitResult.ContentChanged, controller.commit(session, "secret"))
+        assertNull(sensitive.committedText)
+    }
+
+    @Test
+    fun reportsChangedFocusWhenAnotherFieldIsPassword() {
+        accessibilityEditor = FakeEditableNode("field-1", EditorSnapshot("One", 3, 3))
+        val session = requireNotNull(controller.begin())
+
+        val password = FakeEditableNode(
+            "field-2",
+            EditorSnapshot("", 0, 0),
+            EditorAvailability(isPassword = true),
+        )
+        accessibilityEditor = password
+        assertEquals(EditorCommitResult.FocusChanged, controller.commit(session, "secret"))
+        assertNull(password.setTextValue)
     }
 
     // Choosing the channel
@@ -273,15 +322,14 @@ class EditorSessionControllerTest {
 private class FakeEditableNode(
     override val stableId: String,
     private val value: EditorSnapshot,
+    override val availability: EditorAvailability = EditorAvailability(),
     private val acceptSetText: Boolean = true,
 ) : EditableNode {
     var setTextValue: String? = null
     var selectionValue: Int? = null
 
-    override val availability: EditorAvailability
-        get() = EditorAvailability(value.isPassword, value.isSensitive)
-
-    override fun snapshot(): EditorSnapshot = value
+    override fun snapshot(): EditorSnapshot =
+        value.copy(isPassword = availability.isPassword, isSensitive = availability.isSensitive)
 
     override fun setText(text: String): Boolean {
         if (!acceptSetText) return false
@@ -302,7 +350,8 @@ private class FakeInputConnectionEditor(
 ) : InputConnectionEditor {
     var committedText: String? = null
 
-    override fun surroundingText(): EditorSnapshot = value
+    override fun surroundingText(): EditorSnapshot =
+        value.copy(isPassword = availability.isPassword, isSensitive = availability.isSensitive)
 
     override fun commitText(text: String): Boolean {
         committedText = text
