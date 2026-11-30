@@ -37,8 +37,9 @@ type Phase = "idle" | "recording" | "done";
 
 export function DemoSection() {
   const [activeApp, setActiveApp] = useState(0);
-  const [phase, setPhase] = useState<Phase>("idle");
-  const [typed, setTyped] = useState("");
+  // The first sample is there in full from the server's HTML, and the loop below goes on from it.
+  const [phase, setPhase] = useState<Phase>("done");
+  const [typed, setTyped] = useState(DEMO_APPS[0].text);
   const [audioStream, handleMicClick] = useMicStream();
   const typingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -67,12 +68,11 @@ export function DemoSection() {
   }, []);
 
   useEffect(() => {
-    runDemo(0);
     return () => {
       if (typingRef.current) clearInterval(typingRef.current);
       if (timeoutRef.current) clearTimeout(timeoutRef.current);
     };
-  }, [runDemo]);
+  }, []);
 
   // Loop to next app when demo completes
   useEffect(() => {
