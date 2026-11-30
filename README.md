@@ -12,9 +12,10 @@ Windows PC, a Linux VM and an agent's worktree all release the same way.
    Android unit tests and the release steps themselves.
 2. When app code changed since the last release tag (anything under
    `apps/desktop`, `apps/android` or `packages/protocol`, or the
-   two build scripts, except tests and Markdown), it builds and signs the
-   Windows installer and the Android APK. Website-only and docs-only pushes
-   stop after the tests.
+   two build scripts, except tests, the examples they read in
+   `packages/protocol/audio-examples`, and Markdown), it builds and signs the
+   Windows installer and the Android APK. Website-only, docs-only and
+   test-only pushes stop after the tests.
 3. It uploads both builds and both update feeds to a draft GitHub Release,
    checks the draft, publishes it as the latest release and then checks the
    public feeds. The release tag is created only at that point, on the pushed

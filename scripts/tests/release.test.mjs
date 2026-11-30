@@ -60,6 +60,7 @@ describe("release decision", () => {
       "apps/desktop/src-tauri/src/transcriber.rs",
       "apps/desktop/src-tauri/core/lib.rs",
       "packages/protocol/audio-rules.json",
+      "packages/protocol/models.json",
       "scripts/build-windows-installer.ps1",
     ]) {
       assert.equal(isAppChange(path), true, path);
@@ -71,15 +72,23 @@ describe("release decision", () => {
       "apps/desktop/src/ui-regressions.test.ts",
       "apps/android/app/src/test/java/com/openwhisper/android/AudioRulesTest.kt",
       "packages/protocol/README.md",
+      "packages/protocol/audio-examples/cases.json",
+      "packages/protocol/audio-examples/make_examples.py",
+      "packages/protocol/audio-examples/tap.wav",
       ".github/workflows/release.yml",
     ]) {
       assert.equal(isAppChange(path), false, path);
     }
   });
 
-  it("skips website-only pushes and always releases when there is no tag yet", () => {
+  it("skips website-only and audio-example-only pushes and always releases when there is no tag yet", () => {
     assert.equal(needsRelease("v0.2.27", ["apps/web/app/page.tsx", "README.md"]), false);
     assert.equal(needsRelease("v0.2.27", ["apps/web/app/page.tsx", "apps/android/app/build.gradle.kts"]), true);
+    assert.equal(needsRelease("v0.2.27", ["packages/protocol/audio-examples/cases.json"]), false);
+    assert.equal(
+      needsRelease("v0.2.27", ["packages/protocol/audio-examples/cases.json", "packages/protocol/audio-rules.json"]),
+      true,
+    );
     assert.equal(needsRelease(null, []), true);
   });
 });

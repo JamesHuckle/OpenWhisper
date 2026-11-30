@@ -100,6 +100,7 @@ const nonAppPatterns = [
   /\.test\.[cm]?[jt]s$/,
   /(^|\/)tests?\//,
   /^apps\/android\/app\/src\/(test|androidTest)\//,
+  /^packages\/protocol\/audio-examples\//,
 ];
 
 export function isAppChange(path) {
