@@ -661,9 +661,11 @@ describe("build scripts", () => {
   });
 
   it("installs the locked desktop dependencies before every Windows build", () => {
+    const build = readRepo("scripts/build-windows-installer.ps1");
+    assert.doesNotMatch(build, /SkipNpmInstall/);
     assert.match(
-      readRepo("scripts/build-windows-installer.ps1"),
-      /if \(Test-Path "package-lock\.json"\) \{\s+npm ci\s+\} else \{\s+npm install\s+\}\s+if \(\$LASTEXITCODE -ne 0\) \{ throw "Desktop dependency installation failed\./,
+      build,
+      /\nif \(Test-Path "package-lock\.json"\) \{\s+npm ci\s+\} else \{\s+npm install\s+\}\s+if \(\$LASTEXITCODE -ne 0\) \{ throw "Desktop dependency installation failed\./,
     );
   });
 

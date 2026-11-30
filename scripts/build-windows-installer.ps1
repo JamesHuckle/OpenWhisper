@@ -1,5 +1,4 @@
 param(
-  [switch]$SkipNpmInstall,
   [string]$LocalBuildRoot,
   # The release workflow passes a folder its Rust cache saves and restores.
   [string]$CargoTargetDir
@@ -143,28 +142,13 @@ Install Visual Studio Build Tools with C++ workload, then rerun:
 Write-Host "    link.exe: $($linkCmd.Source)"
 
 Push-Location -LiteralPath $DesktopDir
-if (-not $SkipNpmInstall) {
-  if (Test-Path "node_modules") {
-    Write-Host "==> Removing existing node_modules"
-    # Never stop Node processes here: agents and dev servers on the machine
-    # run on Node. If a running desktop dev server locks a file, say so.
-    try {
-      Remove-Item "node_modules" -Recurse -Force -ErrorAction Stop
-    } catch {
-      cmd /c "rmdir /s /q node_modules" | Out-Null
-    }
-    if (Test-Path "node_modules") {
-      throw "Failed to remove node_modules from build directory. Close any terminals/IDEs using the desktop app and retry."
-    }
-  }
-  Write-Host "==> Install desktop dependencies"
-  if (Test-Path "package-lock.json") {
-    npm ci
-  } else {
-    npm install
-  }
-  if ($LASTEXITCODE -ne 0) { throw "Desktop dependency installation failed." }
+Write-Host "==> Install desktop dependencies"
+if (Test-Path "package-lock.json") {
+  npm ci
+} else {
+  npm install
 }
+if ($LASTEXITCODE -ne 0) { throw "Desktop dependency installation failed. If a file is in use, close any terminals/IDEs using the desktop app and retry." }
 
 Write-Host "==> Build Tauri Windows installer (NSIS)"
 npm run tauri:build:signed
