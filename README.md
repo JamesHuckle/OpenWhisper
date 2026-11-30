@@ -208,7 +208,7 @@ script changes), so a release only rebuilds what changed.
 
 | Secret | Value |
 | --- | --- |
-| `TAURI_SIGNING_PRIVATE_KEY` | The updater private key (`%USERPROFILE%\.tauri\openwhisper.key`, created by `.\scripts\setup-updater-keys.ps1`) |
+| `TAURI_SIGNING_PRIVATE_KEY` | The existing updater private key, copied from the private secrets vault (`TAURI_SIGNING_PRIVATE_KEY` in OpenWhisper's `.env` there). Never make a new one: installed apps trust only the public key in `apps/desktop/src-tauri/tauri.conf.json` |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Its password, only if it has one |
 | `OPENWHISPER_ANDROID_KEYSTORE_BASE64` | The Android keystore file (`OPENWHISPER_ANDROID_KEYSTORE` in `.env`), base64-encoded |
 | `OPENWHISPER_ANDROID_KEY_ALIAS` | From `.env` |
@@ -218,7 +218,7 @@ script changes), so a release only rebuilds what changed.
 Set them with the GitHub CLI so the values are never shown, for example:
 
 ```bash
-gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/openwhisper.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY # paste the vault's key at the hidden prompt
 base64 -w0 openwhisper-release.jks | gh secret set OPENWHISPER_ANDROID_KEYSTORE_BASE64
 ```
 

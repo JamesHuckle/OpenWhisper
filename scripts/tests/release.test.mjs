@@ -671,6 +671,15 @@ describe("build scripts", () => {
     assert.ok(!readRepo("README.md").includes("cp .env.example .env"));
     assert.match(readRepo("scripts/load-env.ps1"), /\[Parameter\(Mandatory = \$true\)\]\s+\[string\]\$Path\s*\)/);
   });
+
+  it("has no script that makes a new updater signing key", () => {
+    // Installed Windows apps trust only the public key in tauri.conf.json, so
+    // they reject an update signed with any other key.
+    const scripts = readdirSync(join(repositoryRoot, "scripts"), { withFileTypes: true }).filter((entry) => entry.isFile());
+    for (const { name } of scripts) {
+      assert.doesNotMatch(readRepo(`scripts/${name}`), /signer\s+generate/, name);
+    }
+  });
 });
 
 describe("build caches", () => {
