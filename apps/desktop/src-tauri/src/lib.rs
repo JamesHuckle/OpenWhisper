@@ -22,7 +22,7 @@ use recordings::{
     list_menu_recordings, read_recording_metadata, recording_parts_path, recover_interrupted,
     ActiveRecording, RecordingMetadata, RecordingStartResponse,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use settings::{frontend_settings_from, AppSettings, FrontendSettings};
 use std::collections::HashMap;
 use std::fs;
@@ -41,7 +41,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_log::{attach_logger, log::LevelFilter, RotationStrategy, Target, TargetKind};
 use tauri_plugin_opener::OpenerExt;
 use transcriber::SavedAudio;
-use transcription_sessions::{opens_live_session, FinalizeAudio, Sessions, SESSION_EVENT};
+use transcription_sessions::{FinalizeAudio, SessionStart, Sessions, SESSION_EVENT};
 
 /// How often the pill checks which monitor the cursor is on while it is
 /// moving to another one.
@@ -164,13 +164,6 @@ fn position_main_window_before_reveal(app: &AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
-#[derive(Debug, Serialize)]
-struct SessionStartResponse {
-    session_id: String,
-    /// The window streams audio only to a Live session.
-    live: bool,
-}
-
 fn recordings_root(app_handle: &AppHandle) -> Result<PathBuf, String> {
     let mut root = app_handle
         .path()
@@ -275,21 +268,17 @@ async fn recording_import(app_handle: AppHandle) -> Result<Option<RecordingStart
         .map(Some)
 }
 
-/// Transcribes a saved recording in a session. The transcriber reads the
-/// file from disk, so its audio never passes through the UI. The result
-/// arrives as the session's final or error event.
-#[tauri::command]
-async fn recording_transcribe(
-    app_handle: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    recording_id: String,
-    session_id: String,
-) -> Result<(), String> {
-    let sessions = transcription(&state)?;
-    let root = recordings_root(&app_handle)?;
-    close_active_recording(&state.recordings, &root, &recording_id)?;
-    let metadata = read_recording_metadata(&root, &recording_id).map_err(|e| e.to_string())?;
-    let audio_path = root.join(&recording_id).join(&metadata.file_name);
+/// Closes a saved recording's file and describes it for a session to
+/// transcribe from disk, so its audio never passes through the UI.
+fn saved_recording(
+    state: &AppState,
+    app_handle: &AppHandle,
+    recording_id: &str,
+) -> Result<SavedAudio, String> {
+    let root = recordings_root(app_handle)?;
+    close_active_recording(&state.recordings, &root, recording_id)?;
+    let metadata = read_recording_metadata(&root, recording_id).map_err(|e| e.to_string())?;
+    let audio_path = root.join(recording_id).join(&metadata.file_name);
     let microphone = metadata.source == "microphone";
     if microphone {
         // A recording the app did not finish (it stopped while recording)
@@ -298,14 +287,27 @@ async fn recording_transcribe(
         recording_store::repair_wav_header(&audio_path, recording_store::MICROPHONE_SAMPLE_RATE)
             .map_err(|e| format!("Could not read saved recording: {e}"))?;
     }
-    let audio = SavedAudio {
+    Ok(SavedAudio {
         audio_path,
         mime_type: metadata.mime_type,
         microphone,
         // A long recording's finished parts are kept here, so a retry after
         // a failure sends only the rest. Removed once it completes.
-        parts_path: Some(recording_parts_path(&root, &recording_id)),
-    };
+        parts_path: Some(recording_parts_path(&root, recording_id)),
+    })
+}
+
+/// Transcribes a saved recording in a session. The result arrives as the
+/// session's final or error event.
+#[tauri::command]
+async fn recording_transcribe(
+    app_handle: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    recording_id: String,
+    session_id: String,
+) -> Result<(), String> {
+    let sessions = transcription(&state)?;
+    let audio = saved_recording(&state, &app_handle, &recording_id)?;
     sessions
         .finalize(&session_id, FinalizeAudio::Saved(audio))
         .await
@@ -452,19 +454,15 @@ async fn app_save_settings(
 async fn worker_start_session(
     state: State<'_, Arc<AppState>>,
     standard_only: Option<bool>,
-) -> Result<SessionStartResponse, String> {
+) -> Result<SessionStart, String> {
     // The session keeps the settings saved at this moment, so a saved change
     // applies to the next dictation. The lock is released here, before the
     // Live connection is awaited.
     let settings = lock(&state.settings).clone();
-    // Saved audio, and a Live dictation whose connection failed, are
-    // transcribed from the file with Standard; no Live connection is opened.
-    let standard_only = standard_only.unwrap_or(false);
-    let live = opens_live_session(&settings, standard_only);
-    let session_id = transcription(&state)?
-        .start(settings, standard_only)
-        .await?;
-    Ok(SessionStartResponse { session_id, live })
+    // Saved audio is transcribed from its file; no Live connection is opened.
+    transcription(&state)?
+        .start(settings, standard_only.unwrap_or(false))
+        .await
 }
 
 /// Stops a session at once, even while it is being transcribed.
@@ -487,13 +485,38 @@ async fn worker_append_audio_chunk(
     transcription(&state)?.append(&session_id, &chunk).await
 }
 
+/// Finishes a Live session. Its saved recording is transcribed with Standard
+/// instead when the Live text cannot be had, such as when `live_audio_lost`
+/// says the window could not send every chunk. The development smoke run
+/// saves no recording, so it sends no `recording_id`.
 #[tauri::command]
 async fn worker_finalize_session_audio(
+    app_handle: AppHandle,
     state: State<'_, Arc<AppState>>,
     session_id: String,
+    recording_id: Option<String>,
+    live_audio_lost: Option<bool>,
 ) -> Result<(), String> {
-    transcription(&state)?
-        .finalize(&session_id, FinalizeAudio::Live)
+    let sessions = transcription(&state)?;
+    // A recording that cannot be read leaves the Live text to stand alone.
+    let saved = recording_id.and_then(|id| {
+        saved_recording(&state, &app_handle, &id)
+            .inspect_err(|error| {
+                debug_log_line(
+                    "transcriber",
+                    &format!("saved recording unavailable for Standard error={error}"),
+                )
+            })
+            .ok()
+    });
+    sessions
+        .finalize(
+            &session_id,
+            FinalizeAudio::Live {
+                saved,
+                audio_lost: live_audio_lost.unwrap_or(false),
+            },
+        )
         .await
 }
 

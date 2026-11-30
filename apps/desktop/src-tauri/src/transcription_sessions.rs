@@ -4,9 +4,10 @@
 //! A Standard session is transcribed from the saved recording on disk when
 //! the user stops (src/transcriber.rs). A Live session opens a Realtime
 //! websocket at once and streams the audio while the user speaks
-//! (src/realtime.rs). A Live session finalized with its saved recording
-//! instead (its connection failed) is transcribed from that file with the
-//! Standard model. Either is tidied before its final event. Live text,
+//! (src/realtime.rs). When its Live text cannot be had (the connection
+//! could not open or closed, a chunk could not be sent, or finalizing
+//! failed), the saved recording is transcribed with the Standard model
+//! instead, once. Either is tidied before its final event. Live text,
 //! warnings and the result reach the window as `worker-session-event`
 //! payloads: `{ session_id, event, done }`.
 //!
@@ -50,20 +51,44 @@ const MIN_REDACT_CHARS: usize = 4;
 /// instead of waiting for ever.
 const APPEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// True when a session started with these settings is a Live one.
-/// `standard_only` opens no Live connection: a Live dictation whose
-/// connection failed keeps recording, and is transcribed from its saved
-/// recording with Standard transcription when it stops.
-pub fn opens_live_session(settings: &AppSettings, standard_only: bool) -> bool {
+/// True when a session started with these settings tries a Live
+/// connection. `standard_only` opens none: saved audio is transcribed from
+/// its file.
+fn opens_live_session(settings: &AppSettings, standard_only: bool) -> bool {
     !standard_only && settings.transcription_model == live_transcription_model()
+}
+
+/// What starting a session returns to the window.
+#[derive(Debug, serde::Serialize)]
+pub struct SessionStart {
+    pub session_id: String,
+    /// The window streams audio only to a Live session. False when Standard
+    /// was chosen, or the Live connection could not open; then the saved
+    /// recording is transcribed when the user stops.
+    pub live: bool,
 }
 
 pub enum FinalizeAudio {
     /// The chunks a Live session was sent: raw 16-bit mono PCM at
     /// [`MICROPHONE_SAMPLE_RATE`].
-    Live,
+    Live {
+        /// The same audio, saved, transcribed with Standard transcription
+        /// instead when the Live text cannot be had. None for the
+        /// development smoke run, which saves no recording.
+        saved: Option<SavedAudio>,
+        /// The window could not send every chunk, so the Live text would
+        /// miss some of the audio.
+        audio_lost: bool,
+    },
     /// The saved recording, always transcribed with Standard transcription.
     Saved(SavedAudio),
+}
+
+/// Why a session ends without text.
+enum NoTranscript {
+    /// Its audio held no speech; the reason is logged.
+    NoAudio(String),
+    Failed(String),
 }
 
 pub type EventSink = Arc<dyn Fn(Value) + Send + Sync>;
@@ -93,6 +118,8 @@ struct SessionState {
     /// kept here.
     audio_bytes: u64,
     peak: i32,
+    /// A chunk could not be sent, so the Live text misses some audio.
+    audio_lost: bool,
 }
 
 #[derive(Default)]
@@ -227,14 +254,15 @@ impl Sessions {
         .await
     }
 
-    /// Starts a dictation with the settings saved at this moment and returns
-    /// its session id, so a later save applies to the next one. A Live
-    /// dictation connects at once, so the first words are heard.
+    /// Starts a dictation with the settings saved at this moment, so a later
+    /// save applies to the next one. A Live dictation connects at once, so
+    /// the first words are heard; when it cannot, the session is a Standard
+    /// one and the window keeps recording.
     pub async fn start(
         &self,
         settings: AppSettings,
         standard_only: bool,
-    ) -> Result<String, String> {
+    ) -> Result<SessionStart, String> {
         let live = opens_live_session(&settings, standard_only);
         let mut model = settings.transcription_model;
         if standard_only && model == live_transcription_model() {
@@ -252,7 +280,7 @@ impl Sessions {
                 settings.refine_prompt.chars().count()
             ),
         );
-        let session = Arc::new(Session {
+        let mut session = Session {
             id: Uuid::new_v4().to_string(),
             prompt: settings.transcription_prompt,
             refine_enabled: settings.refine_enabled,
@@ -264,16 +292,26 @@ impl Sessions {
             cancel: CancellationToken::new(),
             state: Mutex::new(SessionState::default()),
             sending: tokio::sync::Mutex::new(LiveProgress::default()),
-        });
+        };
         if session.live {
-            let stream = self
-                .connect_live(&session)
-                .await
-                .map_err(|error| format!("internal_error: {error}"))?;
-            lock(&session.state).stream = Some(Arc::new(stream));
+            match self.connect_live(&session).await {
+                Ok(stream) => lock(&session.state).stream = Some(Arc::new(stream)),
+                Err(error) => {
+                    debug_log_line(
+                        "transcriber",
+                        &format!("live connection failed={error}; using Standard"),
+                    );
+                    session.live = false;
+                    session.model = default_transcription_model();
+                }
+            }
         }
-        lock(&self.sessions).insert(session.id.clone(), session.clone());
-        Ok(session.id.clone())
+        let started = SessionStart {
+            session_id: session.id.clone(),
+            live: session.live,
+        };
+        lock(&self.sessions).insert(session.id.clone(), Arc::new(session));
+        Ok(started)
     }
 
     /// Stops a session at once: a running transcription is dropped and
@@ -315,11 +353,21 @@ impl Sessions {
             state.audio_bytes += chunk.len() as u64;
             state.peak = state.peak.max(pcm_peak(chunk));
         }
+        let sent = self.send_chunk(&session, chunk).await;
+        if sent.is_err() {
+            lock(&session.state).audio_lost = true;
+        }
+        sent
+    }
+
+    /// Sends one chunk on the current Live connection, first moving to a new
+    /// one when this one has had its share of audio.
+    async fn send_chunk(&self, session: &Session, chunk: &[u8]) -> Result<(), String> {
         let mut progress = session.sending.lock().await;
         if progress.stream_bytes > 0
             && progress.stream_bytes + chunk.len() as u64 > self.live_rotate_bytes
         {
-            self.rotate(&session, &mut progress).await?;
+            self.rotate(session, &mut progress).await?;
         }
         let stream = lock(&session.state)
             .stream
@@ -406,75 +454,14 @@ impl Sessions {
 
     async fn run_finalize(&self, session: &Session, audio: FinalizeAudio) {
         let progress = session.sending.lock().await;
-        let saved = match audio {
-            FinalizeAudio::Saved(saved) => {
-                // A Live session given its saved recording (its connection
-                // failed) is done with the connection; the file is read below
-                // with Standard transcription.
-                Self::close_stream(lock(&session.state));
-                Some(saved)
-            }
-            FinalizeAudio::Live => {
-                let (audio_bytes, peak) = {
-                    let state = lock(&session.state);
-                    (state.audio_bytes, state.peak)
-                };
-                // Only a Live session appends chunks; any other session
-                // finalized without a saved file has no audio.
-                if audio_bytes == 0 || !session.live {
-                    return self.finish_without_audio(session, "no_bytes");
-                }
-                if progress.segments.is_empty() {
-                    if let Some(reason) =
-                        no_speech_reason_from_counters(audio_bytes, peak, MICROPHONE_SAMPLE_RATE)
-                    {
-                        return self.finish_without_audio(session, &reason);
-                    }
-                }
-                None
-            }
-        };
-        if let Some(saved) = &saved {
-            let size = std::fs::metadata(&saved.audio_path)
-                .map(|m| m.len())
-                .unwrap_or(0);
-            if size == 0 {
-                return self.finish_without_audio(session, "no_bytes");
-            }
-            if let Some(reason) = no_speech_reason(&saved.audio_path, &saved.mime_type) {
-                return self.finish_without_audio(session, &reason);
-            }
-        }
-
-        // Live transcription hears audio only as it is appended, so a saved
-        // file is always transcribed with the Standard model.
-        let model = if saved.is_some() && session.live {
-            default_transcription_model()
-        } else {
-            session.model.clone()
-        };
-        let transcriber = self.transcriber_for(session, &model);
-        let transcribed = match saved {
-            Some(saved) => transcriber
-                .transcribe_recording(&saved, &session.prompt)
-                .await
-                .map_err(|error| error.to_string()),
-            None => {
-                let stream = lock(&session.state).stream.take();
-                match stream {
-                    Some(stream) => stream.finalize(FINAL_TIMEOUT).await.map(|last| {
-                        let mut pieces = progress.segments.clone();
-                        pieces.push(last.trim().to_string());
-                        pieces.join(" ").trim().to_string()
-                    }),
-                    None => Err("Realtime transcription session is closed".to_string()),
-                }
-            }
-        };
+        let transcribed = self.transcribe(session, audio, &progress).await;
         drop(progress);
         let mut text = match transcribed {
             Ok(text) => text,
-            Err(error) => {
+            Err(NoTranscript::NoAudio(reason)) => {
+                return self.finish_without_audio(session, &reason)
+            }
+            Err(NoTranscript::Failed(error)) => {
                 let message = without_private_text(&error, &[&session.prompt]);
                 let message = message.trim();
                 self.emit(
@@ -511,7 +498,11 @@ impl Sessions {
                     session.refine_prompt.chars().count()
                 ),
             );
-            match transcriber.polish(&text, &session.refine_prompt).await {
+            let polished = self
+                .transcriber_for(session, &session.model)
+                .polish(&text, &session.refine_prompt)
+                .await;
+            match polished {
                 Ok(tidied) => {
                     text = tidied;
                     debug_log_line(
@@ -559,6 +550,107 @@ impl Sessions {
         self.emit(session, json!({ "type": "final", "text": text }));
     }
 
+    /// The session's text: the Live text, or the saved recording's when it
+    /// was given one, or the Live text cannot be had.
+    async fn transcribe(
+        &self,
+        session: &Session,
+        audio: FinalizeAudio,
+        progress: &LiveProgress,
+    ) -> Result<String, NoTranscript> {
+        let (saved, audio_lost) = match audio {
+            FinalizeAudio::Saved(saved) => return self.transcribe_saved(session, &saved).await,
+            FinalizeAudio::Live { saved, audio_lost } => (saved, audio_lost),
+        };
+        // Only a Live session appends chunks; any other session finalized
+        // without a saved file has no audio.
+        if !session.live {
+            return Err(NoTranscript::NoAudio("no_bytes".into()));
+        }
+        let (audio_bytes, peak, audio_lost) = {
+            let state = lock(&session.state);
+            (
+                state.audio_bytes,
+                state.peak,
+                audio_lost || state.audio_lost,
+            )
+        };
+        if let Some(saved) = saved.as_ref().filter(|_| audio_lost) {
+            // The counters miss the audio that was not sent, so the file is
+            // checked for speech instead.
+            debug_log_line(
+                "transcriber",
+                &format!(
+                    "finalize session_id={:?} live audio was not all sent; using Standard",
+                    session.id
+                ),
+            );
+            return self.transcribe_saved(session, saved).await;
+        }
+        if audio_bytes == 0 {
+            return Err(NoTranscript::NoAudio("no_bytes".into()));
+        }
+        if progress.segments.is_empty() {
+            if let Some(reason) =
+                no_speech_reason_from_counters(audio_bytes, peak, MICROPHONE_SAMPLE_RATE)
+            {
+                return Err(NoTranscript::NoAudio(reason));
+            }
+        }
+        let stream = lock(&session.state).stream.take();
+        let live = match stream {
+            Some(stream) => stream.finalize(FINAL_TIMEOUT).await.map(|last| {
+                let mut pieces = progress.segments.clone();
+                pieces.push(last.trim().to_string());
+                pieces.join(" ").trim().to_string()
+            }),
+            None => Err("Realtime transcription session is closed".to_string()),
+        };
+        match (live, saved) {
+            (Err(error), Some(saved)) => {
+                let error = without_private_text(&error, &[&session.prompt]);
+                debug_log_line(
+                    "transcriber",
+                    &format!(
+                        "finalize session_id={:?} live failed={error}; using Standard",
+                        session.id
+                    ),
+                );
+                self.transcribe_saved(session, &saved).await
+            }
+            (live, _) => live.map_err(NoTranscript::Failed),
+        }
+    }
+
+    /// Transcribes a saved recording. Live transcription hears audio only as
+    /// it is appended, so a Live session's file uses the Standard model.
+    async fn transcribe_saved(
+        &self,
+        session: &Session,
+        saved: &SavedAudio,
+    ) -> Result<String, NoTranscript> {
+        // A Live session is done with its connection.
+        Self::close_stream(lock(&session.state));
+        let size = std::fs::metadata(&saved.audio_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if size == 0 {
+            return Err(NoTranscript::NoAudio("no_bytes".into()));
+        }
+        if let Some(reason) = no_speech_reason(&saved.audio_path, &saved.mime_type) {
+            return Err(NoTranscript::NoAudio(reason));
+        }
+        let model = if session.live {
+            default_transcription_model()
+        } else {
+            session.model.clone()
+        };
+        self.transcriber_for(session, &model)
+            .transcribe_recording(saved, &session.prompt)
+            .await
+            .map_err(|error| NoTranscript::Failed(error.to_string()))
+    }
+
     /// Takes the Live stream out of the locked state and closes it once the
     /// lock is released.
     fn close_stream(mut state: MutexGuard<'_, SessionState>) {
@@ -597,10 +689,10 @@ async fn until_cancelled<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio_rules::max_upload_bytes;
     use crate::openai_api::new_http_client;
     use crate::openai_api::test_server::{Reply, TestServer};
-    use crate::audio_rules::max_upload_bytes;
-    use crate::realtime::test_server::{completed, delta, RealtimeServer, Script};
+    use crate::realtime::test_server::{completed, delta, failed, RealtimeServer, Script};
     use crate::recording_store::wav_header;
     use crate::wav_file::wav_bytes;
     use std::io::{Seek, SeekFrom, Write};
@@ -675,6 +767,15 @@ mod tests {
                 )
                 .await
                 .unwrap()
+                .session_id
+        }
+
+        /// A Live session that connects to the Realtime stand-in; its saved
+        /// file then goes to `server`.
+        async fn live_session(&mut self, server: &TestServer) -> String {
+            let id = self.start("gpt-live-transcribe", false, "").await;
+            Arc::get_mut(&mut self.sessions).unwrap().base_url = server.base_url.clone();
+            id
         }
 
         /// A saved 24 kHz 16-bit recording of `seconds` of tone at `amplitude`.
@@ -686,15 +787,7 @@ mod tests {
 
         async fn finalize_saved(&self, session_id: &str, path: PathBuf) {
             self.sessions
-                .finalize(
-                    session_id,
-                    FinalizeAudio::Saved(SavedAudio {
-                        audio_path: path,
-                        mime_type: "audio/wav".into(),
-                        microphone: false,
-                        parts_path: None,
-                    }),
-                )
+                .finalize(session_id, FinalizeAudio::Saved(saved_wav(path)))
                 .await
                 .unwrap()
         }
@@ -706,6 +799,32 @@ mod tests {
                 .await;
             let path = self.wav(1.0, 6_000);
             self.finalize_saved(&id, path).await
+        }
+    }
+
+    fn saved_wav(path: PathBuf) -> SavedAudio {
+        SavedAudio {
+            audio_path: path,
+            mime_type: "audio/wav".into(),
+            microphone: false,
+            parts_path: None,
+        }
+    }
+
+    /// A Live finalize as the development smoke run sends it: no saved file.
+    fn live_only() -> FinalizeAudio {
+        FinalizeAudio::Live {
+            saved: None,
+            audio_lost: false,
+        }
+    }
+
+    /// A Live finalize with its saved file, `audio_lost` when the window
+    /// could not send every chunk.
+    fn live_with(path: PathBuf, audio_lost: bool) -> FinalizeAudio {
+        FinalizeAudio::Live {
+            saved: Some(saved_wav(path)),
+            audio_lost,
         }
     }
 
@@ -931,15 +1050,7 @@ mod tests {
         let finalize_id = id.clone();
         let running = tokio::spawn(async move {
             sessions
-                .finalize(
-                    &finalize_id,
-                    FinalizeAudio::Saved(SavedAudio {
-                        audio_path: path,
-                        mime_type: "audio/wav".into(),
-                        microphone: false,
-                        parts_path: None,
-                    }),
-                )
+                .finalize(&finalize_id, FinalizeAudio::Saved(saved_wav(path)))
                 .await
         });
         while server.received().is_empty() {
@@ -974,15 +1085,7 @@ mod tests {
         let finalize_id = id.clone();
         let running = tokio::spawn(async move {
             sessions
-                .finalize(
-                    &finalize_id,
-                    FinalizeAudio::Saved(SavedAudio {
-                        audio_path: path,
-                        mime_type: "audio/wav".into(),
-                        microphone: false,
-                        parts_path: None,
-                    }),
-                )
+                .finalize(&finalize_id, FinalizeAudio::Saved(saved_wav(path)))
                 .await
         });
         while server.received().len() < 2 {
@@ -1015,10 +1118,7 @@ mod tests {
             "bad_request: Unknown session_id"
         );
         assert_eq!(
-            h.sessions
-                .finalize(&id, FinalizeAudio::Live)
-                .await
-                .unwrap_err(),
+            h.sessions.finalize(&id, live_only()).await.unwrap_err(),
             "bad_request: Unknown session_id"
         );
     }
@@ -1043,7 +1143,8 @@ mod tests {
                 false,
             )
             .await
-            .unwrap();
+            .unwrap()
+            .session_id;
 
         h.finalize_saved(&first, h.wav(1.0, 6_000)).await;
         h.finalize_saved(&second, h.wav(1.0, 6_000)).await;
@@ -1080,7 +1181,7 @@ mod tests {
         let id = h.start("gpt-live-transcribe", false, "").await;
 
         h.sessions.append(&id, &tone(0.5, 6_000)).await.unwrap();
-        h.sessions.finalize(&id, FinalizeAudio::Live).await.unwrap();
+        h.sessions.finalize(&id, live_only()).await.unwrap();
 
         assert_eq!(
             h.events(),
@@ -1118,7 +1219,7 @@ mod tests {
 
         h.sessions.append(&id, &tone(0.5, 6_000)).await.unwrap();
         h.sessions.append(&id, &tone(0.5, 6_000)).await.unwrap();
-        h.sessions.finalize(&id, FinalizeAudio::Live).await.unwrap();
+        h.sessions.finalize(&id, live_only()).await.unwrap();
 
         assert_eq!(
             h.events(),
@@ -1168,10 +1269,18 @@ mod tests {
         let server = RealtimeServer::start(vec![Script::default(), Script::default()]).await;
         let h = harness(&server.base_url);
 
-        for audio in [tone(1.0, 0), tone(0.1, 6_000)] {
+        for (seconds, amplitude) in [(1.0, 0), (0.1, 6_000)] {
             let id = h.start("gpt-live-transcribe", false, "").await;
-            h.sessions.append(&id, &audio).await.unwrap();
-            h.sessions.finalize(&id, FinalizeAudio::Live).await.unwrap();
+            h.sessions
+                .append(&id, &tone(seconds, amplitude))
+                .await
+                .unwrap();
+            // Its saved file is not sent to Standard: it held no speech.
+            let path = h.wav(seconds, amplitude);
+            h.sessions
+                .finalize(&id, live_with(path, false))
+                .await
+                .unwrap();
             assert_eq!(
                 h.last(),
                 ("error".into(), rules().no_audio_message.clone(), true)
@@ -1243,6 +1352,189 @@ mod tests {
         assert_eq!(realtime.connections.lock().unwrap().len(), 1);
     }
 
+    /// A Live dictation whose connection fails at `failure` ends with the
+    /// Standard transcript of its saved file, once.
+    async fn live_failure_falls_back_to_standard(script: Script, failure: &str) {
+        let realtime = RealtimeServer::start(vec![script]).await;
+        let server = TestServer::start(vec![Reply::transcript(DICTATED)]).await;
+        let mut h = harness(&realtime.base_url);
+        let id = h.live_session(&server).await;
+        if failure == "append" {
+            // The connection drops while recording.
+            let session = h.sessions.session(&id).unwrap();
+            lock(&session.state).stream.clone().unwrap().close();
+            assert!(h.sessions.append(&id, &tone(0.5, 6_000)).await.is_err());
+        } else {
+            h.sessions.append(&id, &tone(0.5, 6_000)).await.unwrap();
+        }
+        let path = h.wav(1.0, 6_000);
+
+        h.sessions
+            .finalize(&id, live_with(path, false))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            h.events(),
+            [("final".into(), DICTATED.into(), true)],
+            "{failure}"
+        );
+        let received = server.received();
+        assert_eq!(received.len(), 1);
+        assert_eq!(
+            received[0].field("model").as_deref(),
+            Some("gpt-transcribe")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_live_dictation_whose_chunk_could_not_be_sent_is_transcribed_with_standard() {
+        live_failure_falls_back_to_standard(Script::default(), "append").await;
+    }
+
+    #[tokio::test]
+    async fn a_live_dictation_whose_commit_fails_is_transcribed_with_standard() {
+        let script = Script {
+            on_commit: vec![failed("Audio could not be decoded")],
+            ..Script::default()
+        };
+        live_failure_falls_back_to_standard(script, "commit").await;
+    }
+
+    #[tokio::test]
+    async fn a_live_connection_that_closes_before_its_transcript_is_transcribed_with_standard() {
+        live_failure_falls_back_to_standard(Script::default(), "close").await;
+    }
+
+    #[tokio::test]
+    async fn audio_the_window_could_not_send_is_transcribed_with_standard_without_a_commit() {
+        let realtime = RealtimeServer::start(vec![Script {
+            on_commit: vec![completed("Only part of it.")],
+            ..Script::default()
+        }])
+        .await;
+        let server = TestServer::start(vec![Reply::transcript(DICTATED)]).await;
+        let mut h = harness(&realtime.base_url);
+        let id = h.live_session(&server).await;
+        // Silent, as the chunks that did arrive may be: the file decides.
+        h.sessions.append(&id, &tone(0.5, 0)).await.unwrap();
+        let path = h.wav(1.0, 6_000);
+
+        h.sessions
+            .finalize(&id, live_with(path, true))
+            .await
+            .unwrap();
+
+        assert_eq!(h.events(), [("final".into(), DICTATED.into(), true)]);
+        assert!(!realtime.event_types()[0]
+            .iter()
+            .any(|kind| kind == "input_audio_buffer.commit"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_standard_fallback_is_reported_once() {
+        let realtime = RealtimeServer::start(vec![Script::default()]).await;
+        let boom = Reply::error(500, "boom", "server_error", None);
+        let server = TestServer::start(vec![boom.clone(), boom.clone(), boom]).await;
+        let mut h = harness(&realtime.base_url);
+        let id = h.live_session(&server).await;
+        h.sessions.append(&id, &tone(0.5, 6_000)).await.unwrap();
+        let path = h.wav(1.0, 6_000);
+
+        h.sessions
+            .finalize(&id, live_with(path, false))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            h.events(),
+            [("error".into(), "Error code: 500 - boom".into(), true)]
+        );
+        assert_eq!(server.received().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_failed_live_finalize_without_a_saved_file_is_reported() {
+        let realtime = RealtimeServer::start(vec![Script::default()]).await;
+        let h = harness(&realtime.base_url);
+        let id = h.start("gpt-live-transcribe", false, "").await;
+        h.sessions.append(&id, &tone(0.5, 6_000)).await.unwrap();
+
+        h.sessions.finalize(&id, live_only()).await.unwrap();
+
+        let (kind, text, done) = h.last();
+        assert_eq!((kind.as_str(), done), ("error", true));
+        assert!(
+            text.contains("closed before the transcript arrived"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_answers_while_a_live_dictation_is_transcribed_with_standard() {
+        let realtime = RealtimeServer::start(vec![Script::default()]).await;
+        let server = TestServer::start(vec![
+            Reply::transcript("Too late.").after(Duration::from_secs(20))
+        ])
+        .await;
+        let mut h = harness(&realtime.base_url);
+        let id = h.live_session(&server).await;
+        h.sessions.append(&id, &tone(0.5, 6_000)).await.unwrap();
+        let path = h.wav(1.0, 6_000);
+        let sessions = h.sessions.clone();
+        let finalize_id = id.clone();
+        let running = tokio::spawn(async move {
+            sessions
+                .finalize(&finalize_id, live_with(path, false))
+                .await
+        });
+        while server.received().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let started = Instant::now();
+        h.sessions.stop(&id).unwrap();
+        running.await.unwrap().unwrap();
+
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(h.events().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_live_connection_that_cannot_open_starts_a_standard_session() {
+        // Nothing listens here, so the Live connection is refused.
+        let server = TestServer::start(vec![Reply::transcript(DICTATED)]).await;
+        let mut h = harness("http://127.0.0.1:9/v1");
+        let started = h
+            .sessions
+            .start(
+                AppSettings {
+                    openai_api_key: "sk-test".into(),
+                    transcription_model: "gpt-live-transcribe".into(),
+                    ..AppSettings::default()
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(!started.live);
+        let id = started.session_id;
+        assert_eq!(
+            h.sessions.append(&id, &[1, 2]).await.unwrap_err(),
+            "bad_request: Only Live sessions take audio chunks"
+        );
+        Arc::get_mut(&mut h.sessions).unwrap().base_url = server.base_url.clone();
+        let path = h.wav(1.0, 6_000);
+
+        h.finalize_saved(&id, path).await;
+
+        assert_eq!(h.last(), ("final".into(), DICTATED.into(), true));
+        assert_eq!(
+            server.received()[0].field("model").as_deref(),
+            Some("gpt-transcribe")
+        );
+    }
+
     #[test]
     fn only_a_live_model_without_standard_only_opens_a_live_session() {
         let settings = |transcription_model: String| AppSettings {
@@ -1258,10 +1550,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_standard_only_live_session_opens_no_connection() {
-        // A Live connection to the HTTP stand-in would fail the start.
+        // A Live connection would reach the HTTP stand-in as its first request.
         let server = TestServer::start(vec![Reply::transcript(DICTATED)]).await;
         let h = harness(&server.base_url);
-        let id = h
+        let started = h
             .sessions
             .start(
                 AppSettings {
@@ -1275,6 +1567,8 @@ mod tests {
             )
             .await
             .unwrap();
+        assert!(!started.live);
+        let id = started.session_id;
         assert_eq!(
             h.sessions.append(&id, &[1, 2]).await.unwrap_err(),
             "bad_request: Only Live sessions take audio chunks"
