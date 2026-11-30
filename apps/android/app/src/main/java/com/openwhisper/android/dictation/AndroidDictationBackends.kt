@@ -1,10 +1,9 @@
 package com.openwhisper.android.dictation
 
 import android.os.Handler
-import android.os.Looper
 
 class DeterministicDemoBackend(
-    private val handler: Handler = Handler(Looper.getMainLooper()),
+    private val handler: Handler,
 ) : DictationBackend {
     private var generation = 0L
     private var listener: DictationBackend.Listener? = null

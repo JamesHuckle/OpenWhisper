@@ -88,8 +88,9 @@ interface EditorSessionPort {
 class EditorSessionController(
     private val accessibility: FocusedEditorProvider,
     private val inputConnection: InputConnectionEditorProvider = InputConnectionEditorProvider { null },
-    private val planner: EditorInsertionPlanner = EditorInsertionPlanner(),
 ) : EditorSessionPort {
+    private val planner = EditorInsertionPlanner()
+
     override fun begin(): EditorSession? {
         val accessibilityEditor = accessibility.focusedEditor()
         val channel = if (accessibilityEditor != null) {

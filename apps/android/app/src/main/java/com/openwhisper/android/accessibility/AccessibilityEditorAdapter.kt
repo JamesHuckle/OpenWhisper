@@ -11,7 +11,7 @@ import com.openwhisper.android.editor.FocusedEditorProvider
 
 class AccessibilityEditorProvider(
     private val focusedNode: () -> AccessibilityNodeInfo?,
-    private val windowRoots: () -> List<AccessibilityNodeInfo> = { emptyList() },
+    private val windowRoots: () -> List<AccessibilityNodeInfo>,
 ) : FocusedEditorProvider {
     override fun focusedEditor(): EditableNode? = focusedEditor(focusedNode())
 

@@ -5,7 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
-import android.os.SystemClock
 import android.view.View
 import com.openwhisper.android.dp
 import com.openwhisper.android.overlay.OverlayKeyGeometry

@@ -13,7 +13,6 @@ import java.util.concurrent.atomic.AtomicReference
 
 class OpenAiHttpTranscriptionClient(
     private val apiKey: () -> String?,
-    private val requestFactory: OpenAiRequestFactory = OpenAiRequestFactory(),
     private val openConnection: (String) -> HttpURLConnection = { url ->
         URL(url).openConnection() as HttpURLConnection
     },
@@ -43,6 +42,7 @@ class OpenAiHttpTranscriptionClient(
      */
     private val retryDelaysMillis: List<Long> = RETRY_DELAYS_MILLIS,
 ) : TranscriptionClient {
+    private val requestFactory = OpenAiRequestFactory()
     private val activeConnection = AtomicReference<HttpURLConnection?>(null)
 
     // Makes cancelling and registering a connection one step each, so a
