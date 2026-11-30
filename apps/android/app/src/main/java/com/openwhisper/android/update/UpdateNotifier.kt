@@ -13,12 +13,10 @@ import android.util.Log
 import com.openwhisper.android.BuildConfig
 import com.openwhisper.android.MainActivity
 import com.openwhisper.android.R
-import java.util.concurrent.Executors
+import com.openwhisper.android.namedExecutor
 
 object UpdateNotifier {
-    private val executor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "openwhisper-update-notifier").apply { isDaemon = true }
-    }
+    private val executor = namedExecutor("openwhisper-update-notifier", daemon = true)
     private var dailyCheck: DailyUpdateCheck? = null
 
     fun checkIfDue(context: Context) {

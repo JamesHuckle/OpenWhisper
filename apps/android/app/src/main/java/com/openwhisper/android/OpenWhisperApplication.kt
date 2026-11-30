@@ -9,7 +9,6 @@ import com.openwhisper.android.settings.SecureApiKeyStore
 import com.openwhisper.android.transcription.OpenAiHttpTranscriptionClient
 import com.openwhisper.android.transcription.TranscriptionManager
 import java.util.concurrent.Executor
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -32,12 +31,8 @@ class OpenWhisperApplication : Application() {
         val flacRefused = AtomicBoolean(false)
         // Dictations get their own thread, so a keyboard dictation never
         // waits behind an import or retry; those run one at a time.
-        val dictationExecutor = Executors.newSingleThreadExecutor { task ->
-            Thread(task, "openwhisper-dictation-transcription")
-        }
-        val bulkExecutor = Executors.newSingleThreadExecutor { task ->
-            Thread(task, "openwhisper-bulk-transcription")
-        }
+        val dictationExecutor = namedExecutor("openwhisper-dictation-transcription")
+        val bulkExecutor = namedExecutor("openwhisper-bulk-transcription")
         val mainThread = Handler(Looper.getMainLooper())
         recordings = RecordingStore(this)
         transcriptions = TranscriptionManager(

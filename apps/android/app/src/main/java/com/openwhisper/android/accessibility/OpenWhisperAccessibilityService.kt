@@ -28,6 +28,7 @@ import com.openwhisper.android.dictation.DeterministicDemoBackend
 import com.openwhisper.android.dictation.DictationCoordinator
 import com.openwhisper.android.dictation.DictationState
 import com.openwhisper.android.dp
+import com.openwhisper.android.namedExecutor
 import com.openwhisper.android.editor.EditorSessionController
 import com.openwhisper.android.editor.InputConnectionEditorProvider
 import com.openwhisper.android.overlay.OverlayContext
@@ -38,13 +39,10 @@ import com.openwhisper.android.overlay.ScreenRect
 import com.openwhisper.android.settings.SettingsRepository
 import com.openwhisper.android.update.UpdateNotifier
 import java.util.concurrent.Executor
-import java.util.concurrent.Executors
 
 class OpenWhisperAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
-    private val backgroundExecutor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "openwhisper-dictation")
-    }
+    private val backgroundExecutor = namedExecutor("openwhisper-dictation")
     private lateinit var settings: SettingsRepository
     private lateinit var editorProvider: AccessibilityEditorProvider
     private lateinit var focusedFields: FocusedFieldLookup<AccessibilityNodeInfo>

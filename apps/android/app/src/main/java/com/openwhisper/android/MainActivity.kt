@@ -36,7 +36,6 @@ import com.openwhisper.android.update.AndroidUpdateClient
 import com.openwhisper.android.update.UpdateManifest
 import com.openwhisper.android.update.UpdateNotifier
 import java.io.File
-import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private lateinit var accessibilityStatus: TextView
@@ -49,12 +48,8 @@ class MainActivity : Activity() {
     private lateinit var recordingsContainer: LinearLayout
     private lateinit var importStatus: TextView
     private val updateClient = AndroidUpdateClient()
-    private val updateExecutor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "openwhisper-updater")
-    }
-    private val audioExecutor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "openwhisper-audio-import")
-    }
+    private val updateExecutor = namedExecutor("openwhisper-updater")
+    private val audioExecutor = namedExecutor("openwhisper-audio-import")
     private var automaticUpdateCheckCompleted = false
     private var updateCheckInFlight = false
     // Set by any request that shows a failure, including one that arrives
