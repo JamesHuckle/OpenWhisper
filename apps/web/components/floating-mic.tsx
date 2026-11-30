@@ -1,9 +1,9 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { AudioVisualizer } from "./audio-visualizer";
 import { MicIcon } from "./icons";
-import { useMicStream, WAVE_HEIGHTS } from "./use-mic-stream";
+import { PillWave } from "./pill-wave";
+import { useMicStream } from "./use-mic-stream";
 
 export function FloatingMic() {
   const [isActive, setIsActive] = useState(false);
@@ -96,24 +96,7 @@ export function FloatingMic() {
 
         {(showActiveBars || useRealVisualizer) && (
           <div className="ml-2 flex h-5 items-center">
-            {useRealVisualizer ? (
-              <AudioVisualizer
-                audio={audioStream}
-                width={48}
-                height={28}
-                className="h-7 w-12"
-              />
-            ) : (
-              <div className="flex items-center gap-[3px]">
-                {WAVE_HEIGHTS.map((h, i) => (
-                  <div
-                    key={i}
-                    className="w-[3px] rounded-full bg-black/70 animate-wave-bar"
-                    style={{ height: `${h}px`, animationDelay: `${i * 0.09}s` }}
-                  />
-                ))}
-              </div>
-            )}
+            <PillWave stream={audioStream} barWidth={3} height={28} className="h-7 w-12" />
           </div>
         )}
 

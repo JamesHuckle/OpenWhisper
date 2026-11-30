@@ -1,7 +1,5 @@
 import type { Metadata } from "next";
-import { AppIcon } from "@/components/app-icon";
-import { Footer } from "@/components/footer";
-import { Nav } from "@/components/nav";
+import { AppPage } from "@/components/app-page";
 
 // OpenProof (JamesHuckle/OpenProof): not packaged for download yet, so this page describes it.
 export const metadata: Metadata = {
@@ -30,44 +28,30 @@ const POINTS = [
 
 export default function OpenProofPage() {
   return (
-    <>
-      <Nav current="openproof" />
-      <main className="px-6 pb-24 pt-32">
-        <div className="mx-auto max-w-2xl">
-          <div className="flex items-center gap-4">
-            <AppIcon id="openproof" className="h-14 w-14 shrink-0" />
-            <div>
-              <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">OpenProof</h1>
-              <p className="mt-1 text-text-muted">Windows · coming soon</p>
-            </div>
-          </div>
+    <AppPage id="openproof" title="OpenProof" subtitle="Windows · coming soon">
+      <p className="mt-8 text-lg leading-relaxed text-text-muted">
+        Spelling and grammar checked as you write, in every app you write in. Like Grammarly, but it only fixes{" "}
+        <span className="text-text">mistakes</span>, never the way you put things.
+      </p>
 
-          <p className="mt-8 text-lg leading-relaxed text-text-muted">
-            Spelling and grammar checked as you write, in every app you write in. Like Grammarly, but it only fixes{" "}
-            <span className="text-text">mistakes</span>, never the way you put things.
-          </p>
+      <div className="mt-8 inline-flex items-center gap-2 rounded-xl border border-border px-5 py-3 text-text-muted">
+        <span className="h-2 w-2 rounded-full bg-[#7aa2ff]" />
+        Download coming soon
+      </div>
 
-          <div className="mt-8 inline-flex items-center gap-2 rounded-xl border border-border px-5 py-3 text-text-muted">
-            <span className="h-2 w-2 rounded-full bg-[#7aa2ff]" />
-            Download coming soon
-          </div>
+      <ul className="mt-14 grid gap-8 sm:grid-cols-2">
+        {POINTS.map((p) => (
+          <li key={p.title}>
+            <h2 className="font-semibold">{p.title}</h2>
+            <p className="mt-1 leading-relaxed text-text-muted">{p.body}</p>
+          </li>
+        ))}
+      </ul>
 
-          <ul className="mt-14 grid gap-8 sm:grid-cols-2">
-            {POINTS.map((p) => (
-              <li key={p.title}>
-                <h2 className="font-semibold">{p.title}</h2>
-                <p className="mt-1 leading-relaxed text-text-muted">{p.body}</p>
-              </li>
-            ))}
-          </ul>
-
-          <p className="mt-14 text-sm leading-relaxed text-text-muted/80">
-            Checks go to Google&apos;s Gemini (or any OpenAI-compatible model you choose), one sentence at a time. Password
-            fields are skipped.
-          </p>
-        </div>
-      </main>
-      <Footer />
-    </>
+      <p className="mt-14 text-sm leading-relaxed text-text-muted/80">
+        Checks go to Google&apos;s Gemini (or any OpenAI-compatible model you choose), one sentence at a time. Password
+        fields are skipped.
+      </p>
+    </AppPage>
   );
 }

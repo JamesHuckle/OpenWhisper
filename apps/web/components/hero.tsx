@@ -1,7 +1,6 @@
 import { FloatingMic } from "./floating-mic";
-import { DownloadButton } from "./download-button";
-import { GITHUB_URL, RELEASES_URL } from "@/lib/config";
-import { GitHubIcon } from "./icons";
+import { DownloadRow } from "./download-row";
+import { RELEASES_URL } from "@/lib/config";
 
 export function Hero() {
   return (
@@ -56,19 +55,7 @@ export function Hero() {
         </div>
 
         {/* CTA */}
-        <div className="animate-fade-in-up delay-500 mt-10 flex flex-col items-center gap-4 sm:flex-row sm:flex-wrap sm:justify-center">
-          <DownloadButton />
-          <DownloadButton platform="android" />
-          <a
-            href={GITHUB_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 rounded-xl border border-border px-6 py-4 text-sm font-medium text-text-muted transition-colors hover:border-text-muted hover:text-text"
-          >
-            <GitHubIcon className="h-5 w-5" />
-            View on GitHub
-          </a>
-        </div>
+        <DownloadRow githubLabel="View on GitHub" className="animate-fade-in-up delay-500" />
 
         {/* Version note */}
         <p className="animate-fade-in-up delay-600 mt-6 text-xs text-text-muted/60">

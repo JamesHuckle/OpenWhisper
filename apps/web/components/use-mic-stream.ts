@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-/** Heights in pixels of the seven placeholder bars the website's microphone pills animate. */
-export const WAVE_HEIGHTS = [4, 8, 11, 7, 10, 5, 8];
-
 function stopTracks(stream: MediaStream | null) {
   stream?.getTracks().forEach((t) => t.stop());
 }

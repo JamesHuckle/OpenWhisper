@@ -5,7 +5,7 @@ import "./load-components.mjs";
 import { mount } from "./fake-react.mjs";
 
 // A dynamic import, so load-components.mjs is in place first.
-const { useMicStream, WAVE_HEIGHTS } = await import("../components/use-mic-stream.ts");
+const { useMicStream } = await import("../components/use-mic-stream.ts");
 
 const mountMicStream = () => mount(useMicStream);
 
@@ -116,13 +116,13 @@ test("unmounting with the microphone on stops its tracks", async () => {
   assert.equal(stream.track.stopped, 1);
 });
 
-test("the hero and demo microphones share the hook, the bar heights and MicIcon", async () => {
-  assert.deepEqual(WAVE_HEIGHTS, [4, 8, 11, 7, 10, 5, 8]);
+test("the hero and demo microphones share the hook, PillWave and MicIcon", async () => {
   for (const name of ["floating-mic", "demo-section"]) {
     const source = await readFile(new URL(`../components/${name}.tsx`, import.meta.url), "utf8");
     assert.match(source, /= useMicStream\(\);/, name);
-    assert.match(source, /import \{ useMicStream, WAVE_HEIGHTS \} from "\.\/use-mic-stream";/, name);
+    assert.match(source, /import \{ useMicStream \} from "\.\/use-mic-stream";/, name);
     assert.match(source, /<MicIcon\n/, name);
+    assert.match(source, /<PillWave\s/, name);
     assert.match(source, /onKeyDown=\{\(e\) => e\.key === "Enter" && handle\w+\(\)\}/, name);
     assert.doesNotMatch(source, /getUserMedia|<svg[^>]*viewBox="0 0 24 24"[^>]*>\s*<path d="M12 2a3/, name);
   }

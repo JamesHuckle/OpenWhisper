@@ -1,6 +1,4 @@
-import { DownloadButton } from "./download-button";
-import { GITHUB_URL } from "@/lib/config";
-import { GitHubIcon } from "./icons";
+import { DownloadRow } from "./download-row";
 
 export function CTASection() {
   return (
@@ -16,19 +14,7 @@ export function CTASection() {
           instantly.
         </p>
 
-        <div className="mt-10 flex flex-col items-center gap-4 sm:flex-row sm:flex-wrap sm:justify-center">
-          <DownloadButton />
-          <DownloadButton platform="android" />
-          <a
-            href={GITHUB_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 rounded-xl border border-border px-6 py-4 text-sm font-medium text-text-muted transition-colors hover:border-text-muted hover:text-text"
-          >
-            <GitHubIcon className="h-5 w-5" />
-            Star on GitHub
-          </a>
-        </div>
+        <DownloadRow githubLabel="Star on GitHub" />
       </div>
     </section>
   );

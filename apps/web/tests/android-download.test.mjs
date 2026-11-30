@@ -8,6 +8,10 @@ const button = await readFile(
   "utf8",
 );
 const hero = await readFile(new URL("../components/hero.tsx", import.meta.url), "utf8");
+const downloadRow = await readFile(
+  new URL("../components/download-row.tsx", import.meta.url),
+  "utf8",
+);
 const cta = await readFile(
   new URL("../components/cta-section.tsx", import.meta.url),
   "utf8",
@@ -23,6 +27,7 @@ test("publishes the stable signed Android APK URL", () => {
 test("offers Android downloads in the reusable button and primary CTAs", () => {
   assert.match(button, /Download for Android/);
   assert.match(button, /ANDROID_DOWNLOAD_URL/);
-  assert.match(hero, /platform="android"/);
-  assert.match(cta, /platform="android"/);
+  assert.match(downloadRow, /platform="android"/);
+  assert.match(hero, /<DownloadRow /);
+  assert.match(cta, /<DownloadRow /);
 });

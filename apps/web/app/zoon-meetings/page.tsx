@@ -1,9 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { Metadata } from "next";
-import { AppIcon } from "@/components/app-icon";
-import { Footer } from "@/components/footer";
-import { Nav } from "@/components/nav";
+import { AppPage } from "@/components/app-page";
 import { AndroidIcon, DownloadIcon } from "@/components/icons";
 
 // Zoon Meetings for Android: built in JamesHuckle/zoon-meetings (android/release.sh), published
@@ -49,55 +47,41 @@ const STEPS = [
 export default function ZoonMeetingsPage() {
   const r = release();
   return (
-    <>
-      <Nav current="zoon-meetings" />
-      <main className="px-6 pb-24 pt-32">
-        <div className="mx-auto max-w-2xl">
-          <div className="flex items-center gap-4">
-            <AppIcon id="zoon-meetings" className="h-14 w-14 shrink-0" />
+    <AppPage id="zoon-meetings" title="Zoon Meetings for Android" subtitle={`Version ${r.versionName} · Android 13 or later`}>
+      <p className="mt-8 text-lg leading-relaxed text-text-muted">
+        When a WhatsApp, Teams, Slack or phone call connects, Zoon Meetings asks{" "}
+        <span className="text-text">“Record this call?”</span>. Tap Record and both sides of the call are transcribed,
+        summarised and filed in your calendar, like the desktop app does.
+      </p>
+
+      <a
+        href={APK}
+        download
+        className="mt-8 inline-flex items-center justify-center gap-3 rounded-xl bg-accent px-8 py-4 text-lg font-semibold text-black transition-all duration-200 hover:bg-accent-hover hover:shadow-[0_0_40px_var(--color-accent-glow)] active:scale-[0.98]"
+      >
+        <DownloadIcon className="h-5 w-5 text-black" />
+        Download for Android
+        <AndroidIcon className="h-5 w-5 text-black/60" />
+      </a>
+      <p className="mt-3 text-sm text-text-muted">
+        Private beta: it signs in only to its own Zoon Meetings account. Updates are announced in the app.
+      </p>
+
+      <ol className="mt-14 space-y-6">
+        {STEPS.map((s, i) => (
+          <li key={s.title} className="flex gap-4">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-bg-subtle text-sm font-semibold">
+              {i + 1}
+            </span>
             <div>
-              <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">Zoon Meetings for Android</h1>
-              <p className="mt-1 text-text-muted">Version {r.versionName} · Android 13 or later</p>
+              <h2 className="font-semibold">{s.title}</h2>
+              <p className="mt-1 leading-relaxed text-text-muted">{s.body}</p>
             </div>
-          </div>
+          </li>
+        ))}
+      </ol>
 
-          <p className="mt-8 text-lg leading-relaxed text-text-muted">
-            When a WhatsApp, Teams, Slack or phone call connects, Zoon Meetings asks{" "}
-            <span className="text-text">“Record this call?”</span>. Tap Record and both sides of the call are transcribed,
-            summarised and filed in your calendar, like the desktop app does.
-          </p>
-
-          <a
-            href={APK}
-            download
-            className="mt-8 inline-flex items-center justify-center gap-3 rounded-xl bg-accent px-8 py-4 text-lg font-semibold text-black transition-all duration-200 hover:bg-accent-hover hover:shadow-[0_0_40px_var(--color-accent-glow)] active:scale-[0.98]"
-          >
-            <DownloadIcon className="h-5 w-5 text-black" />
-            Download for Android
-            <AndroidIcon className="h-5 w-5 text-black/60" />
-          </a>
-          <p className="mt-3 text-sm text-text-muted">
-            Private beta: it signs in only to its own Zoon Meetings account. Updates are announced in the app.
-          </p>
-
-          <ol className="mt-14 space-y-6">
-            {STEPS.map((s, i) => (
-              <li key={s.title} className="flex gap-4">
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-bg-subtle text-sm font-semibold">
-                  {i + 1}
-                </span>
-                <div>
-                  <h2 className="font-semibold">{s.title}</h2>
-                  <p className="mt-1 leading-relaxed text-text-muted">{s.body}</p>
-                </div>
-              </li>
-            ))}
-          </ol>
-
-          <p className="mt-14 break-all text-xs text-text-muted/70">SHA-256 {r.sha256}</p>
-        </div>
-      </main>
-      <Footer />
-    </>
+      <p className="mt-14 break-all text-xs text-text-muted/70">SHA-256 {r.sha256}</p>
+    </AppPage>
   );
 }

@@ -2,21 +2,16 @@
 
 import { Visualizer } from "react-sound-visualizer";
 
+/** Pixels: the live wave's width in both microphone pills. */
+const WIDTH = 48;
+
 interface AudioVisualizerProps {
-  audio: MediaStream | null;
-  className?: string;
-  width?: number;
-  height?: number;
+  audio: MediaStream;
+  className: string;
+  height: number;
 }
 
-export function AudioVisualizer({
-  audio,
-  className = "",
-  width = 48,
-  height = 28,
-}: AudioVisualizerProps) {
-  if (!audio) return null;
-
+export function AudioVisualizer({ audio, className, height }: AudioVisualizerProps) {
   return (
     <div className={`relative ${className}`}>
       {/* Idle baseline — visible at rest */}
@@ -36,10 +31,10 @@ export function AudioVisualizer({
         {({ canvasRef }) => (
           <canvas
             ref={canvasRef}
-            width={width}
+            width={WIDTH}
             height={height}
             className="relative block w-full h-full"
-            style={{ minWidth: width, minHeight: height }}
+            style={{ minWidth: WIDTH, minHeight: height }}
           />
         )}
       </Visualizer>

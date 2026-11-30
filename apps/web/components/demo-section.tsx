@@ -1,9 +1,9 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback } from "react";
-import { AudioVisualizer } from "./audio-visualizer";
 import { MicIcon } from "./icons";
-import { useMicStream, WAVE_HEIGHTS } from "./use-mic-stream";
+import { PillWave } from "./pill-wave";
+import { useMicStream } from "./use-mic-stream";
 
 const DEMO_APPS = [
   {
@@ -165,26 +165,13 @@ export function DemoSection() {
                 }`}
               />
               {phase === "recording" || audioStream ? (
-                audioStream ? (
-                  <div className="flex h-4 items-center">
-                    <AudioVisualizer
-                      audio={audioStream}
-                      width={48}
-                      height={24}
-                      className="h-6 w-12"
-                    />
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-[2px]">
-                    {WAVE_HEIGHTS.map((h, i) => (
-                      <div
-                        key={i}
-                        className="w-[2px] rounded-full bg-black/70 animate-wave-bar"
-                        style={{ height: `${h}px`, animationDelay: `${i * 0.09}s` }}
-                      />
-                    ))}
-                  </div>
-                )
+                <PillWave
+                  stream={audioStream}
+                  barWidth={2}
+                  height={24}
+                  className="h-6 w-12"
+                  liveWrapperClassName="flex h-4 items-center"
+                />
               ) : (
                 <span className="text-[11px] font-medium text-text-muted">
                   OpenWhisper
