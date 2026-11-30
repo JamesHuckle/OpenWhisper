@@ -64,7 +64,8 @@ class TranscriptionManager(
         listeners -= listener
     }
 
-    fun isRunning(recordingId: String): Boolean = synchronized(lock) { recordingId in jobs }
+    /** The ids of every recording being transcribed now, taken together under one lock. */
+    fun runningIds(): Set<String> = synchronized(lock) { jobs.keys.toSet() }
 
     /**
      * Transcribes a saved recording, or returns its job if one is running.

@@ -3,6 +3,7 @@ package com.openwhisper.android
 import android.graphics.Color
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -10,13 +11,19 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.openwhisper.android.recordings.StoredRecording
+import com.openwhisper.android.settings.SecureApiKeyStore
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -35,22 +42,48 @@ class MainActivityViewsTest {
             .edit()
             .putLong("last_check_epoch_ms", System.currentTimeMillis())
             .commit()
-        recording = OpenWhisperApplication.recordings(context)
-            .import("pin-test.wav", "audio/wav", "wav", ByteArray(10).inputStream())
+        // With no key saved, a retry fails without any request.
+        SecureApiKeyStore(context).clear()
+        recording = import("pin-test.wav")
     }
 
     @After
-    fun deleteRecording() {
-        OpenWhisperApplication.recordings(context).file(recording).parentFile?.deleteRecursively()
+    fun deleteRecording() = delete(recording)
+
+    private fun import(name: String): StoredRecording = OpenWhisperApplication.recordings(context)
+        .import(name, "audio/wav", "wav", ByteArray(10).inputStream())
+
+    private fun delete(saved: StoredRecording) {
+        OpenWhisperApplication.recordings(context).file(saved).parentFile?.deleteRecursively()
+    }
+
+    private fun contentViews(activity: MainActivity): List<View> {
+        val scroll = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ScrollView
+        val content = scroll.getChildAt(0) as LinearLayout
+        return (0 until content.childCount).map(content::getChildAt)
+    }
+
+    /** The open and transcribe buttons of [name]'s row, or null when it has none. */
+    private fun recordingRow(activity: MainActivity, name: String): LinearLayout? {
+        val rows = contentViews(activity)[15] as LinearLayout
+        return (0 until rows.childCount).map(rows::getChildAt).filterIsInstance<LinearLayout>()
+            .singleOrNull { (it.getChildAt(0) as Button).text.startsWith("$name\n") }
+    }
+
+    /** Waits until the screen has shown everything it asked its storage thread for. */
+    private fun awaitStorage(scenario: ActivityScenario<MainActivity>) {
+        lateinit var activity: MainActivity
+        scenario.onActivity { activity = it }
+        activity.storageExecutor.submit {}.get(5, TimeUnit.SECONDS)
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
     }
 
     @Test
     fun mainScreenKeepsItsLabelsButtonsAndRecordingRows() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitStorage(scenario)
             scenario.onActivity { activity ->
-                val scroll = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ScrollView
-                val content = scroll.getChildAt(0) as LinearLayout
-                val views = (0 until content.childCount).map(content::getChildAt)
+                val views = contentViews(activity)
                 val defaultSize = TextView(activity).textSize
                 fun sp(value: Float) =
                     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, activity.resources.displayMetrics)
@@ -84,6 +117,7 @@ class MainActivityViewsTest {
                 assertStatusRow(4, R.string.microphone_permission_label, 22)
                 assertButton(views[5] as Button, R.string.grant_microphone)
                 assertStatusRow(6, R.string.api_key_label, 22)
+                assertEquals(keyStatus(R.string.not_saved), (views[6] as TextView).text.toString())
                 assertTrue(views[7] is EditText)
                 val keyButtons = views[8] as LinearLayout
                 assertEquals(Gravity.END, keyButtons.gravity and Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK)
@@ -100,9 +134,7 @@ class MainActivityViewsTest {
                 assertLabel(14, "", defaultSize, secondary, 7, 7)
                 assertButton(views[16] as Button, R.string.check_for_updates)
 
-                val rows = views[15] as LinearLayout
-                val row = (0 until rows.childCount).map { rows.getChildAt(it) as LinearLayout }
-                    .single { (it.getChildAt(0) as Button).text.startsWith("pin-test.wav\n") }
+                val row = requireNotNull(recordingRow(activity, "pin-test.wav"))
                 val openButton = row.getChildAt(0) as Button
                 assertEquals(
                     activity.getString(R.string.saved_recording_format, "pin-test.wav", "saved", "1 KB"),
@@ -121,4 +153,87 @@ class MainActivityViewsTest {
             }
         }
     }
+
+    @Test
+    fun resumeAndRetryNeverWaitForStorageOnTheMainThread() {
+        val store = OpenWhisperApplication.recordings(context)
+        val transcriptions = OpenWhisperApplication.transcriptions(context)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitStorage(scenario)
+            val storageReady = CountDownLatch(1)
+            scenario.onActivity { activity ->
+                activity.storageExecutor.execute { storageReady.await(30, TimeUnit.SECONDS) }
+                (contentViews(activity)[6] as TextView).text = ""
+            }
+            val newer = import("newer.wav")
+            try {
+                scenario.moveToState(Lifecycle.State.STARTED)
+                scenario.moveToState(Lifecycle.State.RESUMED)
+                scenario.onActivity { activity ->
+                    val row = requireNotNull(recordingRow(activity, "pin-test.wav"))
+                    (row.getChildAt(1) as Button).performClick()
+                }
+
+                // Storage is stuck: the screen is usable and shows what it had.
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                scenario.onActivity { activity ->
+                    assertEquals("", (contentViews(activity)[6] as TextView).text.toString())
+                    assertNotNull(recordingRow(activity, "pin-test.wav"))
+                    assertNull(recordingRow(activity, "newer.wav"))
+                }
+                assertEquals("saved", store.get(recording.id)?.status)
+                assertTrue(transcriptions.runningIds().isEmpty())
+
+                storageReady.countDown()
+                awaitStorage(scenario)
+                scenario.onActivity { activity ->
+                    assertEquals(
+                        keyStatus(R.string.not_saved),
+                        (contentViews(activity)[6] as TextView).text.toString(),
+                    )
+                    assertNotNull(recordingRow(activity, "newer.wav"))
+                }
+                assertRetryFailsWithoutAKey()
+            } finally {
+                storageReady.countDown()
+                delete(newer)
+            }
+        }
+    }
+
+    @Test
+    fun aRetryTappedJustBeforeTheScreenClosesIsStillSubmitted() {
+        val store = OpenWhisperApplication.recordings(context)
+        val storageReady = CountDownLatch(1)
+        lateinit var closed: MainActivity
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitStorage(scenario)
+            scenario.onActivity { activity ->
+                closed = activity
+                activity.storageExecutor.execute { storageReady.await(30, TimeUnit.SECONDS) }
+                val row = requireNotNull(recordingRow(activity, "pin-test.wav"))
+                (row.getChildAt(1) as Button).performClick()
+            }
+        }
+        assertEquals("saved", store.get(recording.id)?.status)
+
+        storageReady.countDown()
+        assertTrue(closed.storageExecutor.awaitTermination(5, TimeUnit.SECONDS))
+        assertRetryFailsWithoutAKey()
+    }
+
+    private fun assertRetryFailsWithoutAKey() {
+        val transcriptions = OpenWhisperApplication.transcriptions(context)
+        val deadline = System.currentTimeMillis() + 5_000
+        while (recording.id in transcriptions.runningIds() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertEquals("failed", OpenWhisperApplication.recordings(context).get(recording.id)?.status)
+    }
+
+    private fun keyStatus(state: Int) = context.getString(
+        R.string.status_format,
+        context.getString(R.string.api_key_label),
+        context.getString(state),
+    )
 }

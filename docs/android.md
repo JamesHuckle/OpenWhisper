@@ -91,7 +91,10 @@ during dictation still cancel insertion.
   status. When Android recreates the app screen the upload carries on and the
   new screen shows the result. Nothing resumes by itself: a job lost with the
   app's process is marked failed when the app next starts, its finished parts
-  kept, and the user taps Transcribe to send only the rest.
+  kept, and the user taps Transcribe to send only the rest. The app screen
+  lists recordings, submits retries and checks for a saved API key on its own
+  storage thread, so a status being saved or a slow disk never holds up the
+  main thread.
 - `AudioRules` follows the same dictation rules as the desktop, from
   `packages/protocol/audio-rules.json` (see `packages/protocol/README.md`). An
   accidental tap or a muted microphone is never uploaded, and the user sees
@@ -137,9 +140,10 @@ The test command performs a clean build and runs:
   upload with WAV fallback, multipart requests, response parsing, and microphone shutdown races;
 - Android Keystore instrumentation tests proving encrypted round-trip, clear,
   and absence of plaintext in preferences;
-- a main-screen instrumentation test checking each label's size, colour and
-  spacing, that buttons keep their written capitalisation, and a saved
-  recording's open and transcribe buttons;
+- main-screen instrumentation tests checking each label's size, colour and
+  spacing, that buttons keep their written capitalisation, a saved
+  recording's open and transcribe buttons, and that resuming or retrying never
+  waits for storage on the main thread;
 - an offline end-to-end device test that enables the accessibility service,
   launches a real editable activity and software keyboard, finds and taps the
   actual overlay window, inserts the deterministic transcript, then proves the

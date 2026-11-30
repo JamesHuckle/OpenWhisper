@@ -50,6 +50,9 @@ class MainActivity : Activity() {
     private val updateClient = AndroidUpdateClient()
     private val updateExecutor = namedExecutor("openwhisper-updater")
     private val audioExecutor = namedExecutor("openwhisper-audio-import")
+    // Reads and saves app data off the main thread, in the order asked for.
+    // Apart from [audioExecutor], so a slow import never holds up the list.
+    internal val storageExecutor = namedExecutor("openwhisper-screen-storage")
     private var automaticUpdateCheckCompleted = false
     private var updateCheckInFlight = false
     // Set by any request that shows a failure, including one that arrives
@@ -66,12 +69,13 @@ class MainActivity : Activity() {
 
         override fun onFinished(job: TranscriptionJob, result: Result<String>) {
             refreshRecordings()
-            if (!job.showResultInApp || isFinishing || isDestroyed) return
-            val recording = recordingStore.get(job.recordingId)
-            result.fold(
-                onSuccess = { transcript -> showImportedTranscript(transcript, recording) },
-                onFailure = { error -> showAudioFailure(error, recording) },
-            )
+            if (!job.showResultInApp) return
+            onStorageThread({ recordingStore.get(job.recordingId) }) { recording ->
+                result.fold(
+                    onSuccess = { transcript -> showImportedTranscript(transcript, recording) },
+                    onFailure = { error -> showAudioFailure(error, recording) },
+                )
+            }
         }
     }
 
@@ -112,7 +116,20 @@ class MainActivity : Activity() {
         transcriptions.removeListener(transcriptionListener)
         updateExecutor.shutdownNow()
         audioExecutor.shutdownNow()
+        // Never interrupted: a retry already tapped is still submitted.
+        storageExecutor.shutdown()
         super.onDestroy()
+    }
+
+    /**
+     * Runs [work] on the storage thread, then [show] with its result on the
+     * main thread unless this screen is closing.
+     */
+    private fun <T> onStorageThread(work: () -> T, show: (T) -> Unit) {
+        storageExecutor.execute {
+            val result = work()
+            runOnUiThread { if (!isFinishing && !isDestroyed) show(result) }
+        }
     }
 
     private fun buildContent(): View {
@@ -178,7 +195,7 @@ class MainActivity : Activity() {
             label(getString(R.string.audio_and_recovery), HEADING_TEXT, 19f, paddingTopDp = 26, paddingBottomDp = 8),
         )
         content.addView(button(getString(R.string.transcribe_audio_file)) { chooseAudioFile() })
-        // Its text is set by importAndTranscribe and refreshRecordings.
+        // Its text is set by importAndTranscribe and showRecordings.
         importStatus = label("", paddingTopDp = 7, paddingBottomDp = 7)
         content.addView(importStatus)
         recordingsContainer = LinearLayout(this).apply {
@@ -237,13 +254,17 @@ class MainActivity : Activity() {
     }
 
     private fun refreshRecordings() {
-        if (!::recordingsContainer.isInitialized) return
+        onStorageThread({ recordingStore.list() to transcriptions.runningIds() }) { (recordings, runningIds) ->
+            showRecordings(recordings, runningIds)
+        }
+    }
+
+    private fun showRecordings(recordings: List<StoredRecording>, runningIds: Set<String>) {
         recordingsContainer.removeAllViews()
-        val recordings = recordingStore.list()
         importStatus.text = when {
             importInFlight -> getString(R.string.saving_audio)
             else -> recordings
-                .firstOrNull { transcriptions.isRunning(it.id) }
+                .firstOrNull { it.id in runningIds }
                 ?.let { getString(R.string.transcribing_recording, it.name) }
                 .orEmpty()
         }
@@ -269,7 +290,7 @@ class MainActivity : Activity() {
                 retranscribeRecording(recording)
             }.apply {
                 contentDescription = getString(R.string.retranscribe_recording, recording.name)
-                isEnabled = !transcriptions.isRunning(recording.id)
+                isEnabled = recording.id !in runningIds
             }
             recordingsContainer.addView(LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -286,8 +307,11 @@ class MainActivity : Activity() {
     private fun retranscribeRecording(recording: StoredRecording) {
         // A recording already being transcribed (by the overlay, say) is not
         // sent again; its result shows here when it ends.
-        runCatching { transcriptions.submit(recording, TranscriptionOrigin.BULK, showResultInApp = true) }
-            .onFailure { error -> showAudioFailure(error, recording) }
+        onStorageThread(
+            { runCatching { transcriptions.submit(recording, TranscriptionOrigin.BULK, showResultInApp = true) } },
+        ) { submitted ->
+            submitted.onFailure { error -> showAudioFailure(error, recording) }
+        }
     }
 
     private fun showImportedTranscript(transcript: String, recording: StoredRecording?) {
@@ -405,11 +429,13 @@ class MainActivity : Activity() {
                 },
             ),
         )
-        keyStatus.text = getString(
-            R.string.status_format,
-            getString(R.string.api_key_label),
-            getString(if (secretStore.load() == null) R.string.not_saved else R.string.saved_securely),
-        )
+        onStorageThread({ secretStore.load() == null }) { missing ->
+            keyStatus.text = getString(
+                R.string.status_format,
+                getString(R.string.api_key_label),
+                getString(if (missing) R.string.not_saved else R.string.saved_securely),
+            )
+        }
     }
 
     private fun isAccessibilityServiceEnabled(): Boolean {

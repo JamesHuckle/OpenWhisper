@@ -64,7 +64,7 @@ class TranscriptionManagerTest {
         assertTrue(firstScreen.transcripts.isEmpty())
         assertEquals("complete", store.get(recording.id)?.status)
         assertEquals("Hello from the first screen", store.get(recording.id)?.transcript)
-        assertFalse(manager.isRunning(recording.id))
+        assertFalse(recording.id in manager.runningIds())
     }
 
     @Test
@@ -130,7 +130,7 @@ class TranscriptionManagerTest {
         overlay.start(overlayListener)
         overlay.finish()
         dictation.runAll()
-        assertTrue(manager.isRunning(recording.id))
+        assertTrue(recording.id in manager.runningIds())
         assertEquals("transcribing", store.get(recording.id)?.status)
 
         // The app screen asks for the same recording before it is sent: it
@@ -172,7 +172,7 @@ class TranscriptionManagerTest {
         assertTrue(secondClient.entered.await(5, TimeUnit.SECONDS))
 
         first.cancel()
-        assertTrue(manager.isRunning(second.recordingId))
+        assertTrue(second.recordingId in manager.runningIds())
         secondClient.release.countDown()
 
         assertTrue(listener.finished.await(5, TimeUnit.SECONDS))
@@ -202,7 +202,7 @@ class TranscriptionManagerTest {
         assertEquals("failed", recovered.status)
         assertEquals(TranscriptionManager.INTERRUPTED_MESSAGE, recovered.error)
         assertTrue(store.partsFile(interrupted.id).isFile)
-        assertFalse(manager.isRunning(interrupted.id))
+        assertFalse(interrupted.id in manager.runningIds())
         assertEquals("transcribing", store.get(running.recordingId)?.status)
         assertEquals(0, client.requests.get())
     }
@@ -256,7 +256,7 @@ class TranscriptionManagerTest {
         }
 
         assertEquals(listOf("Paid for"), listener.transcripts)
-        assertFalse(manager.isRunning(job.recordingId))
+        assertFalse(job.recordingId in manager.runningIds())
     }
 
     @Test
@@ -273,7 +273,7 @@ class TranscriptionManagerTest {
         }
 
         assertTrue(submitted.isFailure)
-        assertFalse(manager.isRunning(recording.id))
+        assertFalse(recording.id in manager.runningIds())
     }
 
     @Test
@@ -341,14 +341,14 @@ class TranscriptionManagerTest {
         assertTrue(spokenDone.await(5, TimeUnit.SECONDS))
         assertEquals("complete", store.get(spoken.recordingId)?.status)
         assertEquals("Short dictation", store.get(spoken.recordingId)?.transcript)
-        assertTrue(manager.isRunning(first.recordingId))
+        assertTrue(first.recordingId in manager.runningIds())
         assertEquals(0, queuedImport.requests.get())
 
         // Cancelling the waiting import leaves the uploading one alone.
         val secondDone = CountDownLatch(1)
         second.onFinished { secondDone.countDown() }
         second.cancel()
-        assertTrue(manager.isRunning(first.recordingId))
+        assertTrue(first.recordingId in manager.runningIds())
         longImport.release.countDown()
         assertTrue(secondDone.await(5, TimeUnit.SECONDS))
 
@@ -358,6 +358,27 @@ class TranscriptionManagerTest {
         assertEquals("cancelled", store.get(second.recordingId)?.status)
         assertEquals(0, queuedImport.requests.get())
         assertEquals("complete", store.get(spoken.recordingId)?.status)
+    }
+
+    @Test
+    fun runningIdsNamesEveryUnfinishedJobAtOneMoment() {
+        val uploads = QueuedRunner()
+        val client = BlockingClient("text").also { it.release.countDown() }
+        val manager = manager(newClient = { client }, background = uploads)
+        assertEquals(emptySet<String>(), manager.runningIds())
+
+        val first = imported("first.mp3")
+        val second = imported("second.mp3")
+        imported("untouched.mp3")
+        manager.submit(first, TranscriptionOrigin.BULK)
+        manager.submit(second, TranscriptionOrigin.DICTATION)
+        val whileRunning = manager.runningIds()
+        assertEquals(setOf(first.id, second.id), whileRunning)
+
+        uploads.runAll()
+        assertEquals(emptySet<String>(), manager.runningIds())
+        // A snapshot: the screen reads it while jobs go on ending.
+        assertEquals(setOf(first.id, second.id), whileRunning)
     }
 
     /** A manager that runs dictations and bulk jobs on [background] alike. */
