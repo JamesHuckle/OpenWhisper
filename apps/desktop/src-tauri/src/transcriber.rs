@@ -1603,6 +1603,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_empty_or_missing_file_is_reported_and_never_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let recording = recording(dir.path());
+        let transcriber = transcriber(FakeApi::default());
+
+        fs::write(&recording.audio_path, b"").unwrap();
+        let empty = transcriber.transcribe_recording(&recording, "").await;
+        fs::remove_file(&recording.audio_path).unwrap();
+        let missing = transcriber.transcribe_recording(&recording, "").await;
+
+        assert_eq!(empty.unwrap_err().to_string(), "No audio bytes provided");
+        assert_eq!(missing.unwrap_err().to_string(), "No audio bytes provided");
+        assert!(lock(&transcriber.api.sent).is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_a_compressed_import_over_the_upload_limit_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let recording = SavedAudio {
+            audio_path: dir.path().join("import.mp3"),
+            mime_type: "audio/mpeg".into(),
+            microphone: false,
+            parts_path: Some(dir.path().join("parts.json")),
+        };
+        let file = File::create(&recording.audio_path).unwrap();
+        let transcriber = transcriber(FakeApi::transcribing(ok(&["At the limit."])));
+
+        file.set_len(max_upload_bytes()).unwrap();
+        let at_limit = transcriber.transcribe_recording(&recording, "").await;
+        file.set_len(max_upload_bytes() + 1).unwrap();
+        let over_limit = transcriber.transcribe_recording(&recording, "").await;
+
+        assert_eq!(at_limit.unwrap(), "At the limit.");
+        assert_eq!(
+            over_limit.unwrap_err().to_string(),
+            format!(
+                "This compressed audio file is larger than {} MB. \
+                 Convert it to a smaller MP3/M4A or split it before importing.",
+                max_upload_bytes() / (1 << 20)
+            )
+        );
+        assert_eq!(lock(&transcriber.api.sent).len(), 1);
+        assert_eq!(files(dir.path()), ["import.mp3"]);
+    }
+
+    #[tokio::test]
+    async fn an_x_wav_import_is_sent_whole_until_it_needs_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = SavedAudio {
+            audio_path: long_wav(dir.path(), &[SPEECH; 2]),
+            mime_type: "audio/x-wav".into(),
+            microphone: false,
+            parts_path: Some(dir.path().join("parts.json")),
+        };
+        let short_dir = tempfile::tempdir().unwrap();
+        let short = SavedAudio {
+            mime_type: "audio/x-wav".into(),
+            microphone: false,
+            ..recording(short_dir.path())
+        };
+        let transcriber = transcriber(FakeApi::transcribing(ok(&["Short.", "One.", "Two."])));
+
+        let short_text = transcriber.transcribe_recording(&short, "").await;
+        let long_text = transcriber.transcribe_recording(&long, "").await;
+
+        assert_eq!(short_text.unwrap(), "Short.");
+        assert_eq!(long_text.unwrap(), "One. Two.");
+        // The whole file keeps its type; parts are WAV files of their own.
+        assert_eq!(
+            lock(&transcriber.api.sent)
+                .iter()
+                .map(|(mime, _, _)| mime.as_str())
+                .collect::<Vec<_>>(),
+            ["audio/x-wav", "audio/wav", "audio/wav"]
+        );
+        assert_eq!(files(short_dir.path()), ["audio.wav"]);
+        assert_eq!(saved_texts(&long.audio_path).len(), 2);
+    }
+
+    #[tokio::test]
     async fn polish_asks_for_minimal_reasoning() {
         let api = FakeApi::default();
         lock(&api.responses).push_back(Ok("  Tidied.  ".into()));
