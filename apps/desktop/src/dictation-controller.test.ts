@@ -230,6 +230,10 @@ describe("dictation controller", () => {
 
     expect(dictation.state).toBe("recording");
     expect(app.commands()).toEqual(["capture_paste_target", "recording_begin"]);
+    // The app itself saves the source as the microphone.
+    expect(app.named("recording_begin")[0].args).toEqual({
+      name: expect.stringMatching(/^Recording ./),
+    });
     app.release("recording_begin");
     await settle();
     expect(app.commands()).toContain("worker_start_session");

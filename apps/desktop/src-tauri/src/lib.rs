@@ -189,10 +189,9 @@ fn open_path(app_handle: &AppHandle, path: &Path) -> Result<(), String> {
 fn recording_begin(
     app_handle: AppHandle,
     state: State<'_, Arc<AppState>>,
-    source: String,
     name: String,
 ) -> Result<String, String> {
-    begin_recording(&state.recordings, &recordings_root(&app_handle)?, source, name)
+    begin_recording(&state.recordings, &recordings_root(&app_handle)?, name)
 }
 
 /// Reads an audio chunk the page sends as raw bytes, with the id of its

@@ -387,7 +387,6 @@ export function createDictationController(deps: DictationDeps) {
       // The backup opens while the paste target is still being locked.
       await earlierBackupOpened;
       const backupId = (await invoke("recording_begin", {
-        source: "microphone",
         name: `Recording ${new Date().toLocaleString()}`,
       })) as string;
       try {

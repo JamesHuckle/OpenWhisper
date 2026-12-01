@@ -267,7 +267,6 @@ fn new_metadata(
 pub fn begin_recording(
     recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
     root: &std::path::Path,
-    source: String,
     name: String,
 ) -> Result<String, String> {
     let left_open: Vec<String> = lock(recordings).keys().cloned().collect();
@@ -287,7 +286,8 @@ pub fn begin_recording(
     )
     .map_err(|e| e.to_string())?;
     let bytes = writer.file_bytes();
-    let metadata = new_metadata(&id, name, source, "audio/wav", "audio.wav", "recording", bytes);
+    let metadata =
+        new_metadata(&id, name, "microphone".into(), "audio/wav", "audio.wav", "recording", bytes);
     write_recording_metadata(root, &metadata).map_err(|e| e.to_string())?;
     lock(recordings).insert(id.clone(), ActiveRecording { writer, metadata });
     Ok(id)
@@ -453,7 +453,7 @@ mod tests {
         root: &std::path::Path,
     ) -> (std::sync::Mutex<HashMap<String, ActiveRecording>>, String) {
         let recordings = std::sync::Mutex::new(HashMap::new());
-        let id = begin_recording(&recordings, root, "microphone".into(), "Active".into()).unwrap();
+        let id = begin_recording(&recordings, root, "Active".into()).unwrap();
         append_four_bytes(&recordings, &id);
         (recordings, id)
     }
@@ -463,7 +463,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("openwhisper-begin-test-{}", Uuid::new_v4()));
         let recordings = std::sync::Mutex::new(HashMap::new());
 
-        let first = begin_recording(&recordings, &root, "microphone".into(), "First".into()).unwrap();
+        let first = begin_recording(&recordings, &root, "First".into()).unwrap();
 
         let wav = fs::read(root.join(&first).join("audio.wav")).unwrap();
         assert_eq!(wav, recording_store::wav_header(0, 1, 2, 24_000));
@@ -478,7 +478,7 @@ mod tests {
         append_four_bytes(&recordings, &first);
 
         // The window reloaded and started another without finishing the first.
-        let second = begin_recording(&recordings, &root, "microphone".into(), "Second".into()).unwrap();
+        let second = begin_recording(&recordings, &root, "Second".into()).unwrap();
 
         let wav = fs::read(root.join(&first).join("audio.wav")).unwrap();
         assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 4);
