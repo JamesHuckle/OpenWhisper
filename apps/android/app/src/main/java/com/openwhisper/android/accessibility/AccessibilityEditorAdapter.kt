@@ -7,14 +7,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.openwhisper.android.editor.EditableNode
 import com.openwhisper.android.editor.EditorAvailability
 import com.openwhisper.android.editor.EditorSnapshot
-import com.openwhisper.android.editor.FocusedEditorProvider
 
 class AccessibilityEditorProvider(
-    private val focusedNode: () -> AccessibilityNodeInfo?,
     private val windowRoots: () -> List<AccessibilityNodeInfo>,
-) : FocusedEditorProvider {
-    override fun focusedEditor(): EditableNode? = focusedEditor(focusedNode())
-
+) {
     /** The usable editor at [focused], or the first one found by walking every window. */
     fun focusedEditor(focused: AccessibilityNodeInfo?): EditableNode? {
         val node = focused

@@ -30,7 +30,7 @@ import com.openwhisper.android.dictation.DictationState
 import com.openwhisper.android.dp
 import com.openwhisper.android.namedExecutor
 import com.openwhisper.android.editor.EditorSessionController
-import com.openwhisper.android.editor.InputConnectionEditorProvider
+import com.openwhisper.android.editor.InputConnectionEditor
 import com.openwhisper.android.overlay.OverlayContext
 import com.openwhisper.android.overlay.OverlayDecision
 import com.openwhisper.android.overlay.OverlayKeyGeometry
@@ -44,9 +44,9 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val backgroundExecutor = namedExecutor("openwhisper-dictation")
     private lateinit var settings: SettingsRepository
-    private lateinit var editorProvider: AccessibilityEditorProvider
     private lateinit var focusedFields: FocusedFieldLookup<AccessibilityNodeInfo>
-    private var accessibilityInputMethod: InputConnectionEditorProvider? = null
+    // The input method exists only on Android 13 and newer; below that this finds nothing.
+    private var inputConnectionEditor: () -> InputConnectionEditor? = { null }
     private lateinit var coordinator: DictationCoordinator
     private lateinit var overlay: DictationOverlayWindow
     private var refreshQueued = false
@@ -54,8 +54,7 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         settings = SettingsRepository(this)
-        editorProvider = AccessibilityEditorProvider(
-            focusedNode = ::inputFocus,
+        val editorProvider = AccessibilityEditorProvider(
             windowRoots = {
                 windows
                     .asSequence()
@@ -68,12 +67,11 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
             focusedNode = ::inputFocus,
             focusKey = ::focusKey,
             editorFor = editorProvider::focusedEditor,
-            inputConnectionEditor = { accessibilityInputMethod?.currentEditor() },
+            inputConnectionEditor = { inputConnectionEditor() },
         )
-        // The input method exists only on Android 13 and newer; below that it stays null.
         val editorController = EditorSessionController(
-            accessibility = editorProvider,
-            inputConnection = { accessibilityInputMethod?.currentEditor() },
+            accessibility = { editorProvider.focusedEditor(inputFocus()) },
+            inputConnection = { inputConnectionEditor() },
         )
         val recordingStore = OpenWhisperApplication.recordings(this)
         val liveBackend = BufferedDictationBackend(
@@ -124,7 +122,7 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
         OpenWhisperInputMethod(this) { inputChanged ->
             if (inputChanged && ::focusedFields.isInitialized) focusedFields.forget()
             scheduleRefresh(0)
-        }.also { accessibilityInputMethod = it }
+        }.also { inputConnectionEditor = it::currentEditor }
 
     override fun onInterrupt() {
         if (::coordinator.isInitialized) coordinator.cancel()

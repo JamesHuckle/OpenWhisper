@@ -9,14 +9,13 @@ import androidx.annotation.RequiresApi
 import com.openwhisper.android.editor.EditorAvailability
 import com.openwhisper.android.editor.EditorSnapshot
 import com.openwhisper.android.editor.InputConnectionEditor
-import com.openwhisper.android.editor.InputConnectionEditorProvider
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 class OpenWhisperInputMethod(
     service: AccessibilityService,
     /** Called with true when input moves to another field, false when only the selection moves. */
     private val onEditorStateChanged: (inputChanged: Boolean) -> Unit,
-) : InputMethod(service), InputConnectionEditorProvider {
+) : InputMethod(service) {
     private var generation = 0L
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
@@ -42,7 +41,7 @@ class OpenWhisperInputMethod(
         onEditorStateChanged(false)
     }
 
-    override fun currentEditor(): InputConnectionEditor? {
+    fun currentEditor(): InputConnectionEditor? {
         if (!currentInputStarted) return null
         val editorInfo = currentInputEditorInfo ?: return null
         if (editorInfo.inputType == InputType.TYPE_NULL) return null
