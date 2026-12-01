@@ -307,9 +307,10 @@ async fn recording_transcribe(
     session_id: String,
 ) -> Result<(), String> {
     let sessions = transcription(&state)?;
-    let audio = saved_recording(&state, &app_handle, &recording_id)?;
     sessions
-        .finalize(&session_id, FinalizeAudio::Saved(audio))
+        .finalize(&session_id, || {
+            saved_recording(&state, &app_handle, &recording_id).map(FinalizeAudio::Saved)
+        })
         .await
 }
 
@@ -500,8 +501,8 @@ async fn worker_finalize_session_audio(
     let sessions = transcription(&state)?;
     // A recording that cannot be read leaves the Live text to stand alone;
     // it fails when some of its audio was not sent.
-    let saved = recording_id.and_then(|id| {
-        saved_recording(&state, &app_handle, &id)
+    let saved = || {
+        saved_recording(&state, &app_handle, &recording_id?)
             .inspect_err(|error| {
                 debug_log_line(
                     "transcriber",
@@ -509,15 +510,14 @@ async fn worker_finalize_session_audio(
                 )
             })
             .ok()
-    });
+    };
     sessions
-        .finalize(
-            &session_id,
-            FinalizeAudio::Live {
-                saved,
+        .finalize(&session_id, || {
+            Ok(FinalizeAudio::Live {
+                saved: saved(),
                 audio_lost: live_audio_lost.unwrap_or(false),
-            },
-        )
+            })
+        })
         .await
 }
 

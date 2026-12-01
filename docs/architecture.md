@@ -85,7 +85,8 @@ WhisperFlow is split into two runtime layers, in one process:
    recording starts and closes: meanwhile the recordings list reads its size
    from the WAV file. The shell saves "transcribing" as it closes the file to
    transcribe it, or when an import or retry's `recording_transcribe` starts
-   (`begin_transcription`). At start-up, before the window can act, a recording an
+   (`begin_transcription`), only once the session accepts the finalize, so a
+   stopped or duplicate one never changes the saved status. At start-up, before the window can act, a recording an
    earlier run left "recording" (its header repaired) or "transcribing" is
    marked failed with a message to press Transcribe, as Android does
    (`recover_interrupted` in `src-tauri/src/recordings.rs`).

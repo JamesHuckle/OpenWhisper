@@ -327,7 +327,8 @@ impl Sessions {
 
     fn cancel(session: &Session) {
         // Under the state lock, so a Live rotation either sees the cancel or
-        // has its new connection closed here.
+        // has its new connection closed here, and a finalize either sees it
+        // or has prepared its recording already.
         let state = lock(&session.state);
         session.cancel.cancel();
         Self::close_stream(state);
@@ -423,9 +424,18 @@ impl Sessions {
     /// Transcribes and tidies a session's audio. Its result arrives as a
     /// `final` or `error` event before this returns; a stopped session
     /// sends nothing.
-    pub async fn finalize(&self, session_id: &str, audio: FinalizeAudio) -> Result<(), String> {
+    ///
+    /// `prepare` marks the recording as being transcribed and describes its
+    /// audio. It runs only for a session that is neither stopped nor already
+    /// finalizing, and [`Self::stop`] waits for it, so a status saved after
+    /// stopping is never overwritten. When it fails the session is kept.
+    pub async fn finalize(
+        &self,
+        session_id: &str,
+        prepare: impl FnOnce() -> Result<FinalizeAudio, String>,
+    ) -> Result<(), String> {
         let session = self.session(session_id)?;
-        {
+        let audio = {
             let mut state = lock(&session.state);
             if state.finalizing {
                 return Err(bad_request("Session is already finalizing"));
@@ -434,8 +444,10 @@ impl Sessions {
                 Self::log_cancelled(&session);
                 return Ok(());
             }
+            let audio = prepare()?;
             state.finalizing = true;
-        }
+            audio
+        };
         let finished = until_cancelled(&session.cancel, self.run_finalize(&session, audio)).await;
         // Finalizing always ends a session, even when it fails.
         lock(&self.sessions).remove(&session.id);
@@ -791,7 +803,7 @@ mod tests {
 
         async fn finalize_saved(&self, session_id: &str, path: PathBuf) {
             self.sessions
-                .finalize(session_id, FinalizeAudio::Saved(saved_wav(path)))
+                .finalize(session_id, || Ok(FinalizeAudio::Saved(saved_wav(path))))
                 .await
                 .unwrap()
         }
@@ -1036,15 +1048,14 @@ mod tests {
         drop(file);
 
         h.sessions
-            .finalize(
-                &id,
-                FinalizeAudio::Saved(SavedAudio {
+            .finalize(&id, || {
+                Ok(FinalizeAudio::Saved(SavedAudio {
                     audio_path: path,
                     mime_type: "audio/wav".into(),
                     microphone: false,
                     parts_path: Some(h.dir.join("parts.json")),
-                }),
-            )
+                }))
+            })
             .await
             .unwrap();
 
@@ -1065,7 +1076,7 @@ mod tests {
         let finalize_id = id.clone();
         let running = tokio::spawn(async move {
             sessions
-                .finalize(&finalize_id, FinalizeAudio::Saved(saved_wav(path)))
+                .finalize(&finalize_id, || Ok(FinalizeAudio::Saved(saved_wav(path))))
                 .await
         });
         wait_for_requests(&server, 1).await;
@@ -1085,6 +1096,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_finalize_never_touches_its_recording() {
+        let server = TestServer::start(vec![
+            Reply::transcript("Too late.").after(Duration::from_secs(20))
+        ])
+        .await;
+        let h = harness(&server.base_url);
+        let id = h.start("gpt-transcribe", true, "").await;
+        let path = h.wav(1.0, 6_000);
+        let sessions = h.sessions.clone();
+        let finalize_id = id.clone();
+        let running = tokio::spawn(async move {
+            sessions
+                .finalize(&finalize_id, || Ok(FinalizeAudio::Saved(saved_wav(path))))
+                .await
+        });
+        wait_for_requests(&server, 1).await;
+        let touched = || panic!("the recording was touched");
+
+        assert_eq!(
+            h.sessions.finalize(&id, touched).await.unwrap_err(),
+            "bad_request: Session is already finalizing"
+        );
+        h.sessions.stop(&id).unwrap();
+        assert_eq!(
+            h.sessions.finalize(&id, touched).await.unwrap_err(),
+            "bad_request: Unknown session_id"
+        );
+        running.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_waits_for_a_finalize_to_prepare_its_recording() {
+        let h = harness("http://127.0.0.1:9/v1");
+        let id = h.start("gpt-transcribe", true, "").await;
+        let path = h.wav(1.0, 6_000);
+        // The recording's saved status, and the stop that then cancels it.
+        let status = Arc::new(Mutex::new(""));
+        let (sessions, cancelled, stop_id) = (h.sessions.clone(), status.clone(), id.clone());
+        let mut stopping = None;
+
+        h.sessions
+            .finalize(&id, || {
+                stopping = Some(std::thread::spawn(move || {
+                    sessions.stop(&stop_id).unwrap();
+                    *lock(&cancelled) = "cancelled";
+                }));
+                std::thread::sleep(Duration::from_millis(50));
+                *lock(&status) = "transcribing";
+                Ok(FinalizeAudio::Saved(saved_wav(path)))
+            })
+            .await
+            .unwrap();
+
+        stopping.unwrap().join().unwrap();
+        assert_eq!(*lock(&status), "cancelled");
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_recording_cannot_be_prepared_is_kept() {
+        let h = harness("http://127.0.0.1:9/v1");
+        let id = h.start("gpt-transcribe", true, "").await;
+
+        let refused = h.sessions.finalize(&id, || Err("unreadable".into())).await;
+
+        assert_eq!(refused.unwrap_err(), "unreadable");
+        assert!(h.events().is_empty());
+        h.sessions.stop(&id).unwrap();
+    }
+
+    #[tokio::test]
     async fn cancel_after_transcription_skips_tidying() {
         let server = TestServer::start(vec![
             Reply::transcript(DICTATED),
@@ -1098,7 +1179,7 @@ mod tests {
         let finalize_id = id.clone();
         let running = tokio::spawn(async move {
             sessions
-                .finalize(&finalize_id, FinalizeAudio::Saved(saved_wav(path)))
+                .finalize(&finalize_id, || Ok(FinalizeAudio::Saved(saved_wav(path))))
                 .await
         });
         wait_for_requests(&server, 2).await;
@@ -1129,7 +1210,10 @@ mod tests {
             "bad_request: Unknown session_id"
         );
         assert_eq!(
-            h.sessions.finalize(&id, live_only()).await.unwrap_err(),
+            h.sessions
+                .finalize(&id, || Ok(live_only()))
+                .await
+                .unwrap_err(),
             "bad_request: Unknown session_id"
         );
     }
@@ -1192,7 +1276,7 @@ mod tests {
         let id = h.start("gpt-live-transcribe", false, "").await;
 
         h.sessions.append(&id, &tone(0.5, 6_000)).await.unwrap();
-        h.sessions.finalize(&id, live_only()).await.unwrap();
+        h.sessions.finalize(&id, || Ok(live_only())).await.unwrap();
 
         assert_eq!(
             h.events(),
@@ -1230,7 +1314,7 @@ mod tests {
 
         h.sessions.append(&id, &tone(0.5, 6_000)).await.unwrap();
         h.sessions.append(&id, &tone(0.5, 6_000)).await.unwrap();
-        h.sessions.finalize(&id, live_only()).await.unwrap();
+        h.sessions.finalize(&id, || Ok(live_only())).await.unwrap();
 
         assert_eq!(
             h.events(),
@@ -1289,7 +1373,7 @@ mod tests {
             // Its saved file is not sent to Standard: it held no speech.
             let path = h.wav(seconds, amplitude);
             h.sessions
-                .finalize(&id, live_with(path, false))
+                .finalize(&id, || Ok(live_with(path, false)))
                 .await
                 .unwrap();
             assert_eq!(
@@ -1381,7 +1465,7 @@ mod tests {
         let path = h.wav(1.0, 6_000);
 
         h.sessions
-            .finalize(&id, live_with(path, false))
+            .finalize(&id, || Ok(live_with(path, false)))
             .await
             .unwrap();
 
@@ -1432,7 +1516,7 @@ mod tests {
         let path = h.wav(1.0, 6_000);
 
         h.sessions
-            .finalize(&id, live_with(path, true))
+            .finalize(&id, || Ok(live_with(path, true)))
             .await
             .unwrap();
 
@@ -1465,7 +1549,7 @@ mod tests {
         let path = h.wav(1.0, 6_000);
 
         h.sessions
-            .finalize(&id, live_with(path, false))
+            .finalize(&id, || Ok(live_with(path, false)))
             .await
             .unwrap();
 
@@ -1486,7 +1570,7 @@ mod tests {
         let path = h.wav(1.0, 6_000);
 
         h.sessions
-            .finalize(&id, live_with(path, false))
+            .finalize(&id, || Ok(live_with(path, false)))
             .await
             .unwrap();
 
@@ -1504,7 +1588,7 @@ mod tests {
         let id = h.start("gpt-live-transcribe", false, "").await;
         h.sessions.append(&id, &tone(0.5, 6_000)).await.unwrap();
 
-        h.sessions.finalize(&id, live_only()).await.unwrap();
+        h.sessions.finalize(&id, || Ok(live_only())).await.unwrap();
 
         let (kind, text, done) = h.last();
         assert_eq!((kind.as_str(), done), ("error", true));
@@ -1526,13 +1610,12 @@ mod tests {
         h.sessions.append(&id, &tone(0.5, 6_000)).await.unwrap();
 
         h.sessions
-            .finalize(
-                &id,
-                FinalizeAudio::Live {
+            .finalize(&id, || {
+                Ok(FinalizeAudio::Live {
                     saved: None,
                     audio_lost: true,
-                },
-            )
+                })
+            })
             .await
             .unwrap();
 
@@ -1557,7 +1640,7 @@ mod tests {
         let finalize_id = id.clone();
         let running = tokio::spawn(async move {
             sessions
-                .finalize(&finalize_id, live_with(path, false))
+                .finalize(&finalize_id, || Ok(live_with(path, false)))
                 .await
         });
         wait_for_requests(&server, 1).await;
