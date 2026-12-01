@@ -20,7 +20,7 @@ use paste_target::WriteOutcome;
 use recordings::{
     begin_recording, begin_transcription, finish_recording, import_recording, list_menu_recordings,
     read_recording_metadata, recording_parts_path, recover_interrupted, ActiveRecording,
-    RecordingMetadata, RecordingStartResponse,
+    RecordingMetadata,
 };
 use serde::Deserialize;
 use settings::{frontend_settings_from, AppSettings, FrontendSettings};
@@ -191,7 +191,7 @@ fn recording_begin(
     state: State<'_, Arc<AppState>>,
     source: String,
     name: String,
-) -> Result<RecordingStartResponse, String> {
+) -> Result<String, String> {
     begin_recording(&state.recordings, &recordings_root(&app_handle)?, source, name)
 }
 
@@ -239,9 +239,10 @@ fn recording_append_chunk(
 }
 
 /// Lets the user choose an audio file and copies it into the saved
-/// recordings, straight from disk. Returns None when the user cancels.
+/// recordings, straight from disk. Returns the new recording's id, or None
+/// when the user cancels.
 #[tauri::command]
-async fn recording_import(app_handle: AppHandle) -> Result<Option<RecordingStartResponse>, String> {
+async fn recording_import(app_handle: AppHandle) -> Result<Option<String>, String> {
     let dialog_app = app_handle.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
         let mut dialog = dialog_app

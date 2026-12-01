@@ -386,25 +386,25 @@ export function createDictationController(deps: DictationDeps) {
 
       // The backup opens while the paste target is still being locked.
       await earlierBackupOpened;
-      const backup = (await invoke("recording_begin", {
+      const backupId = (await invoke("recording_begin", {
         source: "microphone",
         name: `Recording ${new Date().toLocaleString()}`,
-      })) as { id: string };
+      })) as string;
       try {
         if (op !== operationId) {
           // Cancelled while the file was opening; the cancel already tidied
           // up, and a new recording may have started since. A cancelled
           // recording neither waits for nor reports the paste target.
           await audio.stopAtCancel;
-          flushAudioBatch(audio, backup.id);
+          flushAudioBatch(audio, backupId);
           await audio.wavWrites;
           if (audio.firstWriteError) {
             log(`recording append failed=${errorMessage(audio.firstWriteError)}`);
           }
-          await finishRecording(backup.id, "cancelled", "", "Cancelled by user");
+          await finishRecording(backupId, "cancelled", "", "Cancelled by user");
           return;
         }
-        currentRecordingId = backup.id;
+        currentRecordingId = backupId;
         flushAudioBatch();
       } finally {
         markBackupOpened();
@@ -606,15 +606,15 @@ export function createDictationController(deps: DictationDeps) {
       }
       // The native picker hands the path to the app, which copies the file
       // from disk; the audio never passes through this window.
-      const stored = (await invoke("recording_import")) as { id: string } | null;
-      if (!stored) return;
+      const importedId = (await invoke("recording_import")) as string | null;
+      if (!importedId) return;
       // Handed straight on: refused below only while something else runs,
       // which starts the waiting tasks itself as it ends.
       picking = false;
       importsPicking -= 1;
       if (refuseWhileBusy()) return;
       op = ++operationId;
-      await transcribeStoredAudio(stored.id, op);
+      await transcribeStoredAudio(importedId, op);
     } catch (error) {
       if (op === null) {
         // The picker or the copy failed before the import started; a

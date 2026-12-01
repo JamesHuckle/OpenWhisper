@@ -55,12 +55,6 @@ pub struct RecordingMetadata {
     pub error: String,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecordingStartResponse {
-    pub id: String,
-}
-
 pub fn recording_metadata_path(root: &std::path::Path, id: &str) -> PathBuf {
     root.join(id).join("metadata.json")
 }
@@ -269,13 +263,13 @@ fn new_metadata(
 /// `recordings`, whose saved details say "recording". One runs at a time, so
 /// any the window left open (for example after a reload) are closed first and
 /// their files are complete. Finishing or importing a recording prunes old
-/// ones, not starting it.
+/// ones, not starting it. Returns the new recording's id.
 pub fn begin_recording(
     recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
     root: &std::path::Path,
     source: String,
     name: String,
-) -> Result<RecordingStartResponse, String> {
+) -> Result<String, String> {
     let left_open: Vec<String> = lock(recordings).keys().cloned().collect();
     for recording_id in left_open {
         let closed = close_recording_file(recordings, &recording_id).map_err(|e| e.to_string())?;
@@ -296,14 +290,15 @@ pub fn begin_recording(
     let metadata = new_metadata(&id, name, source, "audio/wav", "audio.wav", "recording", bytes);
     write_recording_metadata(root, &metadata).map_err(|e| e.to_string())?;
     lock(recordings).insert(id.clone(), ActiveRecording { writer, metadata });
-    Ok(RecordingStartResponse { id })
+    Ok(id)
 }
 
-/// Copies an audio file from disk into a new saved recording.
+/// Copies an audio file from disk into a new saved recording and returns
+/// its id.
 pub fn import_recording(
     root: &std::path::Path,
     source: &std::path::Path,
-) -> Result<RecordingStartResponse, String> {
+) -> Result<String, String> {
     let name = source
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -332,7 +327,7 @@ pub fn import_recording(
     let metadata = new_metadata(&id, name, "import".into(), mime_type, &file_name, "saved", bytes);
     write_recording_metadata(root, &metadata).map_err(|e| e.to_string())?;
     prune_recordings(root, RECORDING_RETENTION_COUNT).map_err(|e| e.to_string())?;
-    Ok(RecordingStartResponse { id })
+    Ok(id)
 }
 
 #[cfg(test)]
@@ -458,9 +453,7 @@ mod tests {
         root: &std::path::Path,
     ) -> (std::sync::Mutex<HashMap<String, ActiveRecording>>, String) {
         let recordings = std::sync::Mutex::new(HashMap::new());
-        let id = begin_recording(&recordings, root, "microphone".into(), "Active".into())
-            .unwrap()
-            .id;
+        let id = begin_recording(&recordings, root, "microphone".into(), "Active".into()).unwrap();
         append_four_bytes(&recordings, &id);
         (recordings, id)
     }
@@ -470,9 +463,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("openwhisper-begin-test-{}", Uuid::new_v4()));
         let recordings = std::sync::Mutex::new(HashMap::new());
 
-        let first = begin_recording(&recordings, &root, "microphone".into(), "First".into())
-            .unwrap()
-            .id;
+        let first = begin_recording(&recordings, &root, "microphone".into(), "First".into()).unwrap();
 
         let wav = fs::read(root.join(&first).join("audio.wav")).unwrap();
         assert_eq!(wav, recording_store::wav_header(0, 1, 2, 24_000));
@@ -487,9 +478,7 @@ mod tests {
         append_four_bytes(&recordings, &first);
 
         // The window reloaded and started another without finishing the first.
-        let second = begin_recording(&recordings, &root, "microphone".into(), "Second".into())
-            .unwrap()
-            .id;
+        let second = begin_recording(&recordings, &root, "microphone".into(), "Second".into()).unwrap();
 
         let wav = fs::read(root.join(&first).join("audio.wav")).unwrap();
         assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 4);
@@ -753,9 +742,9 @@ mod tests {
         let source = folder.join("Voice memo.M4A");
         fs::write(&source, b"m4a audio").unwrap();
 
-        let stored = import_recording(&root, &source).unwrap();
+        let id = import_recording(&root, &source).unwrap();
 
-        let metadata = read_recording_metadata(&root, &stored.id).unwrap();
+        let metadata = read_recording_metadata(&root, &id).unwrap();
         assert_eq!(metadata.name, "Voice memo.M4A");
         assert_eq!(metadata.source, "import");
         assert_eq!(metadata.mime_type, "audio/x-m4a");
@@ -764,7 +753,7 @@ mod tests {
         assert_eq!(metadata.status, "saved");
         assert!(metadata.created_at_ms > 0);
         assert_eq!((metadata.transcript.as_str(), metadata.error.as_str()), ("", ""));
-        assert_eq!(fs::read(root.join(&stored.id).join("audio.m4a")).unwrap(), b"m4a audio");
+        assert_eq!(fs::read(root.join(&id).join("audio.m4a")).unwrap(), b"m4a audio");
         assert_eq!(fs::read(&source).unwrap(), b"m4a audio", "the original is untouched");
 
         let empty = folder.join("empty.wav");

@@ -13,9 +13,9 @@ type Deferred = { resolve: (value: unknown) => void; reject: (error: unknown) =>
 
 // What the app answers when a test does not hold or fail a command.
 const ANSWERS: Record<string, unknown> = {
-  recording_begin: { id: "rec-1" },
+  recording_begin: "rec-1",
   worker_start_session: { session_id: "s-1" },
-  recording_import: { id: "imported-1" },
+  recording_import: "imported-1",
   insert_final_text: { outcome: "pasted" },
   type_to_target: { outcome: "typed" },
 };
@@ -40,7 +40,7 @@ function fakeInvoke() {
   function runInApp(command: string, value: unknown) {
     if (writers && command === "recording_begin") {
       writers.clear();
-      writers.add((value as { id: string }).id);
+      writers.add(value as string);
     }
   }
 
@@ -479,14 +479,14 @@ describe("dictation controller", () => {
 
     // The hold shortcut starts the next recording while the first file is still opening.
     app.stopHolding("recording_begin");
-    app.answers.recording_begin = { id: "rec-2" };
+    app.answers.recording_begin = "rec-2";
     void dictation.pressToTalkStart();
     await settle();
     expect(dictation.state).toBe("recording");
     expect(app.named("recording_begin")).toHaveLength(1);
 
     // The first file opens and is closed as cancelled; only then does the second open.
-    app.release("recording_begin", { id: "rec-1" });
+    app.release("recording_begin", "rec-1");
     await settle();
     expect(app.named("recording_begin")).toHaveLength(2);
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
@@ -533,13 +533,13 @@ describe("dictation controller", () => {
 
     // The third start still waits for the first file to open and close.
     app.stopHolding("recording_begin");
-    app.answers.recording_begin = { id: "rec-3" };
+    app.answers.recording_begin = "rec-3";
     void dictation.pressToTalkStart();
     await settle();
     expect(dictation.state).toBe("recording");
     expect(app.named("recording_begin")).toHaveLength(1);
 
-    app.release("recording_begin", { id: "rec-1" });
+    app.release("recording_begin", "rec-1");
     await settle();
     expect(app.named("recording_begin")).toHaveLength(2);
 
@@ -633,7 +633,7 @@ describe("dictation controller", () => {
       await dictation.cancelTranscription();
       expect(dictation.state).toBe("idle");
       app.stopHolding("recording_begin");
-      app.answers.recording_begin = { id: "rec-2" };
+      app.answers.recording_begin = "rec-2";
       app.answers.worker_start_session = { session_id: "s-2" };
     }
 
@@ -649,7 +649,7 @@ describe("dictation controller", () => {
       await cancelWhileBackupOpens(test);
       mic.hear(BATCH, 8);
 
-      app.release("recording_begin", { id: "rec-1" });
+      app.release("recording_begin", "rec-1");
       await settle();
 
       expect(savedAudio(app)).toEqual([["rec-1", 7]]);
@@ -667,7 +667,7 @@ describe("dictation controller", () => {
       await settle();
 
       app.fail("recording_append_chunk", new Error("Disk full"));
-      app.release("recording_begin", { id: "rec-1" });
+      app.release("recording_begin", "rec-1");
       await settle();
 
       expect(logs.filter((line) => line.includes("append failed"))).toEqual([
@@ -690,7 +690,7 @@ describe("dictation controller", () => {
       await settle();
       mic.hear(BATCH, 9);
 
-      app.release("recording_begin", { id: "rec-1" });
+      app.release("recording_begin", "rec-1");
       await settle();
 
       expect(savedAudio(app)).toEqual([
@@ -715,7 +715,7 @@ describe("dictation controller", () => {
       const stopping = dictation.pressToTalkStop();
       await settle();
 
-      app.release("recording_begin", { id: "rec-1" });
+      app.release("recording_begin", "rec-1");
       await settle();
       expect(app.named("recording_finish").map((call) => call.args)).toEqual([cancelledRec1]);
 
@@ -770,7 +770,7 @@ describe("dictation controller", () => {
       await dictation.cancelTranscription();
       expect(dictation.state).toBe("idle");
 
-      app.answers.recording_begin = { id: "rec-2" };
+      app.answers.recording_begin = "rec-2";
       app.answers.worker_start_session = { session_id: "s-2" };
       app.stopHolding("worker_start_session");
       const second = press(next);
@@ -944,7 +944,7 @@ describe("dictation controller", () => {
     await settle();
     expect(app.named("recording_finish")).toHaveLength(1);
     await dictation.cancelTranscription();
-    app.answers.recording_begin = { id: "rec-2" };
+    app.answers.recording_begin = "rec-2";
     app.answers.worker_start_session = { session_id: "s-2" };
     await startRecording(dictation);
     app.release("recording_finish");
@@ -969,7 +969,7 @@ describe("dictation controller", () => {
 
     await dictation.cancelTranscription();
     app.stopHolding("worker_start_session");
-    app.answers.recording_begin = { id: "rec-2" };
+    app.answers.recording_begin = "rec-2";
     app.answers.worker_start_session = { session_id: "s-2" };
     // The toggle shortcut, as the hold shortcut still counts the failed startup as running.
     await startRecording(dictation);
@@ -993,7 +993,7 @@ describe("dictation controller", () => {
     expect(app.named("recording_finish")).toHaveLength(1);
 
     await dictation.cancelTranscription();
-    app.answers.recording_begin = { id: "rec-2" };
+    app.answers.recording_begin = "rec-2";
     app.answers.worker_start_session = { session_id: "s-2" };
     await startRecording(dictation);
     app.release("recording_finish");
@@ -1016,7 +1016,7 @@ describe("dictation controller", () => {
     await settle();
 
     await dictation.cancelTranscription();
-    app.answers.recording_begin = { id: "rec-2" };
+    app.answers.recording_begin = "rec-2";
     app.answers.worker_start_session = { session_id: "s-2" };
     await startRecording(dictation);
     mic.failStop(new Error("Microphone stop failed"));
@@ -1328,7 +1328,7 @@ describe("dictation controller", () => {
     const first = dictation.cancelTranscription();
     const second = dictation.cancelTranscription();
     await settle();
-    app.answers.recording_begin = { id: "rec-2" };
+    app.answers.recording_begin = "rec-2";
     void dictation.toggleRecording();
     await settle();
     app.release("worker_stop_session");
@@ -1369,7 +1369,7 @@ describe("dictation controller", () => {
     await dictation.toggleRecording();
     await dictation.cancelTranscription();
 
-    app.answers.recording_begin = { id: "rec-2" };
+    app.answers.recording_begin = "rec-2";
     app.answers.worker_start_session = { session_id: "s-2" };
     const second = dictation.pressToTalkStart();
     await settle();
@@ -1401,7 +1401,7 @@ describe("dictation controller", () => {
     await dictation.cancelTranscription();
 
     config.model = DEFAULT_TRANSCRIPTION_MODEL;
-    app.answers.recording_begin = { id: "rec-2" };
+    app.answers.recording_begin = "rec-2";
     const second = dictation.pressToTalkStart();
     await settle();
     // The cancelled Live start opens only now, while the Standard one is starting.
@@ -1481,7 +1481,7 @@ describe("dictation controller", () => {
       await settle();
 
       app.stopHolding("worker_start_session");
-      app.answers.recording_begin = { id: "rec-2" };
+      app.answers.recording_begin = "rec-2";
       app.answers.worker_start_session = { session_id: "s-2" };
       await startRecording(dictation);
       mic.hear(BATCH, 5);
@@ -1499,7 +1499,7 @@ describe("dictation controller", () => {
       await dictation.cancelTranscription();
 
       app.stopHolding("worker_append_audio_chunk");
-      app.answers.recording_begin = { id: "rec-2" };
+      app.answers.recording_begin = "rec-2";
       app.answers.worker_start_session = { session_id: "s-2" };
       await startRecording(dictation);
       mic.hear(BATCH, 5);
@@ -1654,7 +1654,7 @@ describe("dictation controller", () => {
       expect(app.named("recording_finish")).toHaveLength(1);
 
       await dictation.cancelTranscription();
-      app.answers.recording_begin = { id: "rec-2" };
+      app.answers.recording_begin = "rec-2";
       app.answers.worker_start_session = { session_id: "s-3" };
       await startRecording(dictation);
       app.release("recording_finish");

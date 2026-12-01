@@ -79,7 +79,7 @@ async function answerLikeTheApp(command: string, args?: Record<string, unknown>)
   if (command === "app_get_settings") return savedSettings;
   if (command === "app_save_settings") return (savedSettings = { ...savedSettings, ...args });
   if (command === "get_foreground_app") return null;
-  if (dictating && command === "recording_begin") return { id: "rec-live" };
+  if (dictating && command === "recording_begin") return "rec-live";
   if (dictating && command === "worker_start_session") return { session_id: "session-live" };
   if (holdTranscription && command === "worker_start_session") return new Promise(() => {});
   if (holdPaste && command === "insert_final_text") {
