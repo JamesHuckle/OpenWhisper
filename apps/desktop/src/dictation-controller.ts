@@ -14,7 +14,7 @@ export type TranscriptEvent = { type: "partial" | "final" | "warning" | "error";
 export type WorkerSessionEvent = { session_id: string; event: TranscriptEvent; done?: boolean };
 // "starting" shows the listening pill the moment the shortcut is pressed,
 // while the microphone is still opening.
-export type WidgetState = "idle" | "starting" | "recording" | "transcribing" | "error";
+export type WidgetState = "idle" | "starting" | "recording" | "transcribing";
 
 /** The settings a dictation reads when it starts. */
 export type DictationSettings = {
@@ -222,36 +222,6 @@ export function createDictationController(deps: DictationDeps) {
     await invoke("worker_stop_session", { sessionId }).catch((error) => {
       log(`stop session failed=${errorMessage(error)}`);
     });
-  }
-
-  /**
-   * Transcribes a saved recording with a new Standard session; the app reads
-   * the file from disk, so the audio never loads into this window. `current`
-   * says whether the caller's operation (and, given one, its session) is
-   * still the controller's; once it is not, a cancel or the session's own
-   * end already tidied up.
-   */
-  async function transcribeSavedRecording(
-    recordingId: string,
-    current: (sessionId?: string) => boolean,
-  ) {
-    const sessionId = await startStandardSession();
-    if (!current()) {
-      // Cancelled while the session was starting; the cancel already tidied up.
-      await stopSession(sessionId);
-      return;
-    }
-    currentSessionId = sessionId;
-    liveTranscript = "";
-    try {
-      await invoke("worker_finalize_session_audio", { recordingId, sessionId });
-    } catch (error) {
-      // Its failure is expected once the session is no longer this operation's.
-      if (!current(sessionId)) return;
-      // The app keeps the session until it is stopped when this fails before using it.
-      await stopSession(sessionId);
-      throw error;
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -690,12 +660,13 @@ export function createDictationController(deps: DictationDeps) {
     await failAndReset(error, () => op === operationId);
   }
 
+  // Transcribes a saved recording with a new Standard session; the app reads
+  // the file from disk, so the audio never loads into this window.
   async function transcribeStoredAudio(recordingId: string, op: number) {
     deps.clearNotice();
     currentRecordingId = recordingId;
     lastFailedRecordingId = null;
     shouldPasteFinalTranscript = false;
-    liveTranscript = "";
     targetWriteQueue = Promise.resolve();
     setState("transcribing");
     storedAudioStarting = false;
@@ -703,10 +674,24 @@ export function createDictationController(deps: DictationDeps) {
 
     // Saved audio is always transcribed with Standard, so no Live
     // connection is opened even when Live is selected.
-    await transcribeSavedRecording(
-      recordingId,
-      (sessionId) => op === operationId && (!sessionId || currentSessionId === sessionId),
-    );
+    const sessionId = await startStandardSession();
+    if (op !== operationId) {
+      // Cancelled while the session was starting; the cancel already tidied up.
+      await stopSession(sessionId);
+      return;
+    }
+    currentSessionId = sessionId;
+    liveTranscript = "";
+    try {
+      await invoke("worker_finalize_session_audio", { recordingId, sessionId });
+    } catch (error) {
+      // Its failure is expected once the session is no longer this operation's:
+      // a cancel or the session's own end already tidied up.
+      if (op !== operationId || currentSessionId !== sessionId) return;
+      // The app keeps the session until it is stopped when this fails before using it.
+      await stopSession(sessionId);
+      throw error;
+    }
   }
 
   function cleanup() {
