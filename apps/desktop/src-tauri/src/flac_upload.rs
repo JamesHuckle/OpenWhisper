@@ -124,6 +124,39 @@ mod tests {
         assert_eq!(decoded, original);
     }
 
+    /// The FLAC of `samples` held in memory whole, with the app's settings.
+    fn encode_all_samples_at_once(samples: &[i16], channels: u16) -> Vec<u8> {
+        let samples: Vec<i32> = samples.iter().copied().map(i32::from).collect();
+        let source =
+            flacenc::source::MemSource::from_samples(&samples, channels.into(), 16, 24_000);
+        let config = flacenc::config::Encoder::default().into_verified().unwrap();
+        let stream = flacenc::encode_with_fixed_block_size(&config, source, 4096).unwrap();
+        let mut sink = ByteSink::new();
+        stream.write(&mut sink).unwrap();
+        sink.into_inner()
+    }
+
+    #[test]
+    fn the_flac_is_the_same_bytes_as_encoding_all_samples_at_once() {
+        for channels in [1, 2, 6] {
+            // No audio, one frame, around one FLAC block, whole blocks and a
+            // short last block.
+            for frames in [0, 1, 4_095, 4_096, 4_097, 3 * 4_096, 24_000] {
+                let mut original = samples(usize::from(channels) * frames);
+                for (sample, extreme) in original.iter_mut().zip([i16::MIN, i16::MAX, -1]) {
+                    *sample = extreme;
+                }
+                let (wav, format) = wav(&original, channels);
+
+                assert!(
+                    encode_pcm16(&wav, &format).unwrap()
+                        == encode_all_samples_at_once(&original, channels),
+                    "{channels} channels of {frames} frames"
+                );
+            }
+        }
+    }
+
     #[test]
     fn only_16_bit_audio_is_encoded() {
         let (wav, format) = wav(&samples(1_000), 1);
