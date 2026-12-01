@@ -29,7 +29,6 @@ class OpenAiRequestFactoryTest {
         val request = factory().create(
             apiKey = "sk-test-secret",
             audio = UploadAudio.bytes("dictation.flac", OpenAiRequestFactory.FLAC_MIME_TYPE, audio),
-            model = "gpt-transcribe",
         )
 
         assertEquals("https://api.openai.com/v1/audio/transcriptions", request.url)

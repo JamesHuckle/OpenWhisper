@@ -123,7 +123,6 @@ class OpenAiRequestFactory(
     fun create(
         apiKey: String,
         audio: UploadAudio,
-        model: String = MODEL,
         prompt: String = "",
     ): TranscriptionHttpRequest {
         require(apiKey.isNotBlank()) { "API key is required" }
@@ -132,7 +131,7 @@ class OpenAiRequestFactory(
         val head = buildString {
             append("--$boundary\r\n")
             append("Content-Disposition: form-data; name=\"model\"\r\n\r\n")
-            append(model)
+            append(MODEL)
             append("\r\n")
             if (prompt.isNotBlank()) {
                 append("--$boundary\r\n")
