@@ -31,7 +31,7 @@ use crate::transcriber::{
     DEFAULT_POLISH_REASONING_EFFORT,
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
@@ -43,8 +43,8 @@ pub const SESSION_EVENT: &str = "worker-session-event";
 /// A Live session moves to a new Realtime connection after this much audio
 /// (25 minutes), before the service's session limit.
 pub const LIVE_ROTATE_BYTES: u64 = MICROPHONE_SAMPLE_RATE as u64 * 2 * 25 * 60;
-/// Shorter prompt fragments are too common to remove from an error message
-/// without mangling it.
+/// A shorter prompt is too common to remove from an error message without
+/// mangling it.
 const MIN_REDACT_CHARS: usize = 4;
 /// How long one Live audio chunk may take to send. A connection whose peer
 /// stops reading is closed after this, so later chunks and the stop fail
@@ -156,20 +156,15 @@ fn unknown_session() -> String {
     bad_request("Unknown session_id")
 }
 
-/// Removes the user's prompts from an error message before it is shown or
-/// logged. Errors can quote the request they came from; the prompts are the
+/// Removes the user's prompt from an error message before it is shown or
+/// logged. Errors can quote the request they came from; the prompt is the
 /// user's own words and must not reach notices, logs or bug reports.
-fn without_private_text(message: &str, private: &[&str]) -> String {
-    let values: BTreeSet<&str> = private.iter().map(|value| value.trim()).collect();
-    let mut values: Vec<&str> = values.into_iter().collect();
-    values.sort_by_key(|value| std::cmp::Reverse(value.chars().count()));
-    let mut message = message.to_string();
-    for value in values {
-        if value.chars().count() >= MIN_REDACT_CHARS {
-            message = message.replace(value, "[redacted]");
-        }
+fn without_prompt(message: &str, prompt: &str) -> String {
+    let prompt = prompt.trim();
+    if prompt.chars().count() < MIN_REDACT_CHARS {
+        return message.to_string();
     }
-    message
+    message.replace(prompt, "[redacted]")
 }
 
 impl Sessions {
@@ -492,7 +487,7 @@ impl Sessions {
                 return self.finish_without_audio(session, &reason)
             }
             Err(NoTranscript::Failed(error)) => {
-                let message = without_private_text(&error, &[&session.prompt]);
+                let message = without_prompt(&error, &session.prompt);
                 let message = message.trim();
                 self.emit(
                     session,
@@ -637,7 +632,7 @@ impl Sessions {
         };
         match (live, saved) {
             (Err(error), Some(saved)) => {
-                let error = without_private_text(&error, &[&session.prompt]);
+                let error = without_prompt(&error, &session.prompt);
                 debug_log_line(
                     "transcriber",
                     &format!(
@@ -1774,24 +1769,25 @@ mod tests {
     }
 
     #[test]
-    fn private_text_is_removed_from_errors() {
-        assert_eq!(
-            without_private_text(
-                "bad prompt: Glossary: Zoon and Zoon",
-                &["  Glossary: Zoon ", "Zoon"]
-            ),
-            "bad prompt: [redacted] and [redacted]"
-        );
+    fn the_prompt_is_removed_from_errors() {
         for (message, prompt, shown) in [
             // The spaces around a prompt are not part of it.
-            ("bad prompt: Glossary: Zoon!", "  Glossary: Zoon ", "bad prompt: [redacted]!"),
-            ("Zoon and Zoon", "Zoon", "[redacted] and [redacted]"),
+            (
+                "bad prompt: Glossary: Zoon and Zoon",
+                "  Glossary: Zoon ",
+                "bad prompt: [redacted] and Zoon",
+            ),
+            (
+                "bad prompt: Glossary: Zoon and Zoon",
+                "Zoon",
+                "bad prompt: Glossary: [redacted] and [redacted]",
+            ),
             ("an error", "an", "an error"),
             // Four characters, not bytes, are the shortest removed.
             ("an éèê error", " éèê ", "an éèê error"),
             ("an error", "", "an error"),
         ] {
-            assert_eq!(without_private_text(message, &[prompt]), shown);
+            assert_eq!(without_prompt(message, prompt), shown);
         }
     }
 }
