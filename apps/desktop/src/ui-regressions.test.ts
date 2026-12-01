@@ -25,7 +25,6 @@ describe("desktop regression guards", () => {
     const expanded = [
       rule('#widget[data-expanded="true"] .widget-surface'),
       rule('#widget[data-expanded="true"][data-menu-open="true"] .widget-surface'),
-      rule('[data-state="recording"] .widget-surface'),
     ];
 
     expect(collapsed).toMatch(/background: transparent;[\s\S]*box-shadow: none;/);

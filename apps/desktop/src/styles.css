@@ -7,7 +7,6 @@
   --accent-dim: rgba(56, 217, 150, 0.28);
   --surface: rgba(13, 16, 22, 0.94);
   --surface-solid: #0d1016;
-  --surface-soft: rgba(255, 255, 255, 0.06);
   --border: rgba(255, 255, 255, 0.08);
   --text: #f4f7fb;
   --text-muted: #92a0b7;
@@ -179,7 +178,6 @@ body {
 
 /* Collapsed: outline-only pill with a fully transparent interior */
 #widget[data-expanded="false"] .widget-surface {
-  inset: 0;
   border: 1px solid rgba(120, 126, 136, 0.9);
   background: transparent;
   box-shadow: none;
@@ -187,7 +185,6 @@ body {
 
 /* Expanded: full bar */
 #widget[data-expanded="true"] .widget-surface {
-  inset: 0;
   border: 1px solid rgba(255, 255, 255, 0.07);
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.01)),
@@ -229,12 +226,6 @@ body {
 #widget[data-state="transcribing"] .stop-btn {
   opacity: 1;
   pointer-events: auto;
-}
-
-#widget[data-state="recording"] .mic-btn,
-#widget[data-state="transcribing"] .mic-btn {
-  opacity: 0;
-  pointer-events: none;
 }
 
 /* Real-time volume bars — Winamp-style, driven by mic frequency data */
@@ -298,11 +289,6 @@ body {
   display: block;
 }
 
-[data-state="idle"] .meter-idle-wave,
-#widget[data-state="recording"]:not([data-silent="true"]) .meter-idle-wave {
-  display: none;
-}
-
 #widget[data-expanded="true"][data-state="idle"] .meter,
 #widget[data-expanded="true"][data-state="transcribing"] .meter,
 #widget[data-expanded="true"][data-state="recording"] .meter {
@@ -328,27 +314,10 @@ body {
   display: block;
 }
 
-[data-state="transcribing"] .meter-canvas {
-  display: none;
-}
-
-#widget[data-expanded="false"] .meter,
-#widget[data-expanded="false"] .stop-btn,
-#widget[data-expanded="false"] .mic-btn,
 #widget[data-expanded="false"] .record-control,
 #widget[data-expanded="false"] .dropdown-btn {
   opacity: 0;
   pointer-events: none;
-}
-
-[data-state="recording"] .widget-surface {
-  border-color: rgba(126, 240, 191, 0.22);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-
-[data-state="recording"] .meter,
-[data-state="transcribing"] .meter {
-  opacity: 1;
 }
 
 .record-control .icon-dots,
@@ -361,10 +330,6 @@ body {
 }
 
 [data-state="recording"] .record-control .icon-dots {
-  opacity: 0;
-}
-
-[data-state="recording"] .record-control .icon-spin {
   opacity: 0;
 }
 
@@ -417,12 +382,6 @@ body {
   pointer-events: auto;
 }
 
-#widget[data-expanded="true"][data-state="idle"][data-hovered="true"] .mic-btn,
-#widget[data-expanded="true"][data-menu-open="true"][data-state="idle"] .mic-btn {
-  opacity: 1;
-  pointer-events: auto;
-}
-
 .record-control {
   position: absolute;
   top: 50%;
@@ -449,7 +408,6 @@ body {
 }
 
 #widget[data-expanded="true"] .record-control {
-  left: 50%;
   opacity: 0.7;
 }
 
@@ -458,12 +416,6 @@ body {
   opacity: 1;
   color: rgba(255, 255, 255, 0.8);
 }
-
-#widget[data-state="recording"] .record-control,
-#widget[data-state="transcribing"] .record-control {
-  cursor: pointer;
-}
-
 
 .dropdown-btn {
   position: absolute;
@@ -1043,11 +995,6 @@ body {
 
 .menu-section-inline {
   padding: 0;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-muted);
 }
 
 .toggle-switch {
