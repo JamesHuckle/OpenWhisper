@@ -58,6 +58,24 @@ class EditorInsertionPlannerTest {
     }
 
     @Test
+    fun replacesASelectionMadeBackwards() {
+        assertEquals(
+            InsertionPlan.SetText("Hello new world", cursor = 9),
+            planner.plan(EditorSnapshot("Hello old world", 9, 6), "new"),
+        )
+    }
+
+    @Test
+    fun appendsWhenOnlyOneEndOfTheSelectionIsInTheText() {
+        listOf(0 to 3, -1 to 1, 3 to 0, 1 to -1).forEach { (start, end) ->
+            assertEquals(
+                InsertionPlan.SetText("Hi there", cursor = 8),
+                planner.plan(EditorSnapshot("Hi", start, end), "there"),
+            )
+        }
+    }
+
+    @Test
     fun emptyTranscriptsAreNoOps() {
         val result = planner.plan(EditorSnapshot("Hello", 5, 5), "  ")
         assertTrue(result is InsertionPlan.NoOp)

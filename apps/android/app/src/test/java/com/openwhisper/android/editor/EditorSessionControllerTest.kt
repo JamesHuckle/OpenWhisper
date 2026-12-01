@@ -265,6 +265,25 @@ class EditorSessionControllerTest {
         assertNull(password.setTextValue)
     }
 
+    @Test
+    fun commitsABlankTranscriptWithoutWriting() {
+        val node = FakeEditableNode("node", EditorSnapshot("Hi", 2, 2))
+        accessibilityEditor = node
+        val accessibilitySession = requireNotNull(controller.begin())
+        assertEquals(EditorCommitResult.Committed, controller.commit(accessibilitySession, "  "))
+        assertNull(node.setTextValue)
+        assertNull(node.selectionValue)
+
+        accessibilityEditor = null
+        assertEquals(EditorCommitResult.FocusChanged, controller.commit(accessibilitySession, "  "))
+
+        val input = FakeInputConnectionEditor("input", EditorSnapshot("Hi", 2, 2))
+        inputConnectionEditor = input
+        val inputSession = requireNotNull(controller.begin())
+        assertEquals(EditorCommitResult.Committed, controller.commit(inputSession, ""))
+        assertNull(input.committedText)
+    }
+
     // Choosing the channel
 
     @Test
