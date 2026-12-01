@@ -205,6 +205,12 @@ async function startRecording(dictation: ReturnType<typeof setup>["dictation"]) 
   expect(dictation.state).toBe("recording");
 }
 
+function liveAudioSent(app: ReturnType<typeof setup>["app"]) {
+  return app
+    .named("worker_append_audio_chunk")
+    .map((call) => `${call.headers!["session-id"]}:${new Uint8Array(call.args as ArrayBuffer)[0]}`);
+}
+
 describe("dictation controller", () => {
   it("shows the listening pill before anything is awaited", () => {
     const { app, dictation, states } = setup();
@@ -392,6 +398,19 @@ describe("dictation controller", () => {
       },
     ]);
     expect(app.named("recording_transcribe")).toEqual([]);
+  });
+
+  it("finalizes the development smoke run, which saves no recording, with only its session", async () => {
+    const { app, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
+    app.answers.worker_start_session = { session_id: "s-1", live: true };
+
+    await dictation.runRealtimeSmoke([btoa("\x01"), btoa("\x02")], 0);
+
+    expect(liveAudioSent(app)).toEqual(["s-1:1", "s-1:2"]);
+    expect(app.named("worker_finalize_session_audio").map((call) => call.args)).toEqual([
+      { sessionId: "s-1" },
+    ]);
+    expect(dictation.state).toBe("transcribing");
   });
 
   it("types Live pieces into the field until the app stops typing", async () => {
@@ -1455,12 +1474,6 @@ describe("dictation controller", () => {
   });
 
   describe("two Live recordings in a row", () => {
-    function liveAudioSent(app: ReturnType<typeof setup>["app"]) {
-      return app
-        .named("worker_append_audio_chunk")
-        .map((call) => `${call.headers!["session-id"]}:${new Uint8Array(call.args as ArrayBuffer)[0]}`);
-    }
-
     it("never sends audio held for a cancelled recording's session to the next one", async () => {
       const { app, mic, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
       app.hold("worker_start_session");
