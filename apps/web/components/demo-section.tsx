@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { MicIcon } from "./icons";
 import { PillWave } from "./pill-wave";
+import { SectionHeading } from "./section-heading";
 import { useMicStream } from "./use-mic-stream";
 
 const DEMO_APPS = [
@@ -87,14 +88,10 @@ export function DemoSection() {
   return (
     <section id="demo" className="relative px-6 py-32">
       <div className="mx-auto max-w-5xl">
-        <div className="mb-16 text-center">
-          <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
-            See it in action
-          </h2>
-          <p className="mt-4 text-lg text-text-muted">
-            Works with every app on your desktop. No plugins, no extensions.
-          </p>
-        </div>
+        <SectionHeading
+          title="See it in action"
+          text="Works with every app on your desktop. No plugins, no extensions."
+        />
 
         {/* App selector */}
         <div className="mb-8 flex flex-wrap items-center justify-center gap-3">

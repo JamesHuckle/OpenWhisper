@@ -1,11 +1,12 @@
 import { APPS } from "@/lib/apps";
 import { AppIcon } from "./app-icon";
+import { DividerGlow } from "./divider-glow";
 
 /** The three apps together, on OpenWhisper's page. */
 export function Family() {
   return (
     <section id="apps" className="relative px-6 py-28">
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-accent/30 to-transparent" />
+      <DividerGlow />
       <div className="mx-auto max-w-5xl">
         <div className="mb-14 text-center">
           <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">{APPS.map((a) => a.verb).join(" · ")}</h2>

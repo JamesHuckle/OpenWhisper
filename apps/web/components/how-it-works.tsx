@@ -1,4 +1,5 @@
 import { KeyboardIcon, MicIcon, ZapIcon } from "./icons";
+import { SectionHeading } from "./section-heading";
 
 const STEPS = [
   {
@@ -28,14 +29,10 @@ export function HowItWorks() {
   return (
     <section id="how-it-works" className="relative px-6 py-32">
       <div className="mx-auto max-w-5xl">
-        <div className="mb-16 text-center">
-          <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
-            Three seconds to start
-          </h2>
-          <p className="mt-4 text-lg text-text-muted">
-            No setup, no learning curve. It just works.
-          </p>
-        </div>
+        <SectionHeading
+          title="Three seconds to start"
+          text="No setup, no learning curve. It just works."
+        />
 
         <div className="grid gap-8 md:grid-cols-3">
           {STEPS.map((step, i) => (

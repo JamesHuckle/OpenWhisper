@@ -1,4 +1,6 @@
+import { DividerGlow } from "./divider-glow";
 import { ZapIcon, GlobeIcon, LockIcon, MicIcon } from "./icons";
+import { SectionHeading } from "./section-heading";
 
 const FEATURES = [
   {
@@ -30,18 +32,13 @@ const FEATURES = [
 export function Features() {
   return (
     <section id="features" className="relative px-6 py-32">
-      {/* Divider glow */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-accent/30 to-transparent" />
+      <DividerGlow />
 
       <div className="mx-auto max-w-5xl">
-        <div className="mb-16 text-center">
-          <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
-            Built for speed and simplicity
-          </h2>
-          <p className="mt-4 text-lg text-text-muted">
-            No bloat, no complexity. Just voice-to-text that works.
-          </p>
-        </div>
+        <SectionHeading
+          title="Built for speed and simplicity"
+          text="No bloat, no complexity. Just voice-to-text that works."
+        />
 
         <div className="grid gap-6 sm:grid-cols-2">
           {FEATURES.map((feature) => (
