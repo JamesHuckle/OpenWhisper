@@ -282,6 +282,21 @@ mod tests {
     }
 
     #[test]
+    fn audio_is_silent_until_a_sample_reaches_the_silence_level() {
+        let level = rules().silent_pcm_peak as i16;
+        // Two whole blocks and a short one, all just too quiet.
+        let quiet = (level - 1).to_le_bytes().repeat(PCM_SCAN_BYTES + 1);
+        assert!(pcm_is_silent(&mut quiet.as_slice()).unwrap());
+        assert!(pcm_is_silent(&mut [].as_slice()).unwrap());
+        // One sample in the first, second or short last block is enough.
+        for start in [0, PCM_SCAN_BYTES, 2 * PCM_SCAN_BYTES] {
+            let mut loud = quiet.clone();
+            loud[start..start + 2].copy_from_slice(&(-level).to_le_bytes());
+            assert!(!pcm_is_silent(&mut loud.as_slice()).unwrap());
+        }
+    }
+
+    #[test]
     fn the_next_part_quotes_the_end_of_the_last_part_with_text() {
         let long = "é".repeat(PREVIOUS_PART_CHARS + 5);
         assert_eq!(

@@ -1782,6 +1782,16 @@ mod tests {
             ),
             "bad prompt: [redacted] and [redacted]"
         );
-        assert_eq!(without_private_text("an error", &["an"]), "an error");
+        for (message, prompt, shown) in [
+            // The spaces around a prompt are not part of it.
+            ("bad prompt: Glossary: Zoon!", "  Glossary: Zoon ", "bad prompt: [redacted]!"),
+            ("Zoon and Zoon", "Zoon", "[redacted] and [redacted]"),
+            ("an error", "an", "an error"),
+            // Four characters, not bytes, are the shortest removed.
+            ("an éèê error", " éèê ", "an éèê error"),
+            ("an error", "", "an error"),
+        ] {
+            assert_eq!(without_private_text(message, &[prompt]), shown);
+        }
     }
 }
