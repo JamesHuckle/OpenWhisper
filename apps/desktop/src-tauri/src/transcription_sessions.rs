@@ -118,8 +118,9 @@ struct SessionState {
     /// kept here.
     audio_bytes: u64,
     peak: i32,
-    /// A chunk could not be sent, so the Live text misses some audio.
-    audio_lost: bool,
+    /// Chunks accepted but not sent. Once finalizing holds `sending`, any left
+    /// could not be sent in time, so the Live text misses some audio.
+    unsent_chunks: u64,
 }
 
 #[derive(Default)]
@@ -352,12 +353,9 @@ impl Sessions {
             }
             state.audio_bytes += chunk.len() as u64;
             state.peak = state.peak.max(pcm_peak(chunk));
+            state.unsent_chunks += 1;
         }
-        let sent = self.send_chunk(&session, chunk).await;
-        if sent.is_err() {
-            lock(&session.state).audio_lost = true;
-        }
-        sent
+        self.send_chunk(&session, chunk).await
     }
 
     /// Sends one chunk on the current Live connection, first moving to a new
@@ -387,6 +385,8 @@ impl Sessions {
             Some(Ok(sent)) => sent.map_err(|error| format!("internal_error: {error}"))?,
         }
         progress.stream_bytes += chunk.len() as u64;
+        // While `sending` is still held, so finalizing sees it.
+        lock(&session.state).unsent_chunks -= 1;
         Ok(())
     }
 
@@ -572,7 +572,7 @@ impl Sessions {
             (
                 state.audio_bytes,
                 state.peak,
-                audio_lost || state.audio_lost,
+                audio_lost || state.unsent_chunks > 0,
             )
         };
         if audio_lost {
@@ -1426,6 +1426,39 @@ mod tests {
 
         h.sessions
             .finalize(&id, live_with(path, true))
+            .await
+            .unwrap();
+
+        assert_eq!(h.events(), [("final".into(), DICTATED.into(), true)]);
+        assert!(!realtime.event_types()[0]
+            .iter()
+            .any(|kind| kind == "input_audio_buffer.commit"));
+    }
+
+    #[tokio::test]
+    async fn an_accepted_chunk_that_was_never_sent_is_transcribed_with_standard_without_a_commit() {
+        let realtime = RealtimeServer::start(vec![Script {
+            on_commit: vec![completed("Only part of it.")],
+            ..Script::default()
+        }])
+        .await;
+        let server = TestServer::start(vec![Reply::transcript(DICTATED)]).await;
+        let mut h = harness(&realtime.base_url);
+        let id = h.live_session(&server).await;
+        h.sessions.append(&id, &tone(0.5, 6_000)).await.unwrap();
+        // Accepted, but still waiting its turn to send when finalizing starts.
+        let session = h.sessions.session(&id).unwrap();
+        let sending = session.sending.lock().await;
+        let chunk = tone(0.5, 6_000);
+        let waiting = h.sessions.append(&id, &chunk);
+        assert!(tokio::time::timeout(Duration::from_millis(20), waiting)
+            .await
+            .is_err());
+        drop(sending);
+        let path = h.wav(1.0, 6_000);
+
+        h.sessions
+            .finalize(&id, live_with(path, false))
             .await
             .unwrap();
 
