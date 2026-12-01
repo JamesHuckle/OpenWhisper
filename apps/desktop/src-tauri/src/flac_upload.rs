@@ -11,8 +11,8 @@ use crate::recording_store::WAV_HEADER_BYTES;
 use crate::wav_file::WavFormat;
 use flacenc::bitsink::ByteSink;
 use flacenc::component::BitRepr;
-use flacenc::error::Verify;
-use flacenc::source::MemSource;
+use flacenc::error::{SourceError, Verify};
+use flacenc::source::{Fill, Source};
 use std::io;
 
 pub const MIME_TYPE: &str = "audio/flac";
@@ -30,18 +30,11 @@ pub fn encode_pcm16(wav: &[u8], format: &WavFormat) -> io::Result<Vec<u8>> {
             "Not a 16-bit PCM WAV file",
         ));
     }
-    let pcm = wav.get(WAV_HEADER_BYTES as usize..).unwrap_or_default();
-    let samples: Vec<i32> = pcm
-        .chunks_exact(2)
-        .map(|sample| i32::from(i16::from_le_bytes([sample[0], sample[1]])))
-        .collect();
-    let source = MemSource::from_samples(
-        &samples,
-        usize::from(format.channels),
-        BITS_PER_SAMPLE,
-        format.sample_rate as usize,
-    );
-    drop(samples);
+    let source = PcmSource {
+        pcm: wav.get(WAV_HEADER_BYTES as usize..).unwrap_or_default(),
+        format,
+        frames_read: 0,
+    };
     let config = flacenc::config::Encoder::default()
         .into_verified()
         .map_err(|(_, error)| encode_error(error))?;
@@ -50,6 +43,51 @@ pub fn encode_pcm16(wav: &[u8], format: &WavFormat) -> io::Result<Vec<u8>> {
     let mut sink = ByteSink::new();
     stream.write(&mut sink).map_err(encode_error)?;
     Ok(sink.into_inner())
+}
+
+/// Gives the encoder the 16-bit audio one FLAC block at a time, so a part is
+/// never held in memory a second time as the encoder's wider samples.
+struct PcmSource<'a> {
+    pcm: &'a [u8],
+    format: &'a WavFormat,
+    frames_read: usize,
+}
+
+impl PcmSource<'_> {
+    fn frame_count(&self) -> usize {
+        self.pcm.len() / self.format.frame_bytes() as usize
+    }
+}
+
+impl Source for PcmSource<'_> {
+    fn channels(&self) -> usize {
+        usize::from(self.format.channels)
+    }
+
+    fn bits_per_sample(&self) -> usize {
+        BITS_PER_SAMPLE
+    }
+
+    fn sample_rate(&self) -> usize {
+        self.format.sample_rate as usize
+    }
+
+    fn read_samples<F: Fill>(
+        &mut self,
+        block_size: usize,
+        dest: &mut F,
+    ) -> Result<usize, SourceError> {
+        let frame_bytes = self.format.frame_bytes() as usize;
+        let frames = block_size.min(self.frame_count() - self.frames_read);
+        let block = &self.pcm[self.frames_read * frame_bytes..][..frames * frame_bytes];
+        dest.fill_le_bytes(block, usize::from(self.format.sample_width))?;
+        self.frames_read += frames;
+        Ok(frames)
+    }
+
+    fn len_hint(&self) -> Option<usize> {
+        Some(self.frame_count())
+    }
 }
 
 fn encode_error(error: impl std::fmt::Display) -> io::Error {
