@@ -11,22 +11,17 @@ const inter = Inter({
   variable: "--font-inter",
 });
 
-export const metadata: Metadata = {
+const socialPreview = {
   title: "OpenWhisper — Voice to text, everywhere",
   description:
-    "A tiny floating microphone that transcribes your speech in real-time and pastes it into any app. Press Win+S to start, Enter to finish. Powered by OpenAI.",
-  openGraph: {
-    title: "OpenWhisper — Voice to text, everywhere",
-    description:
-      "A tiny floating microphone that transcribes your speech in real-time and pastes it into any app.",
-    type: "website",
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: "OpenWhisper — Voice to text, everywhere",
-    description:
-      "A tiny floating microphone that transcribes your speech in real-time and pastes it into any app.",
-  },
+    "A tiny floating microphone that transcribes your speech in real-time and pastes it into any app.",
+};
+
+export const metadata: Metadata = {
+  title: socialPreview.title,
+  description: `${socialPreview.description} Hold Ctrl+Space to record, release to finish. Powered by OpenAI.`,
+  openGraph: { ...socialPreview, type: "website" },
+  twitter: { ...socialPreview, card: "summary_large_image" },
 };
 
 export default function RootLayout({

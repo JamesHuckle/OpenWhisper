@@ -223,3 +223,8 @@ test("the page title and the social previews share one title, and the previews a
   assert.deepEqual(metadata.openGraph, { title, description, type: "website" });
   assert.deepEqual(metadata.twitter, { title, description, card: "summary_large_image" });
 });
+
+test("the search description gives the shortcut the Windows app listens for", () => {
+  assert.match(metadata.description, /Hold Ctrl\+Space to record, release to finish\./);
+  assert.doesNotMatch(metadata.description, /Win\+S|Enter/);
+});
