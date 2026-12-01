@@ -832,6 +832,17 @@ mod tests {
         }
     }
 
+    /// Waits until `server` has received `count` requests; fails if they never come.
+    async fn wait_for_requests(server: &TestServer, count: usize) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while server.received().len() < count {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the request was not sent");
+    }
+
     fn tone(seconds: f64, amplitude: i16) -> Vec<u8> {
         let samples = (seconds * 24_000.0) as usize;
         (0..samples)
@@ -1057,9 +1068,7 @@ mod tests {
                 .finalize(&finalize_id, FinalizeAudio::Saved(saved_wav(path)))
                 .await
         });
-        while server.received().is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_for_requests(&server, 1).await;
 
         let started = Instant::now();
         h.sessions.stop(&id).unwrap();
@@ -1092,9 +1101,7 @@ mod tests {
                 .finalize(&finalize_id, FinalizeAudio::Saved(saved_wav(path)))
                 .await
         });
-        while server.received().len() < 2 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_for_requests(&server, 2).await;
 
         h.sessions.stop(&id).unwrap();
 
@@ -1553,9 +1560,7 @@ mod tests {
                 .finalize(&finalize_id, live_with(path, false))
                 .await
         });
-        while server.received().is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_for_requests(&server, 1).await;
 
         let started = Instant::now();
         h.sessions.stop(&id).unwrap();
