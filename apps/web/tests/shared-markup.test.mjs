@@ -12,6 +12,11 @@ const Hero = await load("components/hero.tsx", "Hero");
 const CTASection = await load("components/cta-section.tsx", "CTASection");
 const FloatingMic = await load("components/floating-mic.tsx", "FloatingMic");
 const DemoSection = await load("components/demo-section.tsx", "DemoSection");
+const HowItWorks = await load("components/how-it-works.tsx", "HowItWorks");
+const Features = await load("components/features.tsx", "Features");
+const Family = await load("components/family.tsx", "Family");
+const icons = await import("../components/icons.tsx");
+const { metadata } = await import("../app/layout.tsx");
 const AppIcon = await load("components/app-icon.tsx", "AppIcon");
 const OpenProofPage = await load("app/openproof/page.tsx", "default");
 const ZoonMeetingsPage = await load("app/zoon-meetings/page.tsx", "default");
@@ -163,3 +168,58 @@ for (const [page, id, title, subtitle] of [
     assert.match(html, /<\/footer>$/);
   });
 }
+
+for (const [name, strokeWidth, shapes] of [
+  ["MicIcon", 1.5, '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" x2="12" y1="19" y2="22"></line>'],
+  ["DownloadIcon", 2, '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" x2="12" y1="15" y2="3"></line>'],
+  ["AndroidIcon", 1.7, '<path d="m8 6-2-3M16 6l2-3"></path><path d="M5 10h14v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7Z"></path><path d="M7 10V9a5 5 0 0 1 10 0v1M8.5 7.5h.01M15.5 7.5h.01M8 19v2M16 19v2M3 11v5M21 11v5"></path>'],
+  ["KeyboardIcon", 1.5, '<rect x="2" y="4" width="20" height="16" rx="2"></rect><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"></path>'],
+  ["ZapIcon", 2, '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>'],
+  ["GlobeIcon", 1.5, '<circle cx="12" cy="12" r="10"></circle><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>'],
+  ["LockIcon", 1.5, '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path>'],
+]) {
+  test(`${name} draws its shapes in ${strokeWidth} px strokes of the text colour`, () => {
+    const svg = (className) =>
+      `<svg class="${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round">${shapes}</svg>`;
+    assert.equal(renderToStaticMarkup(createElement(icons[name], { className: "h-5 w-5" })), svg("h-5 w-5"));
+    assert.equal(renderToStaticMarkup(createElement(icons[name])), svg(""));
+  });
+}
+
+const sectionHeading = (wrapper, paragraph, title, text) =>
+  normalize(
+    `<div class="${wrapper}"><h2 class="text-3xl font-bold tracking-tight sm:text-4xl">${title}</h2><p class="${paragraph}">${text}</p></div>`,
+  );
+const DIVIDER_GLOW = normalize(
+  '<div class="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-accent/30 to-transparent"></div>',
+);
+const CENTERED = ["mb-16 text-center", "mt-4 text-lg text-text-muted"];
+
+for (const [name, component, glows, heading] of [
+  ["demo", DemoSection, 0, [...CENTERED, "See it in action", "Works with every app on your desktop. No plugins, no extensions."]],
+  ["how it works", HowItWorks, 0, [...CENTERED, "Three seconds to start", "No setup, no learning curve. It just works."]],
+  ["features", Features, 1, [...CENTERED, "Built for speed and simplicity", "No bloat, no complexity. Just voice-to-text that works."]],
+  ["family", Family, 1, ["mb-14 text-center", "mx-auto mt-4 max-w-xl text-lg text-text-muted", "Speak it · Record it · Proofread it", "Three small apps that work together."]],
+]) {
+  test(`the ${name} section opens with its heading${glows ? ", under a divider glow" : ""}`, () => {
+    const html = render(component);
+    const opening = `<div class="max-w-5xl mx-auto">${sectionHeading(...heading)}`;
+    assert.match(html, /^<section [^>]*>/);
+    assert.ok(html.replace(/^<section [^>]*>/, "").startsWith((glows ? DIVIDER_GLOW : "") + opening));
+    assert.equal(occurrences(html, DIVIDER_GLOW), glows);
+  });
+}
+
+test("the bottom section opens with the divider glow", () => {
+  const html = render(CTASection);
+  assert.ok(html.replace(/^<section [^>]*>/, "").startsWith(DIVIDER_GLOW));
+  assert.equal(occurrences(html, DIVIDER_GLOW), 1);
+});
+
+test("the page title and the social previews share one title, and the previews a short description", () => {
+  const title = "OpenWhisper — Voice to text, everywhere";
+  const description = "A tiny floating microphone that transcribes your speech in real-time and pastes it into any app.";
+  assert.equal(metadata.title, title);
+  assert.deepEqual(metadata.openGraph, { title, description, type: "website" });
+  assert.deepEqual(metadata.twitter, { title, description, card: "summary_large_image" });
+});
