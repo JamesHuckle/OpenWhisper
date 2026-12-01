@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 const SHARED_AUDIO_RULES_JSON: &str =
     include_str!("../../../../packages/protocol/audio-rules.json");
 
-/// How much PCM the silence check reads at a time.
+/// How much PCM the silence check scans at a time.
 const PCM_SCAN_BYTES: usize = 1024 * 1024;
 /// How much of the text before it a long recording's next part is prompted with.
 pub const PREVIOUS_PART_CHARS: usize = 1200;
@@ -61,18 +61,22 @@ pub fn pcm_peak(block: &[u8]) -> i32 {
         .unwrap_or(0)
 }
 
-/// True when the 16-bit samples from `source` never reach the silence level.
+/// True when the 16-bit samples in `pcm` never reach the silence level. The
+/// scan stops at the first block that does.
 ///
 /// The same check decides whether a whole recording is a muted microphone
 /// and whether one part of a long recording is worth uploading.
-pub fn pcm_is_silent(source: &mut impl Read) -> io::Result<bool> {
+pub fn pcm_is_silent(pcm: &[u8]) -> bool {
+    pcm.chunks(PCM_SCAN_BYTES)
+        .all(|block| pcm_peak(block) < rules().silent_pcm_peak)
+}
+
+/// [`pcm_is_silent`] for audio read from `source`, one block at a time.
+fn pcm_source_is_silent(source: &mut impl Read) -> io::Result<bool> {
     let mut block = vec![0_u8; PCM_SCAN_BYTES];
     loop {
         let filled = read_up_to(source, &mut block)?;
-        if filled == 0 {
-            return Ok(true);
-        }
-        if pcm_peak(&block[..filled]) >= rules().silent_pcm_peak {
+        if !pcm_is_silent(&block[..filled]) {
             return Ok(false);
         }
         if filled < block.len() {
@@ -162,7 +166,7 @@ pub fn no_speech_reason(path: &Path, mime_type: &str) -> Option<String> {
     }
     file.seek(SeekFrom::Start(format.data_offset)).ok()?;
     let mut audio = BufReader::new(file).take(format.data_bytes);
-    pcm_is_silent(&mut audio)
+    pcm_source_is_silent(&mut audio)
         .ok()?
         .then(|| "silent".to_string())
 }
@@ -286,13 +290,18 @@ mod tests {
         let level = rules().silent_pcm_peak as i16;
         // Two whole blocks and a short one, all just too quiet.
         let quiet = (level - 1).to_le_bytes().repeat(PCM_SCAN_BYTES + 1);
-        assert!(pcm_is_silent(&mut quiet.as_slice()).unwrap());
-        assert!(pcm_is_silent(&mut [].as_slice()).unwrap());
+        let silent = |pcm: &[u8]| {
+            let answer = pcm_is_silent(pcm);
+            assert_eq!(pcm_source_is_silent(&mut &pcm[..]).unwrap(), answer);
+            answer
+        };
+        assert!(silent(&quiet));
+        assert!(silent(&[]));
         // One sample in the first, second or short last block is enough.
         for start in [0, PCM_SCAN_BYTES, 2 * PCM_SCAN_BYTES] {
             let mut loud = quiet.clone();
             loud[start..start + 2].copy_from_slice(&(-level).to_le_bytes());
-            assert!(!pcm_is_silent(&mut loud.as_slice()).unwrap());
+            assert!(!silent(&loud));
         }
     }
 

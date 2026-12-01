@@ -246,7 +246,7 @@ impl<A: OpenAiApi> Transcriber<A> {
                     // the model answers it by repeating its prompt. It is
                     // saved as finished and empty, so a retry skips it too.
                     let text = if format.sample_width == 2
-                        && pcm_is_silent(&mut &wav[WAV_HEADER_BYTES as usize..])?
+                        && pcm_is_silent(&wav[WAV_HEADER_BYTES as usize..])
                     {
                         String::new()
                     } else {
