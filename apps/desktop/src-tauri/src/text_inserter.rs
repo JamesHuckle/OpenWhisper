@@ -13,9 +13,7 @@
 
 use openwhisper_core::overlay_geometry::cursor_entered_new_monitor;
 use crate::overlay_positioner;
-use openwhisper_core::paste_target::{
-    self, Blocked, FinalWrite, LiveWrite, Observation, WriteOutcome,
-};
+use openwhisper_core::paste_target::{self, Blocked, FinalWrite, Observation, WriteOutcome};
 use openwhisper_core::sync::lock;
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -292,27 +290,23 @@ pub fn type_live(text: &str) -> WriteOutcome {
         return WriteOutcome::Stopped(blocked);
     }
     let (observation, input_count) = observe(session);
-    match paste_target::decide_live(&observation, !session.draft.is_empty()) {
-        LiveWrite::Type => {
-            let typed = paste_target::typeable_text(text);
-            release_held_ctrl();
-            if !type_unicode(&typed) {
-                // The draft is unknown now, so it is never deleted; the
-                // final text is pasted after it.
-                session.live_stopped = Some(Blocked::InputRefused);
-                return WriteOutcome::Stopped(Blocked::InputRefused);
-            }
-            session.draft.push_str(&typed);
-            // Only input from before the check is accepted; anything
-            // pressed since then is seen at the next check.
-            session.input_seen = input_count;
-            WriteOutcome::Typed
-        }
-        LiveWrite::Stop(blocked) => {
-            session.live_stopped = Some(blocked);
-            WriteOutcome::Stopped(blocked)
-        }
+    if let Some(blocked) = paste_target::decide_live(&observation, !session.draft.is_empty()) {
+        session.live_stopped = Some(blocked);
+        return WriteOutcome::Stopped(blocked);
     }
+    let typed = paste_target::typeable_text(text);
+    release_held_ctrl();
+    if !type_unicode(&typed) {
+        // The draft is unknown now, so it is never deleted; the final text is
+        // pasted after it.
+        session.live_stopped = Some(Blocked::InputRefused);
+        return WriteOutcome::Stopped(Blocked::InputRefused);
+    }
+    session.draft.push_str(&typed);
+    // Only input from before the check is accepted; anything pressed since
+    // then is seen at the next check.
+    session.input_seen = input_count;
+    WriteOutcome::Typed
 }
 
 /// Write the final transcript and end the recording's target lock.

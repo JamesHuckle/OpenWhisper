@@ -62,14 +62,6 @@ pub enum WriteOutcome {
     Copied(Blocked),
 }
 
-/// What to do with one live piece of the transcript.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LiveWrite {
-    Type,
-    /// Stop live typing for the rest of this recording.
-    Stop(Blocked),
-}
-
 /// What to do with the final transcript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinalWrite {
@@ -97,20 +89,22 @@ fn blocked_for_target(obs: &Observation) -> Option<Blocked> {
     }
 }
 
+/// Why one live piece of the transcript may not be typed, which stops live
+/// typing for the rest of this recording, or None to type it.
+///
 /// Live pieces are typed only while nothing has disturbed the draft: the same
 /// field still has focus and, once text has been typed, the user has not
 /// pressed a key or clicked (which could move the cursor).
-pub fn decide_live(obs: &Observation, draft_written: bool) -> LiveWrite {
+pub fn decide_live(obs: &Observation, draft_written: bool) -> Option<Blocked> {
     if let Some(blocked) = blocked_for_target(obs) {
-        return LiveWrite::Stop(blocked);
+        Some(blocked)
+    } else if obs.same_field == Some(false) {
+        Some(Blocked::FieldChanged)
+    } else if draft_written && obs.user_input_since_write {
+        Some(Blocked::CursorMoved)
+    } else {
+        None
     }
-    if obs.same_field == Some(false) {
-        return LiveWrite::Stop(Blocked::FieldChanged);
-    }
-    if draft_written && obs.user_input_since_write {
-        return LiveWrite::Stop(Blocked::CursorMoved);
-    }
-    LiveWrite::Type
 }
 
 /// The live draft is deleted only when it is provably still where it was
@@ -168,13 +162,13 @@ mod tests {
 
     #[test]
     fn live_pieces_type_into_the_unchanged_field() {
-        assert_eq!(decide_live(&steady(), false), LiveWrite::Type);
-        assert_eq!(decide_live(&steady(), true), LiveWrite::Type);
+        assert_eq!(decide_live(&steady(), false), None);
+        assert_eq!(decide_live(&steady(), true), None);
         let unknown_field = Observation {
             same_field: None,
             ..steady()
         };
-        assert_eq!(decide_live(&unknown_field, true), LiveWrite::Type);
+        assert_eq!(decide_live(&unknown_field, true), None);
     }
 
     #[test]
@@ -183,26 +177,17 @@ mod tests {
             foreground_is_target: false,
             ..steady()
         };
-        assert_eq!(
-            decide_live(&other_window, true),
-            LiveWrite::Stop(Blocked::WindowChanged)
-        );
+        assert_eq!(decide_live(&other_window, true), Some(Blocked::WindowChanged));
         let closed = Observation {
             target_alive: false,
             ..steady()
         };
-        assert_eq!(
-            decide_live(&closed, false),
-            LiveWrite::Stop(Blocked::NoTarget)
-        );
+        assert_eq!(decide_live(&closed, false), Some(Blocked::NoTarget));
         let other_field = Observation {
             same_field: Some(false),
             ..steady()
         };
-        assert_eq!(
-            decide_live(&other_field, false),
-            LiveWrite::Stop(Blocked::FieldChanged)
-        );
+        assert_eq!(decide_live(&other_field, false), Some(Blocked::FieldChanged));
     }
 
     #[test]
@@ -211,13 +196,10 @@ mod tests {
             user_input_since_write: true,
             ..steady()
         };
-        assert_eq!(
-            decide_live(&moved, true),
-            LiveWrite::Stop(Blocked::CursorMoved)
-        );
+        assert_eq!(decide_live(&moved, true), Some(Blocked::CursorMoved));
         // Before the first piece there is no draft to protect: a click into
         // the field after starting the recording is fine.
-        assert_eq!(decide_live(&moved, false), LiveWrite::Type);
+        assert_eq!(decide_live(&moved, false), None);
     }
 
     #[test]
@@ -226,10 +208,7 @@ mod tests {
             is_password: true,
             ..steady()
         };
-        assert_eq!(
-            decide_live(&password, false),
-            LiveWrite::Stop(Blocked::PasswordField)
-        );
+        assert_eq!(decide_live(&password, false), Some(Blocked::PasswordField));
         assert_eq!(
             decide_final(&password, "", true, "secret words"),
             FinalWrite::Copy(Blocked::PasswordField)
@@ -242,10 +221,7 @@ mod tests {
             shortcut_modifier_held: true,
             ..steady()
         };
-        assert_eq!(
-            decide_live(&held, false),
-            LiveWrite::Stop(Blocked::ShortcutHeld)
-        );
+        assert_eq!(decide_live(&held, false), Some(Blocked::ShortcutHeld));
         assert_eq!(
             decide_final(&held, "draft", true, "final"),
             FinalWrite::Copy(Blocked::ShortcutHeld)
