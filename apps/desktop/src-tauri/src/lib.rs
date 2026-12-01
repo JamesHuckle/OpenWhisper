@@ -41,7 +41,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_log::{attach_logger, log::LevelFilter, RotationStrategy, Target, TargetKind};
 use tauri_plugin_opener::OpenerExt;
 use transcriber::SavedAudio;
-use transcription_sessions::{FinalizeAudio, SessionStart, Sessions, SESSION_EVENT};
+use transcription_sessions::{SessionStart, Sessions, SESSION_EVENT};
 
 /// How often the pill checks which monitor the cursor is on while it is
 /// moving to another one.
@@ -297,23 +297,6 @@ fn saved_recording(
     })
 }
 
-/// Transcribes a saved recording in a session. The result arrives as the
-/// session's final or error event.
-#[tauri::command]
-async fn recording_transcribe(
-    app_handle: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    recording_id: String,
-    session_id: String,
-) -> Result<(), String> {
-    let sessions = transcription(&state)?;
-    sessions
-        .finalize(&session_id, || {
-            saved_recording(&state, &app_handle, &recording_id).map(FinalizeAudio::Saved)
-        })
-        .await
-}
-
 #[tauri::command(async)]
 fn recording_finish(
     app_handle: AppHandle,
@@ -486,10 +469,11 @@ async fn worker_append_audio_chunk(
     transcription(&state)?.append(&session_id, &chunk).await
 }
 
-/// Finishes a Live session. Its saved recording is transcribed with Standard
-/// instead when the Live text cannot be had, such as when `live_audio_lost`
-/// says the window could not send every chunk. The development smoke run
-/// saves no recording, so it sends no `recording_id`.
+/// Finishes a session; the result arrives as its final or error event. A
+/// Standard session transcribes its saved recording. A Live one does so only
+/// when the Live text cannot be had, such as when `live_audio_lost` says the
+/// window could not send every chunk. The development smoke run saves no
+/// recording, so it sends no `recording_id`.
 #[tauri::command]
 async fn worker_finalize_session_audio(
     app_handle: AppHandle,
@@ -499,24 +483,11 @@ async fn worker_finalize_session_audio(
     live_audio_lost: Option<bool>,
 ) -> Result<(), String> {
     let sessions = transcription(&state)?;
-    // A recording that cannot be read leaves the Live text to stand alone;
-    // it fails when some of its audio was not sent.
-    let saved = || {
-        saved_recording(&state, &app_handle, &recording_id?)
-            .inspect_err(|error| {
-                debug_log_line(
-                    "transcriber",
-                    &format!("saved recording unavailable for Standard error={error}"),
-                )
-            })
-            .ok()
-    };
     sessions
-        .finalize(&session_id, || {
-            Ok(FinalizeAudio::Live {
-                saved: saved(),
-                audio_lost: live_audio_lost.unwrap_or(false),
-            })
+        .finalize(&session_id, live_audio_lost.unwrap_or(false), || {
+            recording_id
+                .map(|id| saved_recording(&state, &app_handle, &id))
+                .transpose()
         })
         .await
 }
@@ -1056,7 +1027,6 @@ pub fn run() {
             recording_begin,
             recording_append_chunk,
             recording_import,
-            recording_transcribe,
             recording_finish,
             recording_list,
             recording_open,

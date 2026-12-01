@@ -84,7 +84,7 @@ WhisperFlow is split into two runtime layers, in one process:
    date about once a second. Its `metadata.json` is written only when the
    recording starts and closes: meanwhile the recordings list reads its size
    from the WAV file. The shell saves "transcribing" as it closes the file to
-   transcribe it, or when an import or retry's `recording_transcribe` starts
+   transcribe it, or when an import or retry is finalized
    (`begin_transcription`), only once the session accepts the finalize, so a
    stopped or duplicate one never changes the saved status. At start-up, before the window can act, a recording an
    earlier run left "recording" (its header repaired) or "transcribing" is
@@ -97,19 +97,18 @@ WhisperFlow is split into two runtime layers, in one process:
    the end. Only Live sessions accept chunks. A Live session moves to a new
    connection every 25 minutes of audio and joins the text.
 4. The session pushes transcript updates and the final text as events.
-5. The shell finalizes the transcription. A Live session commits its audio
-   and waits for the text (`worker_finalize_session_audio`, given the
-   recording's id); a connection that closes without it is an error. When
-   the Live text cannot be had (a chunk could not be sent, which the page
+5. The shell finalizes the transcription (`worker_finalize_session_audio`,
+   given the recording's id) as the session's own mode needs. A Live session
+   commits its audio and waits for the text; a connection that closes
+   without it is an error. When the Live text cannot be had (a chunk could not be sent, which the page
    reports as `liveAudioLost`; the connection is gone; or finalizing fails),
    the shell transcribes the saved recording once with the Standard model in
    the same session, and that final text is pasted over the Live draft. A
    Live session whose audio was not all sent checks the file for speech, not
    the bytes it was sent. The development smoke run saves no recording, so it
    has no fallback. For standard transcription the shell
-   closes the WAV file and the transcriber reads it from disk in parts
-   (`recording_transcribe`), each part a fixed byte range that fits one
-   upload as WAV, one request each; a long recording's later parts are
+   closes the WAV file and the transcriber reads it from disk in parts, each
+   part a fixed byte range that fits one upload as WAV, one request each; a long recording's later parts are
    prompted with the text before them. For a microphone recording each part
    is encoded in memory as lossless FLAC just before it is sent
    (`src-tauri/src/flac_upload.rs`, about half the bytes for speech). The log
@@ -139,7 +138,7 @@ One-way data flow rule:
 
 ## Session commands and events
 
-The window calls five commands; they kept the names they had when a Python
+The window calls four commands; they kept the names they had when a Python
 worker did the work:
 
 - `worker_start_session { standardOnly? }` returns `{ session_id, live }`,
@@ -148,10 +147,9 @@ worker did the work:
 - `worker_append_audio_chunk` (raw bytes, `session-id` header) sends Live
   audio.
 - `worker_finalize_session_audio { sessionId, recordingId?, liveAudioLost? }`
-  finishes a Live session (its audio is always 24 kHz 16-bit mono PCM),
-  falling back to the saved recording with Standard;
-  `recording_transcribe { recordingId, sessionId }` finishes a Standard one
-  from its saved recording.
+  finishes a session. A Standard one is transcribed from its saved recording
+  and fails without it. A Live one (its audio is always 24 kHz 16-bit mono
+  PCM) falls back to the saved recording, when there is one, with Standard.
 - `worker_stop_session { sessionId }` cancels the session's token: a running
   upload or tidy request is dropped at once, and the session sends no more
   events.

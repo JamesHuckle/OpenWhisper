@@ -244,7 +244,7 @@ export function createDictationController(deps: DictationDeps) {
     currentSessionId = sessionId;
     liveTranscript = "";
     try {
-      await invoke("recording_transcribe", { recordingId, sessionId });
+      await invoke("worker_finalize_session_audio", { recordingId, sessionId });
     } catch (error) {
       // Its failure is expected once the session is no longer this operation's.
       if (!current(sessionId)) return;
@@ -551,20 +551,14 @@ export function createDictationController(deps: DictationDeps) {
       await audio.wavWrites;
       if (audio.firstWriteError) throw audio.firstWriteError;
       if (!owned()) return;
-      if (queue) {
-        await invoke("worker_finalize_session_audio", {
-          sessionId,
-          recordingId: currentRecordingId,
-          liveAudioLost,
-        });
-      } else {
-        // The transcriber reads the saved backup from disk, so the audio
-        // crosses to it once, at the end, instead of a second time while
-        // recording.
-        const recordingId = currentRecordingId;
-        if (!recordingId) throw new Error("The recording was not saved");
-        await invoke("recording_transcribe", { recordingId, sessionId });
-      }
+      // A Standard session's audio is read from the saved backup on disk, so
+      // it crosses to the transcriber once instead of a second time while
+      // recording.
+      await invoke("worker_finalize_session_audio", {
+        sessionId,
+        recordingId: currentRecordingId,
+        liveAudioLost,
+      });
       log(`stopRecording finalized session=${sessionId}`);
     } catch (err) {
       log(`stopRecording error=${errorMessage(err)}`);
