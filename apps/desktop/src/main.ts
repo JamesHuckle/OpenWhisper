@@ -64,8 +64,11 @@ type RecordingMetadata = {
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
-// The settings the menu shows. Every change passes through applySettingsUi,
-// so a recording reads them here instead of asking the app each time.
+// The settings the menu shows, null until the first load. Every change passes
+// through applySettingsUi.
+let shownSettings: AppSettings | null = null;
+// The same settings, so a recording does not ask the app each time; null when
+// the last load failed and the menu shows placeholders.
 let appSettings: AppSettings | null = null;
 // Stops the recording meter; null when none is running.
 let meterStop: (() => void) | null = null;
@@ -290,15 +293,12 @@ const recentRecordings = document.getElementById("recent-recordings")!;
 const recordingCardTemplate = document.getElementById("recording-card-template") as HTMLTemplateElement;
 const widgetNoticeText = document.getElementById("widget-notice-text")!;
 
-let hasOpenaiApiKey = false;
-let settingsLoaded = false;
 let storedKeyPreview = "";
 let showingStoredKeyPreview = false;
 let keyInputDirty = false;
 let keyRevealInFlight = false;
 let promptDirty = false;
 let refineDirty = false;
-let showIdlePill = true;
 let manualOverlayReveal = false;
 let widgetHovered = false;
 let expandTimeoutId: number | null = null;
@@ -412,7 +412,7 @@ function syncWidgetFrame() {
 }
 
 function syncApiKeyBubble() {
-  const show = settingsLoaded && !hasOpenaiApiKey && dictation.state === "idle";
+  const show = shownSettings?.hasOpenaiApiKey === false && dictation.state === "idle";
   apiKeyBubble.classList.toggle("hidden", !show);
 }
 
@@ -428,8 +428,8 @@ function getWindowLayout() {
   const menuRect = menuVisible ? micMenu.getBoundingClientRect() : undefined;
   const layout = getOverlayLayout({
     noticeWidth,
-    settingsLoaded,
-    hasOpenaiApiKey: hasOpenaiApiKey || dictation.state !== "idle",
+    settingsLoaded: shownSettings !== null,
+    hasOpenaiApiKey: shownSettings?.hasOpenaiApiKey || dictation.state !== "idle",
     menuVisible,
     menuWidth: menuRect?.width,
     menuHeight: menuRect?.height,
@@ -437,7 +437,7 @@ function getWindowLayout() {
   return {
     ...layout,
     visible: isOverlayVisible({
-      showIdlePill,
+      showIdlePill: shownSettings?.showIdlePill ?? true,
       idle: dictation.state === "idle",
       menuOpen,
       manualReveal: manualOverlayReveal,
@@ -637,6 +637,10 @@ function showToast(msg: string, durationMs = 3000) {
   toastTimer = window.setTimeout(() => toast.classList.add("hidden"), durationMs);
 }
 
+function invokeOrToast(command: string, args: Record<string, unknown>, failureText: string) {
+  invoke(command, args).catch((error) => showToast(errorMessage(error, failureText)));
+}
+
 // ---------------------------------------------------------------------------
 // Visual state
 // ---------------------------------------------------------------------------
@@ -756,9 +760,7 @@ async function drawRecordings(recordings: RecordingMetadata[]) {
     cardPart(".recording-row-meta").textContent =
       `${when} | ${formatRecordingSize(recording.bytes)} | ${recording.status}`;
     cardPart(".recording-row").addEventListener("click", () => {
-      void invoke("recording_open", { recordingId: recording.id }).catch((error) => {
-        showToast(errorMessage(error, "Could not open recording"));
-      });
+      invokeOrToast("recording_open", { recordingId: recording.id }, "Could not open recording");
     });
 
     const panel = cardPart(".recording-transcript");
@@ -831,9 +833,7 @@ async function drawRecordings(recordings: RecordingMetadata[]) {
 failureOpenRecording.addEventListener("click", () => {
   const recordingId = dictation.lastFailedRecordingId;
   if (!recordingId) return;
-  void invoke("recording_open", { recordingId }).catch((error) => {
-    showToast(errorMessage(error, "Could not open recording"));
-  });
+  invokeOrToast("recording_open", { recordingId }, "Could not open recording");
 });
 
 failureDismiss.addEventListener("click", () => {
@@ -842,15 +842,11 @@ failureDismiss.addEventListener("click", () => {
 });
 
 menuOpenRecordings.addEventListener("click", () => {
-  void invoke("recordings_open_folder").catch((error) => {
-    showToast(errorMessage(error, "Could not open recordings folder"));
-  });
+  invokeOrToast("recordings_open_folder", {}, "Could not open recordings folder");
 });
 
 menuOpenLogs.addEventListener("click", () => {
-  void invoke("logs_open_folder").catch((error) => {
-    showToast(errorMessage(error, "Could not open log folder"));
-  });
+  invokeOrToast("logs_open_folder", {}, "Could not open log folder");
 });
 
 menuImportAudio.addEventListener("click", () => void dictation.transcribeImportedFile());
@@ -899,32 +895,25 @@ function syncModelHint() {
 }
 
 function applySettingsUi(settings: AppSettings, configuredLabel = "Key configured") {
-  appSettings = settings;
-  const bubbleWasVisible = settingsLoaded && !hasOpenaiApiKey && dictation.state === "idle";
-  hasOpenaiApiKey = settings.hasOpenaiApiKey;
-  settingsLoaded = true;
-  const bubbleVisibilityChanged = bubbleWasVisible !== (!hasOpenaiApiKey && dictation.state === "idle");
+  appSettings = shownSettings = settings;
   syncApiKeyBubble();
   applyStoredKeyPreview(settings.openaiApiKeyPreview);
   menuKeyStatus.textContent = settings.hasOpenaiApiKey ? configuredLabel : "Not configured";
   menuKeyStatus.className = `menu-item ${settings.hasOpenaiApiKey ? "key-ok" : "key-missing"}`;
-  menuModelSelect.value = settings.transcriptionModel ?? DEFAULT_TRANSCRIPTION_MODEL;
-  showIdlePill = settings.showIdlePill ?? true;
-  menuShowIdlePillToggle.checked = showIdlePill;
-  menuHoldToTalkToggle.checked = settings.holdToTalk ?? true;
+  menuModelSelect.value = settings.transcriptionModel;
+  menuShowIdlePillToggle.checked = settings.showIdlePill;
+  menuHoldToTalkToggle.checked = settings.holdToTalk;
   syncModelHint();
   if (!promptDirty) {
-    menuPromptInput.value = settings.transcriptionPrompt ?? "";
+    menuPromptInput.value = settings.transcriptionPrompt;
   }
   if (!refineDirty) {
-    menuRefineToggle.checked = settings.refineEnabled ?? true;
-    menuRefinePromptInput.value = settings.refinePrompt ?? "";
+    menuRefineToggle.checked = settings.refineEnabled;
+    menuRefinePromptInput.value = settings.refinePrompt;
     syncRefinePromptVisibility();
   }
-  const requestedLayout = windowLayoutQueue.newestRequested();
-  if ((bubbleVisibilityChanged || requestedLayout?.visible !== getWindowLayout().visible) && requestedLayout !== null) {
-    void applyOverlayLayout();
-  }
+  // Startup sends the first layout once the settings have loaded.
+  if (windowLayoutQueue.newestRequested() !== null) void applyOverlayLayout();
 }
 
 const { saveSettings, isSaving } = createSettingsSaver<AppSettings>({
@@ -1060,13 +1049,9 @@ menuKeyInput.addEventListener("keydown", (event) => {
   }
 });
 
-menuKeyLink.addEventListener("click", async (event) => {
+menuKeyLink.addEventListener("click", (event) => {
   event.preventDefault();
-  try {
-    await invoke("open_api_keys_page");
-  } catch (err) {
-    showToast(errorMessage(err, "Could not open the API keys page"));
-  }
+  invokeOrToast("open_api_keys_page", {}, "Could not open the API keys page");
 });
 
 // ---------------------------------------------------------------------------

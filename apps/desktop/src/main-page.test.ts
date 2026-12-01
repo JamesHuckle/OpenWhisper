@@ -814,6 +814,20 @@ describe("settings the page shows", () => {
     expect([commandCalls("app_save_settings").length, layouts().length]).toEqual([3, 3]);
   });
 
+  it("retries a window layout Windows refused when a setting is next saved", async () => {
+    await loadPage();
+    await page().openMenu();
+    await settled();
+    answerWith({ overlay_apply_layout: refuse("Overlay placement did not settle") });
+    await expect(page().collapseOverlay()).rejects.toBe("Overlay placement did not settle");
+    answerWith({});
+    invoke.mockClear();
+
+    field("menu-hold-to-talk-toggle").dispatchEvent(new Event("change"));
+    await settled();
+    expect(layouts()).toEqual([PILL]);
+  });
+
   it("says why a recording, folder or page did not open", async () => {
     await loadPage();
     await startDictation("recording");
