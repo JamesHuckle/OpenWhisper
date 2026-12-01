@@ -19,7 +19,7 @@
 use crate::audio_rules::{
     echoes_prompt, no_speech_reason, no_speech_reason_from_counters, pcm_peak, rules,
 };
-use crate::debug_log::debug_log_line;
+use crate::log_line;
 use crate::models::{default_transcription_model, live_transcription_model, refine_model};
 use crate::openai_api::{HttpApi, DEFAULT_BASE_URL};
 use crate::realtime::{DeltaHandler, RealtimeStream, FINAL_TIMEOUT};
@@ -265,16 +265,14 @@ impl Sessions {
             model = default_transcription_model();
         }
         // Never log the key, the prompts or the dictated text.
-        debug_log_line(
+        log_line!(
             "transcriber",
-            &format!(
-                "start_session model={model} standard_only={} \
-                 transcription_prompt_chars={} refine_enabled={} refine_prompt_chars={}",
-                standard_only,
-                settings.transcription_prompt.chars().count(),
-                settings.refine_enabled,
-                settings.refine_prompt.chars().count()
-            ),
+            "start_session model={model} standard_only={} \
+             transcription_prompt_chars={} refine_enabled={} refine_prompt_chars={}",
+            standard_only,
+            settings.transcription_prompt.chars().count(),
+            settings.refine_enabled,
+            settings.refine_prompt.chars().count()
         );
         let mut session = Session {
             id: Uuid::new_v4().to_string(),
@@ -293,9 +291,9 @@ impl Sessions {
             match self.connect_live(&session).await {
                 Ok(stream) => lock(&session.state).stream = Some(Arc::new(stream)),
                 Err(error) => {
-                    debug_log_line(
+                    log_line!(
                         "transcriber",
-                        &format!("live connection failed={error}; using Standard"),
+                        "live connection failed={error}; using Standard"
                     );
                     session.live = false;
                     session.model = default_transcription_model();
@@ -447,9 +445,9 @@ impl Sessions {
             let audio = if session.live {
                 FinalizeAudio::Live {
                     saved: saved.unwrap_or_else(|error| {
-                        debug_log_line(
+                        log_line!(
                             "transcriber",
-                            &format!("saved recording unavailable for Standard error={error}"),
+                            "saved recording unavailable for Standard error={error}"
                         );
                         None
                     }),
@@ -471,9 +469,10 @@ impl Sessions {
     }
 
     fn log_cancelled(session: &Session) {
-        debug_log_line(
+        log_line!(
             "transcriber",
-            &format!("finalize session_id={:?} cancelled", session.id),
+            "finalize session_id={:?} cancelled",
+            session.id
         );
     }
 
@@ -514,14 +513,12 @@ impl Sessions {
             && session.refine_prompt.trim().is_empty()
             && is_short_clean_transcript(&text);
         if session.refine_enabled && !skip_short_clean {
-            debug_log_line(
+            log_line!(
                 "transcriber",
-                &format!(
-                    "refine begin session_id={:?} text_chars={} custom_prompt_chars={}",
-                    session.id,
-                    text.chars().count(),
-                    session.refine_prompt.chars().count()
-                ),
+                "refine begin session_id={:?} text_chars={} custom_prompt_chars={}",
+                session.id,
+                text.chars().count(),
+                session.refine_prompt.chars().count()
             );
             let polished = self
                 .transcriber_for(session, &session.model)
@@ -530,13 +527,11 @@ impl Sessions {
             match polished {
                 Ok(tidied) => {
                     text = tidied;
-                    debug_log_line(
+                    log_line!(
                         "transcriber",
-                        &format!(
-                            "refine done session_id={:?} text_chars={}",
-                            session.id,
-                            text.chars().count()
-                        ),
+                        "refine done session_id={:?} text_chars={}",
+                        session.id,
+                        text.chars().count()
                     );
                 }
                 Err(error) => {
@@ -544,9 +539,10 @@ impl Sessions {
                     // prompt that was sent, so only its type and codes are
                     // reported.
                     let error = error.describe();
-                    debug_log_line(
+                    log_line!(
                         "transcriber",
-                        &format!("refine failed session_id={:?} error={error}", session.id),
+                        "refine failed session_id={:?} error={error}",
+                        session.id
                     );
                     self.emit(
                         session,
@@ -558,17 +554,15 @@ impl Sessions {
                 }
             }
         } else {
-            debug_log_line(
+            log_line!(
                 "transcriber",
-                &format!(
-                    "refine skipped session_id={:?} reason={}",
-                    session.id,
-                    if skip_short_clean {
-                        "short_clean"
-                    } else {
-                        "disabled"
-                    }
-                ),
+                "refine skipped session_id={:?} reason={}",
+                session.id,
+                if skip_short_clean {
+                    "short_clean"
+                } else {
+                    "disabled"
+                }
             );
         }
 
@@ -602,12 +596,10 @@ impl Sessions {
             let Some(saved) = &saved else {
                 return Err(NoTranscript::Failed("Live audio could not be sent".into()));
             };
-            debug_log_line(
+            log_line!(
                 "transcriber",
-                &format!(
-                    "finalize session_id={:?} live audio was not all sent; using Standard",
-                    session.id
-                ),
+                "finalize session_id={:?} live audio was not all sent; using Standard",
+                session.id
             );
             return self.transcribe_saved(session, saved).await;
         }
@@ -633,12 +625,10 @@ impl Sessions {
         match (live, saved) {
             (Err(error), Some(saved)) => {
                 let error = without_prompt(&error, &session.prompt);
-                debug_log_line(
+                log_line!(
                     "transcriber",
-                    &format!(
-                        "finalize session_id={:?} live failed={error}; using Standard",
-                        session.id
-                    ),
+                    "finalize session_id={:?} live failed={error}; using Standard",
+                    session.id
                 );
                 self.transcribe_saved(session, &saved).await
             }
@@ -686,9 +676,10 @@ impl Sessions {
     }
 
     fn finish_without_audio(&self, session: &Session, reason: &str) {
-        debug_log_line(
+        log_line!(
             "transcriber",
-            &format!("finalize session_id={:?} no_audio={reason}", session.id),
+            "finalize session_id={:?} no_audio={reason}",
+            session.id
         );
         Self::close_stream(lock(&session.state));
         self.emit(

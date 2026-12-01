@@ -15,8 +15,8 @@
 use crate::audio_rules::{
     kept_part_text, max_upload_bytes, pcm_is_silent, previous_part_text, rules,
 };
-use crate::debug_log::debug_log_line;
 use crate::flac_upload;
+use crate::log_line;
 use crate::openai_api::{ApiError, OpenAiApi};
 use crate::recording_store::WAV_HEADER_BYTES;
 use crate::saved_parts::{parts_key, SavedPart, SavedParts};
@@ -316,39 +316,33 @@ impl<A: OpenAiApi> Transcriber<A> {
         let wav = Arc::try_unwrap(wav).unwrap_or_else(|wav| wav.to_vec());
         match encoded {
             Ok(body) if body.len() as u64 <= max_upload_bytes() => {
-                debug_log_line(
+                log_line!(
                     "recording",
-                    &format!(
-                        "FLAC upload part={part} encode_ms={} wav_bytes={} flac_bytes={}",
-                        started.elapsed().as_millis(),
-                        wav.len(),
-                        body.len()
-                    ),
+                    "FLAC upload part={part} encode_ms={} wav_bytes={} flac_bytes={}",
+                    started.elapsed().as_millis(),
+                    wav.len(),
+                    body.len()
                 );
                 match self
                     .transcribe_bytes(body, flac_upload::MIME_TYPE, prompt)
                     .await
                 {
-                    Err(error) if error.upload_refused() => debug_log_line(
+                    Err(error) if error.upload_refused() => log_line!(
                         "parts",
-                        &format!(
-                            "FLAC part refused part={part} error={}; sending the rest as WAV",
-                            error.describe()
-                        ),
+                        "FLAC part refused part={part} error={}; sending the rest as WAV",
+                        error.describe()
                     ),
                     sent => return sent,
                 }
             }
-            Ok(body) => debug_log_line(
+            Ok(body) => log_line!(
                 "recording",
-                &format!(
-                    "FLAC upload part={part} too large flac_bytes={}; sending the rest as WAV",
-                    body.len()
-                ),
+                "FLAC upload part={part} too large flac_bytes={}; sending the rest as WAV",
+                body.len()
             ),
-            Err(error) => debug_log_line(
+            Err(error) => log_line!(
                 "recording",
-                &format!("FLAC upload part={part} failed: {error}; sending the rest as WAV"),
+                "FLAC upload part={part} failed: {error}; sending the rest as WAV"
             ),
         }
         *flac = false;
@@ -365,15 +359,13 @@ impl<A: OpenAiApi> Transcriber<A> {
         }
         let system = build_polish_system(custom_prompt);
         let chunks = chunk_for_polish(stripped);
-        debug_log_line(
+        log_line!(
             "polish",
-            &format!(
-                "chunk_plan model={} chunks={} input_chars={} custom_prompt_chars={}",
-                self.polish.model,
-                chunks.len(),
-                stripped.chars().count(),
-                custom_prompt.trim().chars().count()
-            ),
+            "chunk_plan model={} chunks={} input_chars={} custom_prompt_chars={}",
+            self.polish.model,
+            chunks.len(),
+            stripped.chars().count(),
+            custom_prompt.trim().chars().count()
         );
         let total = chunks.len();
         if total == 1 {
@@ -405,26 +397,22 @@ impl<A: OpenAiApi> Transcriber<A> {
         let chars = text.chars().count();
         match self.request_polish(system, text).await {
             Ok((result, effort)) => {
-                debug_log_line(
+                log_line!(
                     "polish",
-                    &format!(
-                        "chunk_done chunk={chunk}/{total} system_chars={} input_chars={chars} \
-                         output_chars={} effort={effort} elapsed_ms={}",
-                        system.chars().count(),
-                        result.chars().count(),
-                        started.elapsed().as_millis()
-                    ),
+                    "chunk_done chunk={chunk}/{total} system_chars={} input_chars={chars} \
+                     output_chars={} effort={effort} elapsed_ms={}",
+                    system.chars().count(),
+                    result.chars().count(),
+                    started.elapsed().as_millis()
                 );
                 Ok(result)
             }
             Err(error) => {
-                debug_log_line(
+                log_line!(
                     "polish",
-                    &format!(
-                        "chunk_failed chunk={chunk}/{total} input_chars={chars} elapsed_ms={} error={}",
-                        started.elapsed().as_millis(),
-                        error.describe()
-                    ),
+                    "chunk_failed chunk={chunk}/{total} input_chars={chars} elapsed_ms={} error={}",
+                    started.elapsed().as_millis(),
+                    error.describe()
                 );
                 Err(error)
             }
@@ -447,13 +435,11 @@ impl<A: OpenAiApi> Transcriber<A> {
                 // Remembered, so later chunks and dictations ask with "low" at once.
                 effort = FALLBACK_POLISH_REASONING_EFFORT.to_string();
                 *lock(&self.polish.effort) = effort.clone();
-                debug_log_line(
+                log_line!(
                     "polish",
-                    &format!(
-                        "effort_fallback model={} effort={effort} error={}",
-                        self.polish.model,
-                        error.describe()
-                    ),
+                    "effort_fallback model={} effort={effort} error={}",
+                    self.polish.model,
+                    error.describe()
                 );
                 self.api
                     .respond(&self.polish.model, system, text, &effort)

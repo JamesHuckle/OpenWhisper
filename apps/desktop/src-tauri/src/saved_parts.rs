@@ -12,8 +12,8 @@
 //!
 //! This file needs no Tauri, so its tests run in the `core` crate.
 
-use crate::debug_log::debug_log_line;
 use crate::json_file::write_file_atomic;
+use crate::log_line;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -116,7 +116,7 @@ impl SavedParts {
         };
         let bytes = serde_json::to_vec(&file).expect("numbers and strings always serialize");
         if let Err(error) = write_file_atomic(path, &bytes) {
-            debug_log_line("parts", &format!("save_failed error={:?}", error.kind()));
+            log_line!("parts", "save_failed error={:?}", error.kind());
         }
     }
 }
@@ -126,24 +126,21 @@ fn load(path: &Path, key: &str) -> Vec<SavedPart> {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
         Err(error) => {
-            debug_log_line("parts", &format!("unreadable error={:?}", error.kind()));
+            log_line!("parts", "unreadable error={:?}", error.kind());
             return Vec::new();
         }
     };
     match serde_json::from_str::<PartsFile>(&text) {
         Ok(saved) if saved.key == key => {
             if !saved.parts.is_empty() {
-                debug_log_line(
-                    "parts",
-                    &format!("resuming saved_parts={}", saved.parts.len()),
-                );
+                log_line!("parts", "resuming saved_parts={}", saved.parts.len());
             }
             saved.parts
         }
         Ok(_) => Vec::new(),
         // A damaged file is the same as none: start fresh.
         Err(_) => {
-            debug_log_line("parts", "unreadable error=json");
+            log_line!("parts", "unreadable error=json");
             Vec::new()
         }
     }

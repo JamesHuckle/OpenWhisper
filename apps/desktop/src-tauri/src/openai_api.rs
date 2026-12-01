@@ -14,7 +14,7 @@
 //!
 //! This file needs no Tauri, so its tests run in the `core` crate.
 
-use crate::debug_log::debug_log_line;
+use crate::log_line;
 use crate::recording_store::extension_for_mime_type;
 use bytes::Bytes;
 use reqwest::{multipart, Client, Response};
@@ -370,13 +370,11 @@ where
         let wait = failure
             .retry_after
             .map_or(delay, |asked| asked.min(MAX_RETRY_AFTER));
-        debug_log_line(
+        log_line!(
             "openai",
-            &format!(
-                "retry request={name} wait_ms={} error={}",
-                wait.as_millis(),
-                failure.error.describe()
-            ),
+            "retry request={name} wait_ms={} error={}",
+            wait.as_millis(),
+            failure.error.describe()
         );
         tokio::time::sleep(wait).await;
     }

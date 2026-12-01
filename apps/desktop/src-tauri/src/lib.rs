@@ -5,12 +5,11 @@ mod overlay_positioner;
 mod text_inserter;
 
 use openwhisper_core::{
-    api_key_store, debug_log, json_file, models, overlay_geometry, paste_target, recording_store,
-    recordings, settings, sync, transcriber, transcription_sessions,
+    api_key_store, debug_log, json_file, log_line, models, overlay_geometry, paste_target,
+    recording_store, recordings, settings, sync, transcriber, transcription_sessions,
 };
 
 use anyhow::{anyhow, Result};
-use debug_log::debug_log_line;
 use models::{is_supported_transcription_model, migrate_transcription_model};
 use overlay_geometry::{
     overlay_placement, MonitorTransitionDebouncer, OverlayAnchor, OverlayLayoutSpec,
@@ -127,20 +126,18 @@ fn sync_overlay_window_to_anchor(app: &AppHandle, anchor: OverlayAnchor) -> Resu
         overlay_positioner::reassert_topmost(hwnd);
     }
     let correction_count = moved?;
-    debug_log_line(
+    log_line!(
         "window",
-        &format!(
-            "monitor commit id={} anchor=({}, {}) dpi={} position=({}, {}) size={}x{} hidden_corrections={}",
-            anchor.monitor_id,
-            anchor.center_x,
-            anchor.bottom_y,
-            anchor.dpi,
-            placement.position.x,
-            placement.position.y,
-            placement.size.width,
-            placement.size.height,
-            correction_count
-        ),
+        "monitor commit id={} anchor=({}, {}) dpi={} position=({}, {}) size={}x{} hidden_corrections={}",
+        anchor.monitor_id,
+        anchor.center_x,
+        anchor.bottom_y,
+        anchor.dpi,
+        placement.position.x,
+        placement.position.y,
+        placement.size.width,
+        placement.size.height,
+        correction_count
     );
 
     *lock(&state.overlay_anchor) = Some(anchor);
@@ -494,7 +491,7 @@ async fn worker_finalize_session_audio(
 
 #[tauri::command]
 fn debug_log(message: String) -> Result<(), String> {
-    debug_log_line("frontend", &message);
+    log_line!("frontend", "{message}");
     Ok(())
 }
 
@@ -583,21 +580,19 @@ async fn overlay_apply_layout(
         if let Some((anchor, placement)) = current_placement(&app_state) {
             let was_visible = window.is_visible().map_err(|e| e.to_string())?;
             let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-            debug_log_line(
+            log_line!(
                 "layout",
-                &format!(
-                    "commit logical={}x{} anchor=({}, {}) dpi={} physical={}x{} position=({}, {}) visible={}",
-                    width,
-                    height,
-                    anchor.center_x,
-                    anchor.bottom_y,
-                    anchor.dpi,
-                    placement.size.width,
-                    placement.size.height,
-                    placement.position.x,
-                    placement.position.y,
-                    was_visible
-                ),
+                "commit logical={}x{} anchor=({}, {}) dpi={} physical={}x{} position=({}, {}) visible={}",
+                width,
+                height,
+                anchor.center_x,
+                anchor.bottom_y,
+                anchor.dpi,
+                placement.size.width,
+                placement.size.height,
+                placement.position.x,
+                placement.position.y,
+                was_visible
             );
             if visible && !was_visible {
                 // A hidden pill is shown only once Windows has settled it at
@@ -667,7 +662,7 @@ fn load_settings(app_handle: &AppHandle) -> Result<AppSettings> {
 /// settings file into the OS credential store.
 fn load_settings_and_api_key(app_handle: &AppHandle) -> AppSettings {
     let mut settings = load_settings(app_handle).unwrap_or_else(|e| {
-        debug_log_line("settings", &format!("load failed, using defaults: {e}"));
+        log_line!("settings", "load failed, using defaults: {e}");
         AppSettings::default()
     });
     let loaded = api_key_store::load(&CredentialStore, &settings.plain_openai_api_key);
@@ -681,19 +676,19 @@ fn load_settings_and_api_key(app_handle: &AppHandle) -> AppSettings {
             // The key is safe in the credential store, so the plain copy can
             // go. If this write fails, the move is repeated on the next start.
             match save_settings(app_handle, &settings) {
-                Ok(()) => debug_log_line("settings", "moved API key to credential store"),
-                Err(e) => debug_log_line(
+                Ok(()) => log_line!("settings", "moved API key to credential store"),
+                Err(e) => log_line!(
                     "settings",
-                    &format!("API key stored securely, plain copy not yet removed: {e}"),
+                    "API key stored securely, plain copy not yet removed: {e}"
                 ),
             }
         }
-        api_key_store::LoadOutcome::MigrationFailed(e) => debug_log_line(
+        api_key_store::LoadOutcome::MigrationFailed(e) => log_line!(
             "settings",
-            &format!("could not move API key to credential store, keeping it: {e}"),
+            "could not move API key to credential store, keeping it: {e}"
         ),
         api_key_store::LoadOutcome::ReadFailed(e) => {
-            debug_log_line("settings", &format!("could not read API key: {e}"))
+            log_line!("settings", "could not read API key: {e}")
         }
     }
     settings
@@ -748,7 +743,7 @@ fn make_tray_icon() -> tauri::image::Image<'static> {
 fn reveal_window(app: &AppHandle, intent: OverlayRevealIntent) {
     if matches!(intent, OverlayRevealIntent::Passive) {
         if !lock(&app.state::<Arc<AppState>>().settings).show_idle_pill {
-            debug_log_line("window", "passive reveal skipped while idle pill is hidden");
+            log_line!("window", "passive reveal skipped while idle pill is hidden");
             return;
         }
     }
@@ -757,19 +752,16 @@ fn reveal_window(app: &AppHandle, intent: OverlayRevealIntent) {
         match position_main_window_before_reveal(app) {
             Ok(true) => {}
             Ok(false) => {
-                debug_log_line("window", "reveal deferred until layout is committed");
+                log_line!("window", "reveal deferred until layout is committed");
                 return;
             }
             Err(err) => {
-                debug_log_line(
-                    "window",
-                    &format!("position_main_window_before_reveal failed: {err}"),
-                );
+                log_line!("window", "position_main_window_before_reveal failed: {err}");
                 return;
             }
         }
 
-        debug_log_line("window", "reveal_window");
+        log_line!("window", "reveal_window");
         let _ = window.show();
         let _ = window.unminimize();
         #[cfg(target_os = "windows")]
@@ -851,7 +843,7 @@ fn start_log(app: &AppHandle) {
     if let Ok((_, max_level, logger)) = to_stderr().split(app) {
         let _ = attach_logger(max_level, logger);
     }
-    debug_log_line("log", &format!("could not open the log file: {file_error}"));
+    log_line!("log", "could not open the log file: {file_error}");
 }
 
 pub fn run() {
@@ -900,7 +892,7 @@ pub fn run() {
             // runs on the main thread, so no command is handled until it ends.
             if let Err(error) = recordings_root(app.handle())
                 .and_then(|root| recover_interrupted(&root).map_err(|e| e.to_string())) {
-                debug_log_line("recording", &format!("recovery failed: {error}"));
+                log_line!("recording", "recovery failed: {error}");
             }
             let emit_app = app.handle().clone();
             match Sessions::new(Arc::new(move |event| {
@@ -909,7 +901,7 @@ pub fn run() {
                 Ok(sessions) => {
                     let _ = app.state::<Arc<AppState>>().transcription.set(sessions);
                 }
-                Err(error) => debug_log_line("transcriber", &error),
+                Err(error) => log_line!("transcriber", "{error}"),
             }
             let loaded = load_settings_and_api_key(app.handle());
             #[cfg(target_os = "windows")]
@@ -917,7 +909,7 @@ pub fn run() {
             *lock(&app.state::<Arc<AppState>>().settings) = loaded;
 
             if let Err(e) = setup_tray(app) {
-                debug_log_line("tray", &format!("Failed to create tray icon: {e}"));
+                log_line!("tray", "Failed to create tray icon: {e}");
             }
 
             // The frontend's first layout commit performs the initial reveal.
@@ -940,7 +932,7 @@ pub fn run() {
                 std::thread::spawn(move || {
                     use text_inserter::Shortcut;
                     for shortcut in shortcuts {
-                        debug_log_line("shortcut", &format!("{shortcut:?}"));
+                        log_line!("shortcut", "{shortcut:?}");
                         match shortcut {
                             Shortcut::HoldStart => {
                                 text_inserter::track_foreground();
@@ -997,10 +989,7 @@ pub fn run() {
                                     Ok(true) => break,
                                     Ok(false) => {}
                                     Err(err) => {
-                                        debug_log_line(
-                                            "window",
-                                            &format!("monitor switch failed: {err}"),
-                                        );
+                                        log_line!("window", "monitor switch failed: {err}");
                                         // A failed move shows the pill again where
                                         // it was; wait before the next try so it
                                         // does not flicker between attempts.

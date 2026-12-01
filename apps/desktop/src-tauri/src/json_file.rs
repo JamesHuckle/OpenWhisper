@@ -106,10 +106,7 @@ pub fn read_json_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     match fs::read(&backup) {
         Ok(raw) => match serde_json::from_slice(&raw) {
             Ok(value) => {
-                crate::debug_log::debug_log_line(
-                    "storage",
-                    &format!("{problem}; using its backup"),
-                );
+                crate::log_line!("storage", "{problem}; using its backup");
                 Ok(Some(value))
             }
             Err(e) => Err(anyhow!("{problem}, and its backup is damaged too: {e}")),

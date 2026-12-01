@@ -4,8 +4,8 @@
 //!
 //! This file needs no Tauri, so its tests run in the `core` crate.
 
-use crate::debug_log::debug_log_line;
 use crate::json_file;
+use crate::log_line;
 use crate::models::default_transcription_model;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -63,9 +63,9 @@ pub fn save_settings_file(path: &Path, settings: &AppSettings) -> Result<()> {
     // the backup is checked again, and replaced, on the next save.
     if settings.plain_openai_api_key.is_empty() && backup_may_hold_plain_api_key(path) {
         if let Err(e) = json_file::refresh_backup(path) {
-            debug_log_line(
+            log_line!(
                 "settings",
-                &format!("saved, but could not remove the old API key from the backup: {e}"),
+                "saved, but could not remove the old API key from the backup: {e}"
             );
         }
     }
