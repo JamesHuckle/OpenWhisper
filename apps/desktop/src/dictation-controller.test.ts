@@ -1758,6 +1758,23 @@ describe("dictation controller", () => {
     ]);
   });
 
+  it("stops a cancelled retry's session that opens late without transcribing it", async () => {
+    const { app, dictation, failures } = setup();
+    app.hold("worker_start_session");
+    const retry = dictation.retranscribeRecording("rec-9");
+    await settle();
+
+    await dictation.cancelTranscription();
+    app.release("worker_start_session");
+    await retry;
+    await settle();
+
+    expect(app.named("worker_stop_session").map((call) => call.args)).toEqual([{ sessionId: "s-1" }]);
+    expect(app.commands()).not.toContain("worker_finalize_session_audio");
+    expect(failures).toEqual([]);
+    expect(dictation.state).toBe("idle");
+  });
+
   it("leaves a retry cancelled during its transcription alone when it fails late", async () => {
     const { app, dictation, failures } = setup();
     app.hold("worker_finalize_session_audio");
