@@ -39,7 +39,7 @@ let listed: typeof recordings = recordings;
 // The settings the fake app has saved; app_save_settings changes them.
 let savedSettings = {
   hasOpenaiApiKey: true,
-  openaiApiKeyPreview: "sk-...abcd",
+  openaiApiKeyPreview: "sk-...abcd" as string | null,
   transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL,
   transcriptionPrompt: "",
   refineEnabled: false,
@@ -144,6 +144,14 @@ async function returnToIdle() {
   expect([widget().dataset.state, menuShown()]).toEqual(["idle", false]);
 }
 
+// Runs the page from its start, as a newly started app does.
+async function loadPage() {
+  vi.resetModules();
+  document.body.innerHTML = '<div id="app"></div>';
+  await import("./main");
+  await settled();
+}
+
 // Transcribing: a recording stopped by a click on the pill, waiting for its result.
 async function startDictation(state: "recording" | "transcribing") {
   document.getElementById("btn-mic")!.click();
@@ -185,10 +193,8 @@ beforeAll(async () => {
   Object.defineProperty(navigator, "mediaDevices", {
     value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [] })), enumerateDevices: vi.fn(async () => []) },
   });
-  document.body.innerHTML = '<div id="app"></div>';
   invoke.mockImplementation(answerLikeTheApp);
-  await import("./main");
-  await settled();
+  await loadPage();
   startupCommands = invoke.mock.calls.map(([command]) => command);
 });
 
@@ -659,5 +665,178 @@ describe("Windows update", () => {
     finishInstall();
     await checking;
     expect(steps).toEqual(["download", "install while idle", "relaunch"]);
+  });
+});
+
+describe("settings the page shows", () => {
+  const PILL = { width: 92, height: 28, visible: true };
+  const PILL_WITH_BUBBLE = { width: 188, height: 72, visible: true };
+  const completeSettings = {
+    hasOpenaiApiKey: true,
+    openaiApiKeyPreview: "sk-...abcd" as string | null,
+    transcriptionModel: LIVE_TRANSCRIPTION_MODEL,
+    transcriptionPrompt: "Names: Zoon.",
+    refineEnabled: false,
+    refinePrompt: "Use British spelling.",
+    showIdlePill: false,
+    holdToTalk: false,
+  };
+  const withoutKey = { ...completeSettings, hasOpenaiApiKey: false, openaiApiKeyPreview: null };
+  const field = (id: string) => document.getElementById(id) as HTMLInputElement;
+  const bubbleShown = () => !document.getElementById("api-key-bubble")!.classList.contains("hidden");
+  const layouts = () => commandCalls("overlay_apply_layout").map(([, layout]) => layout);
+  const answerWith = (overrides: Record<string, () => unknown>) =>
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) =>
+      command in overrides ? overrides[command]() : answerLikeTheApp(command, args),
+    );
+  const refuse = (reason: string) => () => Promise.reject(reason);
+
+  function switchIdlePill(shown: boolean) {
+    field("menu-show-idle-pill-toggle").checked = shown;
+    field("menu-show-idle-pill-toggle").dispatchEvent(new Event("change"));
+    return settled();
+  }
+
+  function saveKey(key: string) {
+    field("menu-key-input").dispatchEvent(new Event("beforeinput"));
+    field("menu-key-input").value = key;
+    field("menu-key-input").dispatchEvent(new Event("input"));
+    field("menu-key-input").dispatchEvent(new Event("blur"));
+    return settled();
+  }
+
+  beforeEach(() => {
+    holdTranscription = false;
+    holdPaste = false;
+    dictating = true;
+    savedSettings = { ...completeSettings, showIdlePill: true };
+  });
+
+  it("shows every loaded setting and sends one layout", async () => {
+    savedSettings = completeSettings;
+    await loadPage();
+
+    expect([
+      bubbleShown(),
+      document.getElementById("menu-key-status")!.textContent,
+      field("menu-key-input").value,
+      field("menu-model-select").value,
+      field("menu-prompt-input").value,
+      field("menu-refine-toggle").checked,
+      field("menu-refine-prompt-input").value,
+      field("menu-show-idle-pill-toggle").checked,
+      field("menu-hold-to-talk-toggle").checked,
+    ]).toEqual([
+      false,
+      "Key configured",
+      "sk-...abcd",
+      LIVE_TRANSCRIPTION_MODEL,
+      "Names: Zoon.",
+      false,
+      "Use British spelling.",
+      false,
+      false,
+    ]);
+    expect(layouts()).toEqual([{ ...PILL, visible: false }]);
+  });
+
+  it("hides the key bubble until the settings have loaded", async () => {
+    let answer!: (settings: typeof savedSettings) => void;
+    answerWith({ app_get_settings: () => new Promise((resolve) => (answer = resolve)) });
+    await loadPage();
+    expect([bubbleShown(), layouts()]).toEqual([false, []]);
+
+    answer({ ...withoutKey, showIdlePill: true });
+    await settled();
+    expect([bubbleShown(), field("menu-key-input").value, layouts()]).toEqual([true, "", [PILL_WITH_BUBBLE]]);
+  });
+
+  it("starts a recording with the loaded settings without asking the app again", async () => {
+    await loadPage();
+
+    await startDictation("recording");
+    expect([bubbleShown(), commandCalls("app_get_settings").length]).toEqual([false, 1]);
+    await returnToIdle();
+  });
+
+  it("shows the key bubble and the idle pill after a failed load, and a recording asks the app again", async () => {
+    answerWith({ app_get_settings: refuse("Settings file is locked") });
+    await loadPage();
+    expect([bubbleShown(), layouts()]).toEqual([true, [PILL_WITH_BUBBLE]]);
+
+    invoke.mockImplementation(answerLikeTheApp);
+    await startDictation("recording");
+    expect([bubbleShown(), commandCalls("app_get_settings").length, layouts()]).toEqual([
+      false,
+      2,
+      [PILL_WITH_BUBBLE, PILL],
+    ]);
+    await returnToIdle();
+    expect([bubbleShown(), layouts().at(-1)]).toEqual([true, PILL_WITH_BUBBLE]);
+  });
+
+  it("shows the key bubble and the idle pill when reloading after a failed save fails too", async () => {
+    savedSettings = completeSettings;
+    await loadPage();
+    answerWith({ app_save_settings: refuse("Disk is full"), app_get_settings: refuse("Disk is full") });
+    await switchIdlePill(true);
+
+    expect([bubbleShown(), layouts()]).toEqual([true, [{ ...PILL, visible: false }, PILL_WITH_BUBBLE]]);
+    invoke.mockImplementation(answerLikeTheApp);
+    await startDictation("recording");
+    expect(commandCalls("app_get_settings")).toHaveLength(3);
+    await returnToIdle();
+  });
+
+  it("sends one layout each time a key is added or cleared", async () => {
+    savedSettings = { ...withoutKey, showIdlePill: true };
+    await loadPage();
+
+    savedSettings = { ...completeSettings, showIdlePill: true };
+    await saveKey("sk-abcd");
+    expect([bubbleShown(), layouts()]).toEqual([false, [PILL_WITH_BUBBLE, PILL]]);
+
+    savedSettings = { ...withoutKey, showIdlePill: true };
+    await saveKey("");
+    expect([bubbleShown(), layouts()]).toEqual([true, [PILL_WITH_BUBBLE, PILL, PILL_WITH_BUBBLE]]);
+  });
+
+  it("sends one layout each time the idle pill is hidden or shown, and none for other settings", async () => {
+    await loadPage();
+
+    await switchIdlePill(false);
+    expect(layouts()).toEqual([PILL, { ...PILL, visible: false }]);
+    await switchIdlePill(true);
+    expect(layouts()).toEqual([PILL, { ...PILL, visible: false }, PILL]);
+
+    field("menu-hold-to-talk-toggle").dispatchEvent(new Event("change"));
+    await settled();
+    expect([commandCalls("app_save_settings").length, layouts().length]).toEqual([3, 3]);
+  });
+
+  it("says why a recording, folder or page did not open", async () => {
+    await loadPage();
+    await startDictation("recording");
+    listeners.get("worker-session-event")!({
+      payload: { session_id: "session-live", event: { type: "error", text: "Network down" }, done: true },
+    });
+    await openMenuWith(recordings);
+    const openings = [
+      [() => cards().querySelector<HTMLElement>(".recording-row")!, "recording_open", "Could not open recording"],
+      [() => field("failure-open-recording"), "recording_open", "Could not open recording"],
+      [() => field("menu-open-recordings"), "recordings_open_folder", "Could not open recordings folder"],
+      [() => field("menu-open-logs"), "logs_open_folder", "Could not open log folder"],
+      [() => field("menu-key-link"), "open_api_keys_page", "Could not open the API keys page"],
+    ] as const;
+
+    for (const [button, command, failureText] of openings) {
+      for (const [reason, shown] of [["Access denied", "Access denied"], ["", failureText]]) {
+        invoke.mockClear();
+        answerWith({ [command]: refuse(reason) });
+        button().click();
+        await settled();
+        expect([commandCalls(command).length, document.getElementById("toast")!.textContent]).toEqual([1, shown]);
+      }
+    }
   });
 });
