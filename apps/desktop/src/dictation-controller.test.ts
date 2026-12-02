@@ -938,6 +938,45 @@ describe("dictation controller", () => {
     expect(dictation.state).toBe("idle");
   });
 
+  it("ends a transcribing dictation as failed when handling its final event throws", async () => {
+    const { app, dictation, failures } = setup(DEFAULT_TRANSCRIPTION_MODEL, {
+      showTranscript: () => {
+        throw new Error("Pill broke");
+      },
+    });
+    await startRecording(dictation);
+    await dictation.toggleRecording();
+
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello world" }, true));
+
+    expect(failures).toEqual([{ message: "Pill broke", recordingSaved: true }]);
+    expect(app.named("recording_finish").map((call) => call.args)).toEqual([
+      { recordingId: "rec-1", status: "failed", transcript: "", error: "Pill broke" },
+    ]);
+    expect(dictation.state).toBe("idle");
+  });
+
+  it("keeps recording when handling a Live piece or warning throws", async () => {
+    const { app, dictation, failures, logs } = setup(LIVE_TRANSCRIPTION_MODEL, {
+      showTranscript: () => {
+        throw new Error("Pill broke");
+      },
+      showToast: () => {
+        throw new Error("Toast broke");
+      },
+    });
+    await startRecording(dictation);
+
+    await dictation.receiveSessionEvent(sessionEvent({ type: "partial", text: "Hello" }));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "warning", text: "Slow connection" }));
+
+    expect(logs).toContain("session event failed=Pill broke");
+    expect(logs).toContain("session event failed=Toast broke");
+    expect(failures).toEqual([]);
+    expect(app.named("recording_finish")).toEqual([]);
+    expect(dictation.state).toBe("recording");
+  });
+
   it("shows no old failure on the next recording when cancelled while a session error is saved", async () => {
     const { app, mic, dictation, failures } = setup();
     await startRecording(dictation);
