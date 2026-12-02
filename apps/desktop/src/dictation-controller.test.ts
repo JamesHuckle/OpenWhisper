@@ -1364,6 +1364,79 @@ describe("dictation controller", () => {
     expect(app.named("worker_finalize_session_audio")).toHaveLength(1);
   });
 
+  describe("shortcut presses while the microphone is still opening", () => {
+    // Keeps capture.start waiting, as microphone permission does, until micOpens.
+    function setupWithSlowMicrophone() {
+      const run = setup();
+      const start = run.mic.capture.start;
+      let micOpens = () => undefined as void;
+      run.mic.capture.start = (send) =>
+        new Promise<void>((resolve) => {
+          micOpens = () => resolve(start(send));
+        });
+      return { ...run, micOpens: () => micOpens() };
+    }
+
+    it("stops once after a second toggle press", async () => {
+      const { app, mic, dictation, micOpens } = setupWithSlowMicrophone();
+      const first = dictation.toggleRecording();
+      await settle();
+      await dictation.toggleRecording();
+      micOpens();
+      await first;
+      await settle();
+      expect(mic.capture.isActive()).toBe(false);
+      expect(app.named("worker_finalize_session_audio")).toHaveLength(1);
+    });
+
+    it("keeps recording after a third toggle press", async () => {
+      const { app, mic, dictation, micOpens } = setupWithSlowMicrophone();
+      const first = dictation.toggleRecording();
+      await settle();
+      await dictation.toggleRecording();
+      await dictation.toggleRecording();
+      expect(dictation.state).toBe("starting");
+      micOpens();
+      await first;
+      await settle();
+      expect(dictation.state).toBe("recording");
+      expect(mic.capture.isActive()).toBe(true);
+      expect(app.named("worker_finalize_session_audio")).toHaveLength(0);
+
+      await dictation.toggleRecording();
+      await settle();
+      expect(app.named("worker_finalize_session_audio")).toHaveLength(1);
+    });
+
+    it("stops once when the hold shortcut is released", async () => {
+      const { app, mic, dictation, micOpens } = setupWithSlowMicrophone();
+      const press = dictation.pressToTalkStart();
+      await settle();
+      await dictation.pressToTalkStop();
+      expect(dictation.state).toBe("starting");
+      micOpens();
+      await press;
+      await settle();
+      expect(mic.capture.isActive()).toBe(false);
+      expect(app.named("worker_finalize_session_audio")).toHaveLength(1);
+    });
+
+    it("keeps recording while the hold shortcut is held, and stops on release", async () => {
+      const { app, mic, dictation, micOpens } = setupWithSlowMicrophone();
+      const press = dictation.pressToTalkStart();
+      await settle();
+      micOpens();
+      await press;
+      await settle();
+      expect(dictation.state).toBe("recording");
+      expect(mic.capture.isActive()).toBe(true);
+
+      await dictation.pressToTalkStop();
+      await settle();
+      expect(app.named("worker_finalize_session_audio")).toHaveLength(1);
+    });
+  });
+
   it("never pastes a transcript that arrives while a cancel stops its session", async () => {
     const { app, dictation } = setup();
     await startRecording(dictation);
