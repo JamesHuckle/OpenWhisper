@@ -420,7 +420,7 @@ describe("settings arrow on the pill", () => {
     await settled();
     holdPaste = true;
     listeners.get("worker-session-event")!({
-      payload: { session_id: "session-live", event: { type: "final", text: "Hello" }, done: true },
+      payload: { session_id: "session-live", event: { type: "final", text: "Hello" } },
     });
     await settled();
     const transcribe = () => cards().querySelector<HTMLButtonElement>(".recording-transcribe")!;
@@ -521,7 +521,7 @@ describe("pill and menu behaviour once guarded by source text checks", () => {
     await startDictation("recording");
 
     listeners.get("worker-session-event")!({
-      payload: { session_id: "session-live", event: { type: "error", text: "Network down" }, done: true },
+      payload: { session_id: "session-live", event: { type: "error", text: "Network down" } },
     });
     await vi.waitFor(() => expect(widget().dataset.notice).toBe("true"));
 
@@ -539,7 +539,7 @@ describe("pill and menu behaviour once guarded by source text checks", () => {
     const openRecording = document.getElementById("failure-open-recording") as HTMLButtonElement;
     await startDictation("recording");
     listeners.get("worker-session-event")!({
-      payload: { session_id: "session-live", event: { type: "error", text: "Network down" }, done: true },
+      payload: { session_id: "session-live", event: { type: "error", text: "Network down" } },
     });
     await vi.waitFor(() => expect(widget().dataset.state).toBe("idle"));
     expect(openRecording.disabled).toBe(false);
@@ -636,7 +636,7 @@ describe("Windows update", () => {
     await settled();
     holdPaste = true;
     listeners.get("worker-session-event")!({
-      payload: { session_id: "session-live", event: { type: "final", text: "Hello" }, done: true },
+      payload: { session_id: "session-live", event: { type: "final", text: "Hello" } },
     });
     await settled();
     expect([steps, widget().dataset.state]).toEqual([["download"], "transcribing"]);
@@ -832,7 +832,7 @@ describe("settings the page shows", () => {
     await loadPage();
     await startDictation("recording");
     listeners.get("worker-session-event")!({
-      payload: { session_id: "session-live", event: { type: "error", text: "Network down" }, done: true },
+      payload: { session_id: "session-live", event: { type: "error", text: "Network down" } },
     });
     await openMenuWith(recordings);
     const openings = [

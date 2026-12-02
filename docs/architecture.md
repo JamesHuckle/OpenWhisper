@@ -159,11 +159,11 @@ and errors as `code: message` text, such as
 `bad_request: Unknown session_id`.
 
 Live text, warnings and the result reach the window as the
-`worker-session-event` Tauri event. `done` marks the session's last event (a
-`final` or `error`), after which the session is forgotten:
+`worker-session-event` Tauri event. A `final` or `error` event is the
+session's last, after which the session is forgotten:
 
 ```json
-{ "session_id": "...", "event": { "type": "partial", "text": " and then the meeting" }, "done": false }
+{ "session_id": "...", "event": { "type": "partial", "text": " and then the meeting" } }
 ```
 
 Errors and warnings never quote the request: a failed transcription's

@@ -11,8 +11,8 @@ import {
 import { deliverFinalTranscript, type TargetWrite } from "./target-write";
 
 export type TranscriptEvent = { type: "partial" | "final" | "warning" | "error"; text: string };
-// One update the app pushes for a session; `done` marks its last one.
-export type WorkerSessionEvent = { session_id: string; event: TranscriptEvent; done?: boolean };
+// One update the app pushes for a session; a final or error event is its last.
+export type WorkerSessionEvent = { session_id: string; event: TranscriptEvent };
 // "starting" shows the listening pill the moment the shortcut is pressed,
 // while the microphone is still opening.
 export type WidgetState = "idle" | "starting" | "recording" | "transcribing";
@@ -733,7 +733,8 @@ export function createDictationController(deps: DictationDeps) {
     } catch (error) {
       const text = errorMessage(error, "Could not finish the transcription");
       log(`session event failed=${text}`);
-      if (message.done && (state === "recording" || state === "transcribing")) {
+      const last = event.type === "final" || event.type === "error";
+      if (last && (state === "recording" || state === "transcribing")) {
         await failAndReset(text, () => currentSessionId === sessionId);
       }
     }

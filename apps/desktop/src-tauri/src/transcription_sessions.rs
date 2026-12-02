@@ -9,7 +9,7 @@
 //! failed), the saved recording is transcribed with the Standard model
 //! instead, once. Either is tidied before its final event. Live text,
 //! warnings and the result reach the window as `worker-session-event`
-//! payloads: `{ session_id, event, done }`.
+//! payloads: `{ session_id, event }`.
 //!
 //! Stopping a session cancels its token: whatever request it is waiting for
 //! is dropped at once and it sends no more events.
@@ -217,11 +217,10 @@ impl Sessions {
         if session.cancel.is_cancelled() {
             return;
         }
-        let done = matches!(event["type"].as_str(), Some("final" | "error"));
-        if done {
+        if is_last_event(&event) {
             lock(&self.sessions).remove(&session.id);
         }
-        (self.emit)(json!({ "session_id": session.id, "event": event, "done": done }));
+        (self.emit)(json!({ "session_id": session.id, "event": event }));
     }
 
     /// Live text goes to the window as it arrives, until the session stops.
@@ -234,7 +233,6 @@ impl Sessions {
                 emit(json!({
                     "session_id": session_id,
                     "event": { "type": "partial", "text": text },
-                    "done": false,
                 }));
             }
         })
@@ -459,9 +457,8 @@ impl Sessions {
             state.finalizing = true;
             audio
         };
+        // Its final or error event has forgotten the session, or a stop has.
         let finished = until_cancelled(&session.cancel, self.run_finalize(&session, audio)).await;
-        // Finalizing always ends a session, even when it fails.
-        lock(&self.sessions).remove(&session.id);
         if finished.is_none() {
             Self::log_cancelled(&session);
         }
@@ -689,6 +686,11 @@ impl Sessions {
     }
 }
 
+/// A final or error event is a session's last.
+fn is_last_event(event: &Value) -> bool {
+    matches!(event["type"].as_str(), Some("final" | "error"))
+}
+
 /// Runs `work` until it finishes (Some) or the session stops (None).
 async fn until_cancelled<T>(
     cancel: &CancellationToken,
@@ -747,7 +749,7 @@ mod tests {
     }
 
     impl Harness {
-        /// The (type, text, done) of every event so far.
+        /// The (type, text, is last) of every event so far.
         fn events(&self) -> Vec<(String, String, bool)> {
             self.events
                 .lock()
@@ -757,7 +759,7 @@ mod tests {
                     (
                         event["event"]["type"].as_str().unwrap().to_string(),
                         event["event"]["text"].as_str().unwrap_or("").to_string(),
-                        event["done"].as_bool().unwrap(),
+                        is_last_event(&event["event"]),
                     )
                 })
                 .collect()

@@ -196,8 +196,8 @@ async function settle() {
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function sessionEvent(event: WorkerSessionEvent["event"], done = false): WorkerSessionEvent {
-  return { session_id: "s-1", event, done };
+function sessionEvent(event: WorkerSessionEvent["event"]): WorkerSessionEvent {
+  return { session_id: "s-1", event };
 }
 
 async function startRecording(dictation: ReturnType<typeof setup>["dictation"]) {
@@ -813,7 +813,7 @@ describe("dictation controller", () => {
     mic.hear(100);
 
     await dictation.receiveSessionEvent(
-      sessionEvent({ type: "error", text: "OpenAI is unreachable" }, true),
+      sessionEvent({ type: "error", text: "OpenAI is unreachable" }),
     );
 
     expect(failures).toEqual([{ message: "OpenAI is unreachable", recordingSaved: true }]);
@@ -831,7 +831,7 @@ describe("dictation controller", () => {
     await startRecording(dictation);
     await dictation.toggleRecording();
 
-    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello world" }, true));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello world" }));
 
     expect(app.named("insert_final_text").map((call) => call.args)).toEqual([
       { text: "Hello world" },
@@ -848,7 +848,7 @@ describe("dictation controller", () => {
     await startRecording(dictation);
     await dictation.toggleRecording();
 
-    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: " Hello world " }, true));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: " Hello world " }));
 
     expect(pill.shown).toEqual([{ text: " Hello world ", final: true }]);
     expect(app.commands().filter((command) => command === "recording_finish" || command === "insert_final_text"))
@@ -867,7 +867,7 @@ describe("dictation controller", () => {
     await startRecording(dictation);
     await dictation.toggleRecording();
 
-    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello world" }, true));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello world" }));
 
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", status: "complete", transcript: "Hello world", error: "" },
@@ -888,7 +888,7 @@ describe("dictation controller", () => {
       mic.hear(BATCH);
       await dictation.toggleRecording();
 
-      await dictation.receiveSessionEvent(sessionEvent({ type: "final", text }, true));
+      await dictation.receiveSessionEvent(sessionEvent({ type: "final", text }));
 
       expect(app.commands()).not.toContain("insert_final_text");
       expect(app.commands()).not.toContain("copy_to_clipboard");
@@ -908,7 +908,6 @@ describe("dictation controller", () => {
       await dictation.receiveSessionEvent({
         session_id: "s-2",
         event: { type: "final", text: "Found it" },
-        done: true,
       });
       expect(app.named("recording_finish").at(-1)?.args).toEqual({
         recordingId: "rec-1",
@@ -927,7 +926,7 @@ describe("dictation controller", () => {
     await startRecording(dictation);
     await dictation.toggleRecording();
 
-    await dictation.receiveSessionEvent(sessionEvent({ type: "error", text: "" }, true));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "error", text: "" }));
 
     expect(failures).toEqual([{ message: "Transcription failed", recordingSaved: true }]);
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
@@ -947,7 +946,7 @@ describe("dictation controller", () => {
     await startRecording(dictation);
     await dictation.toggleRecording();
 
-    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello world" }, true));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello world" }));
 
     expect(failures).toEqual([{ message: "Pill broke", recordingSaved: true }]);
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
@@ -983,7 +982,7 @@ describe("dictation controller", () => {
     await dictation.toggleRecording();
     app.hold("recording_finish");
 
-    const failing = dictation.receiveSessionEvent(sessionEvent({ type: "error", text: "OpenAI is unreachable" }, true));
+    const failing = dictation.receiveSessionEvent(sessionEvent({ type: "error", text: "OpenAI is unreachable" }));
     await settle();
     expect(app.named("recording_finish")).toHaveLength(1);
     await dictation.cancelTranscription();
@@ -1054,7 +1053,7 @@ describe("dictation controller", () => {
     await startRecording(dictation);
     mic.holdStop();
     const failing = dictation.receiveSessionEvent(
-      sessionEvent({ type: "error", text: "OpenAI is unreachable" }, true),
+      sessionEvent({ type: "error", text: "OpenAI is unreachable" }),
     );
     await settle();
 
@@ -1121,7 +1120,7 @@ describe("dictation controller", () => {
       { recordingId: "imported-1", sessionId: "s-1" },
     ]);
 
-    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "From a file" }, true));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "From a file" }));
     expect(app.named("copy_to_clipboard").map((call) => call.args)).toEqual([
       { text: "From a file" },
     ]);
@@ -1141,7 +1140,7 @@ describe("dictation controller", () => {
       { recordingId: "rec-9", sessionId: "s-1" },
     ]);
 
-    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Again" }, true));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Again" }));
     expect(app.named("copy_to_clipboard").map((call) => call.args)).toEqual([{ text: "Again" }]);
     expect(app.commands()).not.toContain("insert_final_text");
   });
@@ -1190,7 +1189,7 @@ describe("dictation controller", () => {
     app.fail("recording_append_chunk", new Error("Disk full"));
 
     await dictation.receiveSessionEvent(
-      sessionEvent({ type: "error", text: "OpenAI is unreachable" }, true),
+      sessionEvent({ type: "error", text: "OpenAI is unreachable" }),
     );
 
     expect(app.named("recording_append_chunk")).toHaveLength(1);
@@ -1372,7 +1371,7 @@ describe("dictation controller", () => {
     app.hold("worker_stop_session");
 
     const cancelling = dictation.cancelTranscription();
-    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Too late" }, true));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Too late" }));
     app.release("worker_stop_session");
     await cancelling;
     await settle();
@@ -1692,7 +1691,7 @@ describe("dictation controller", () => {
       await dictation.toggleRecording();
       await settle();
 
-      await dictation.receiveSessionEvent(sessionEvent({ type: "error", text: "No audio found" }, true));
+      await dictation.receiveSessionEvent(sessionEvent({ type: "error", text: "No audio found" }));
       await settle();
 
       expect(app.named("worker_finalize_session_audio")).toHaveLength(1);
@@ -1756,7 +1755,7 @@ describe("dictation controller", () => {
     expect(app.named("worker_finalize_session_audio").map((call) => call.args)).toEqual([
       { recordingId: "rec-9", sessionId: "s-1" },
     ]);
-    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Again" }, true));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Again" }));
     expect(dictation.state).toBe("idle");
 
     await dictation.transcribeImportedFile();
@@ -1879,7 +1878,7 @@ describe("dictation controller", () => {
     const retry = dictation.retranscribeRecording("rec-9");
     await settle();
 
-    await dictation.receiveSessionEvent(sessionEvent({ type: "error", text: "OpenAI is unreachable" }, true));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "error", text: "OpenAI is unreachable" }));
     app.reject("worker_finalize_session_audio", new Error("Session already ended"));
     await retry;
     await settle();
@@ -1947,7 +1946,7 @@ describe("dictation controller", () => {
     expect(toasts).toEqual([]);
     app.release("worker_finalize_session_audio");
     await retry;
-    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "hello" }, true));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "hello" }));
     await settle();
     expect(app.named("recording_finish").map((call) => call.args)).toContainEqual({
       recordingId: "rec-9",
@@ -2013,7 +2012,7 @@ describe("dictation controller", () => {
     expect(dictation.state).toBe("transcribing");
     expect(ran).toBe(false);
 
-    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Imported" }, true));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Imported" }));
     await task;
     expect(ran).toBe(true);
   });
