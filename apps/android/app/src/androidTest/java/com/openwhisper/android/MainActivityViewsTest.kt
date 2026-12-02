@@ -1,10 +1,14 @@
 package com.openwhisper.android
 
+import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -15,6 +19,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.openwhisper.android.accessibility.OpenWhisperAccessibilityService
 import com.openwhisper.android.recordings.StoredRecording
 import com.openwhisper.android.settings.SecureApiKeyStore
 import java.util.concurrent.CountDownLatch
@@ -100,10 +105,13 @@ class MainActivityViewsTest {
                     assertEquals(listOf(0, activity.dp(top), 0, activity.dp(bottom)),
                         listOf(label.paddingLeft, label.paddingTop, label.paddingRight, label.paddingBottom))
                 }
-                fun assertStatusRow(index: Int, labelRes: Int, top: Int) {
-                    assertLabel(index, null, sp(17f), heading, top, 8)
-                    assertTrue((views[index] as TextView).text.startsWith(activity.getString(labelRes)))
-                }
+                fun assertStatusRow(index: Int, labelRes: Int, stateRes: Int, top: Int) =
+                    assertLabel(index, status(labelRes, stateRes), sp(17f), heading, top, 8)
+                val accessibilityEnabled = activity.getSystemService(AccessibilityManager::class.java)
+                    .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                    .any { it.resolveInfo.serviceInfo.name == OpenWhisperAccessibilityService::class.java.name }
+                val microphoneGranted =
+                    activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 fun assertButton(button: Button, textRes: Int) {
                     assertEquals(activity.getString(textRes), button.text.toString())
                     assertFalse(button.isAllCaps)
@@ -112,12 +120,21 @@ class MainActivityViewsTest {
                 assertEquals(17, views.size)
                 assertLabel(0, activity.getString(R.string.app_name), sp(30f), title, 0, 0)
                 assertLabel(1, activity.getString(R.string.main_tagline), sp(16f), secondary, 8, 24)
-                assertStatusRow(2, R.string.accessibility_service_label, 0)
+                assertStatusRow(
+                    2,
+                    R.string.accessibility_service_label,
+                    if (accessibilityEnabled) R.string.enabled else R.string.not_enabled,
+                    0,
+                )
                 assertButton(views[3] as Button, R.string.enable_accessibility)
-                assertStatusRow(4, R.string.microphone_permission_label, 22)
+                assertStatusRow(
+                    4,
+                    R.string.microphone_permission_label,
+                    if (microphoneGranted) R.string.granted else R.string.not_granted,
+                    22,
+                )
                 assertButton(views[5] as Button, R.string.grant_microphone)
-                assertStatusRow(6, R.string.api_key_label, 22)
-                assertEquals(keyStatus(R.string.not_saved), (views[6] as TextView).text.toString())
+                assertStatusRow(6, R.string.api_key_label, R.string.not_saved, 22)
                 assertTrue(views[7] is EditText)
                 val keyButtons = views[8] as LinearLayout
                 assertEquals(Gravity.END, keyButtons.gravity and Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK)
@@ -188,7 +205,7 @@ class MainActivityViewsTest {
                 awaitStorage(scenario)
                 scenario.onActivity { activity ->
                     assertEquals(
-                        keyStatus(R.string.not_saved),
+                        status(R.string.api_key_label, R.string.not_saved),
                         (contentViews(activity)[6] as TextView).text.toString(),
                     )
                     assertNotNull(recordingRow(activity, "newer.wav"))
@@ -231,9 +248,9 @@ class MainActivityViewsTest {
         assertEquals("failed", OpenWhisperApplication.recordings(context).get(recording.id)?.status)
     }
 
-    private fun keyStatus(state: Int) = context.getString(
+    private fun status(label: Int, state: Int) = context.getString(
         R.string.status_format,
-        context.getString(R.string.api_key_label),
+        context.getString(label),
         context.getString(state),
     )
 }
