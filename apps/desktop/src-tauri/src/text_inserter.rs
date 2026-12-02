@@ -12,7 +12,7 @@
 //! text is kept out of clipboard history and cloud sync.
 
 use openwhisper_core::overlay_geometry::cursor_entered_new_monitor;
-use crate::overlay_positioner;
+use crate::overlay_positioner::{self, to_hwnd};
 use openwhisper_core::paste_target::{self, Blocked, FinalWrite, Observation, WriteOutcome};
 use openwhisper_core::sync::lock;
 use std::ffi::c_void;
@@ -102,10 +102,6 @@ const KEY_DOWN: KEYBD_EVENT_FLAGS = KEYBD_EVENT_FLAGS(0);
 
 /// Handles are kept as `isize` (in atomics and the session); they become
 /// `HWND` and `HHOOK` only for a Windows call.
-fn to_hwnd(handle: isize) -> HWND {
-    HWND(handle as *mut c_void)
-}
-
 fn to_hhook(handle: isize) -> HHOOK {
     HHOOK(handle as *mut c_void)
 }
@@ -398,36 +394,26 @@ fn release_held_ctrl() {
     send_inputs(&inputs);
 }
 
+/// Sends each key press and its release in order, at most `pairs_per_batch`
+/// pairs per call; false at the first batch Windows does not fully accept.
+fn send_key_presses(keys: impl Iterator<Item = (INPUT, INPUT)>, pairs_per_batch: usize) -> bool {
+    let inputs: Vec<INPUT> = keys.flat_map(|(down, up)| [down, up]).collect();
+    inputs.chunks(pairs_per_batch * 2).all(send_inputs)
+}
+
 fn type_unicode(text: &str) -> bool {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    for chunk in units.chunks(64) {
-        let mut inputs = Vec::with_capacity(chunk.len() * 2);
-        for &unit in chunk {
-            inputs.push(unicode_key(unit, KEY_DOWN));
-            inputs.push(unicode_key(unit, KEYEVENTF_KEYUP));
-        }
-        if !send_inputs(&inputs) {
-            return false;
-        }
-    }
-    true
+    send_key_presses(
+        text.encode_utf16()
+            .map(|unit| (unicode_key(unit, KEY_DOWN), unicode_key(unit, KEYEVENTF_KEYUP))),
+        64,
+    )
 }
 
 fn press_backspace(count: usize) -> bool {
-    let mut remaining = count;
-    while remaining > 0 {
-        let chunk_size = remaining.min(128);
-        let mut inputs = Vec::with_capacity(chunk_size * 2);
-        for _ in 0..chunk_size {
-            inputs.push(kbd(VK_BACK, KEY_DOWN));
-            inputs.push(kbd(VK_BACK, KEYEVENTF_KEYUP));
-        }
-        if !send_inputs(&inputs) {
-            return false;
-        }
-        remaining -= chunk_size;
-    }
-    true
+    send_key_presses(
+        std::iter::repeat_n((kbd(VK_BACK, KEY_DOWN), kbd(VK_BACK, KEYEVENTF_KEYUP)), count),
+        128,
+    )
 }
 
 fn paste_shortcut() -> bool {

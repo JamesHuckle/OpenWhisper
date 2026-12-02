@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
 };
 
-fn to_hwnd(handle: isize) -> HWND {
+pub(crate) fn to_hwnd(handle: isize) -> HWND {
     HWND(handle as *mut c_void)
 }
 
