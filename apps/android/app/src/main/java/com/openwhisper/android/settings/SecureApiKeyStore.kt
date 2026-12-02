@@ -2,9 +2,12 @@ package com.openwhisper.android.settings
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -30,19 +33,40 @@ class SecureApiKeyStore(context: Context) {
         preferences.edit().putString(API_KEY, encoded).apply()
     }
 
+    /**
+     * The saved key, or null when none is saved. A stored value that can never
+     * be decrypted (malformed, or its Keystore key gone) is cleared. Any other
+     * failure, such as a Keystore service error, keeps it and throws
+     * [ApiKeyUnreadableException], so a later read can still succeed.
+     */
     fun load(): String? {
         val encoded = preferences.getString(API_KEY, null) ?: return null
-        return runCatching {
-            val parts = encoded.split(":", limit = 3)
+        val parts = encoded.split(":", limit = 3)
+        val iv: ByteArray
+        val encrypted: ByteArray
+        try {
             require(parts.size == 3 && parts[0] == VERSION)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            val iv = Base64.decode(parts[1], Base64.NO_WRAP)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-            cipher.doFinal(Base64.decode(parts[2], Base64.NO_WRAP)).decodeToString()
-        }.getOrElse {
-            clear()
-            null
+            iv = Base64.decode(parts[1], Base64.NO_WRAP)
+            encrypted = Base64.decode(parts[2], Base64.NO_WRAP)
+            require(iv.size == GCM_IV_BYTES)
+        } catch (error: IllegalArgumentException) {
+            return clearUnreadable(error)
         }
+        return try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.doFinal(encrypted).decodeToString()
+        } catch (error: Exception) {
+            if (canNeverBeDecrypted(error)) return clearUnreadable(error)
+            Log.w(LOG_TAG, "Saved API key could not be read; keeping it (${error.javaClass.name})")
+            throw ApiKeyUnreadableException(error)
+        }
+    }
+
+    private fun clearUnreadable(error: Exception): String? {
+        Log.w(LOG_TAG, "Saved API key can never be decrypted; clearing it (${error.javaClass.name})")
+        clear()
+        return null
     }
 
     fun clear() {
@@ -73,5 +97,24 @@ class SecureApiKeyStore(context: Context) {
         const val KEYSTORE = "AndroidKeyStore"
         const val KEY_ALIAS = "openwhisper_api_key_v1"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
+        const val GCM_IV_BYTES = 12
+        const val GCM_TAG_BITS = 128
+        const val LOG_TAG = "OpenWhisperSecrets"
     }
 }
+
+/**
+ * True only when [error] proves the saved key can never be decrypted: the
+ * ciphertext fails its integrity check (wrong key or corrupt data), or the
+ * Keystore key is permanently invalidated. An UnrecoverableKeyException alone
+ * is not proof, since Android also wraps Keystore service errors in it, so its
+ * causes are checked instead.
+ */
+internal fun canNeverBeDecrypted(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.any {
+        it is AEADBadTagException || it is KeyPermanentlyInvalidatedException
+    }
+
+/** The saved API key exists but could not be decrypted just now; it was kept. */
+class ApiKeyUnreadableException(cause: Throwable) :
+    Exception("The saved OpenAI API key could not be read just now. Try again.", cause)

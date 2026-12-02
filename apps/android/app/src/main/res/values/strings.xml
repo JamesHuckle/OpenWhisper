@@ -35,6 +35,9 @@
     <string name="not_granted">not granted</string>
     <string name="saved_securely">saved securely</string>
     <string name="not_saved">not saved</string>
+    <string name="saved_but_unreadable">saved, but can’t be read right now. Reopen this screen to try again</string>
+    <string name="api_key_save_failed_title">Couldn’t save the API key</string>
+    <string name="api_key_save_failed_message">Android’s secure storage didn’t respond. Try again. Any key saved before is unchanged.</string>
     <string name="demo_title">OpenWhisper end-to-end test</string>
     <string name="demo_instructions">Tap the first field. The microphone should appear beside the A key. The password field must never show it.</string>
     <string name="demo_initial_text">Hello </string>

@@ -159,7 +159,9 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             contentDescription = getString(R.string.api_key_label)
-            setText(secretStore.load().orEmpty())
+            // A key that cannot be read just now leaves the field empty; the
+            // status row above says so.
+            setText(runCatching { secretStore.load() }.getOrNull().orEmpty())
         }
         content.addView(apiKey)
         content.addView(LinearLayout(this).apply {
@@ -171,9 +173,14 @@ class MainActivity : Activity() {
                 refreshStatus()
             })
             addView(button(getString(R.string.save_securely)) {
-                secretStore.save(apiKey.text.toString())
-                apiKey.setText(secretStore.load().orEmpty())
-                apiKey.setSelection(apiKey.text.length)
+                runCatching { secretStore.save(apiKey.text.toString()) }
+                    .onSuccess {
+                        apiKey.setText(apiKey.text.toString().trim())
+                        apiKey.setSelection(apiKey.text.length)
+                    }
+                    .onFailure {
+                        showMessage(R.string.api_key_save_failed_title, getString(R.string.api_key_save_failed_message))
+                    }
                 refreshStatus()
             })
         })
@@ -425,9 +432,13 @@ class MainActivity : Activity() {
                 R.string.not_granted
             },
         )
-        onStorageThread({ secretStore.load() == null }) { missing ->
-            keyStatus.text =
-                statusText(R.string.api_key_label, if (missing) R.string.not_saved else R.string.saved_securely)
+        onStorageThread({ runCatching { secretStore.load() } }) { loaded ->
+            val state = when {
+                loaded.isFailure -> R.string.saved_but_unreadable
+                loaded.getOrNull() == null -> R.string.not_saved
+                else -> R.string.saved_securely
+            }
+            keyStatus.text = statusText(R.string.api_key_label, state)
         }
     }
 
