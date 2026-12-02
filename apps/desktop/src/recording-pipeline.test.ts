@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  AudioUploadQueue,
   joinAudioParts,
   sendAudioChunk,
-  SessionAudioQueue,
+  type AudioChunk,
   type Invoke,
 } from "./recording-pipeline";
 
@@ -10,7 +11,7 @@ function chunk(value: number): ArrayBuffer {
   return Uint8Array.of(value).buffer;
 }
 
-function valueOf(buffer: ArrayBuffer): number {
+function valueOf(buffer: AudioChunk): number {
   return new Uint8Array(buffer)[0];
 }
 
@@ -21,7 +22,7 @@ async function settle() {
 describe("recording startup latency contracts", () => {
   it("retains opening audio while worker startup is arbitrarily delayed", async () => {
     const uploaded: string[] = [];
-    const queue = new SessionAudioQueue(async (sessionId, buffer) => {
+    const queue = new AudioUploadQueue(async (sessionId, buffer) => {
       uploaded.push(`${sessionId}:${Array.from(new Uint8Array(buffer)).join(",")}`);
     });
 
@@ -32,7 +33,7 @@ describe("recording startup latency contracts", () => {
 
     expect(uploaded).toEqual([]);
 
-    queue.attachSession("cold-worker");
+    queue.attach("cold-worker");
     await queue.drain();
 
     expect(uploaded).toEqual(["cold-worker:1,2", "cold-worker:3"]);
@@ -44,7 +45,7 @@ describe("recording startup latency contracts", () => {
     const firstUploadGate = new Promise<void>((resolve) => {
       releaseFirstUpload = resolve;
     });
-    const queue = new SessionAudioQueue(async (_sessionId, buffer) => {
+    const queue = new AudioUploadQueue(async (_sessionId, buffer) => {
       const value = valueOf(buffer);
       if (value === 1) await firstUploadGate;
       uploaded.push(value);
@@ -52,7 +53,7 @@ describe("recording startup latency contracts", () => {
 
     queue.append(chunk(1));
     queue.append(chunk(2));
-    queue.attachSession("realtime-websocket");
+    queue.attach("realtime-websocket");
     queue.append(chunk(3));
     await Promise.resolve();
 
@@ -69,12 +70,12 @@ describe("recording startup latency contracts", () => {
     const lastUploadGate = new Promise<void>((resolve) => {
       releaseLastUpload = resolve;
     });
-    const queue = new SessionAudioQueue(async (sessionId, buffer) => {
+    const queue = new AudioUploadQueue(async (sessionId, buffer) => {
       if (valueOf(buffer) === 9) await lastUploadGate;
       uploaded.push(`${sessionId}:${valueOf(buffer)}`);
     });
 
-    queue.attachSession("release-during-startup");
+    queue.attach("release-during-startup");
     queue.append(chunk(8));
     queue.append(chunk(9));
     let drained = false;
@@ -91,11 +92,11 @@ describe("recording startup latency contracts", () => {
   });
 
   it("fails a recording whose own audio upload fails", async () => {
-    const queue = new SessionAudioQueue(async () => {
+    const queue = new AudioUploadQueue(async () => {
       throw new Error("shell rejected the chunk");
     });
 
-    queue.attachSession("broken-recording");
+    queue.attach("broken-recording");
     queue.append(chunk(1));
 
     await expect(queue.drain()).rejects.toThrow("shell rejected the chunk");
@@ -116,25 +117,26 @@ describe("recording startup latency contracts", () => {
       calls.push({ command, bytes, headers: options?.headers });
     };
 
-    // The backup gets each batch, joined from the captured parts, in order.
-    let backupTail = Promise.resolve();
+    // The backup gets each batch, joined from the captured parts, in order,
+    // through its own queue.
+    const backupQueue = new AudioUploadQueue((recordingId, chunk) =>
+      sendAudioChunk(invoke, "recording_append_chunk", recordingId, chunk),
+    );
+    backupQueue.attach("recording-1");
     for (const parts of [[Uint8Array.of(1, 2), Uint8Array.of(3)], [Uint8Array.of(4, 255)]]) {
-      const combined = joinAudioParts(parts);
-      backupTail = backupTail.then(() =>
-        sendAudioChunk(invoke, "recording_append_chunk", "recording-1", combined),
-      );
+      backupQueue.append(joinAudioParts(parts));
     }
     // A Live session gets the same batches through its queue.
-    const queue = new SessionAudioQueue((sessionId, buffer) =>
+    const queue = new AudioUploadQueue((sessionId, buffer) =>
       sendAudioChunk(invoke, "worker_append_audio_chunk", sessionId, buffer),
     );
     queue.append(Uint8Array.of(5, 6).buffer);
-    queue.attachSession("session-1");
+    queue.attach("session-1");
     queue.append(Uint8Array.of(7).buffer);
 
     await settle();
     releaseFirst();
-    await backupTail;
+    await backupQueue.drain();
     await queue.drain();
 
     const backup = calls.filter((call) => call.command === "recording_append_chunk");

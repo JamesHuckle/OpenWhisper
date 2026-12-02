@@ -2,9 +2,10 @@ import audioRules from "../../../packages/protocol/audio-rules.json";
 import { errorMessage } from "./error-message";
 import { isLiveTranscription, type TranscriptionModel } from "./models";
 import {
+  AudioUploadQueue,
   joinAudioParts,
   sendAudioChunk,
-  SessionAudioQueue,
+  type AudioChunkCommand,
   type Invoke,
 } from "./recording-pipeline";
 import { deliverFinalTranscript, type TargetWrite } from "./target-write";
@@ -65,20 +66,6 @@ export type DictationController = ReturnType<typeof createDictationController>;
 
 const AUDIO_BATCH_BYTES = 16 * 1024;
 
-// One microphone capture's audio on its way to its WAV file.
-function newCaptureAudio() {
-  return {
-    // Chunks waiting for a full batch, or for the WAV file to open.
-    waitingChunks: [] as Uint8Array[],
-    waitingBytes: 0,
-    // Settles once every batch queued so far is written or has failed.
-    wavWrites: Promise.resolve(),
-    firstWriteError: null as unknown,
-    // The microphone stop a cancel found still waiting for the last samples.
-    stopAtCancel: null as Promise<void> | null,
-  };
-}
-
 /**
  * The dictation flow: starting and stopping a recording, its saved backup,
  * its transcription session, cancel at any point, and delivering the result.
@@ -86,6 +73,24 @@ function newCaptureAudio() {
  */
 export function createDictationController(deps: DictationDeps) {
   const { invoke, capture, log } = deps;
+
+  // Sends audio, in order, to one WAV file or one Live session.
+  function newAudioQueue(command: AudioChunkCommand) {
+    return new AudioUploadQueue((id, chunk) => sendAudioChunk(invoke, command, id, chunk));
+  }
+
+  // One microphone capture's audio on its way to its WAV file.
+  function newCaptureAudio() {
+    return {
+      // Chunks waiting for a full batch, or for the WAV file to open.
+      waitingChunks: [] as Uint8Array[],
+      waitingBytes: 0,
+      // Writes each batch to the WAV file, once it has opened.
+      wav: newAudioQueue("recording_append_chunk"),
+      // The microphone stop a cancel found still waiting for the last samples.
+      stopAtCancel: null as Promise<void> | null,
+    };
+  }
 
   let state: WidgetState = "idle";
   let currentSessionId: string | null = null;
@@ -105,7 +110,7 @@ export function createDictationController(deps: DictationDeps) {
   // stops. Each Live dictation gets a new queue, so a replaced one's late
   // uploads and failures never reach the next. When Live fails, the app
   // transcribes the saved backup with Standard instead.
-  let liveAudioQueue: SessionAudioQueue | null = null;
+  let liveAudioQueue: AudioUploadQueue | null = null;
   let targetWriteQueue: Promise<void> = Promise.resolve();
   let currentRecordingId: string | null = null;
   let lastFailedRecordingId: string | null = null;
@@ -245,11 +250,7 @@ export function createDictationController(deps: DictationDeps) {
     audio.waitingChunks = [];
     audio.waitingBytes = 0;
 
-    audio.wavWrites = audio.wavWrites
-      .then(() => sendAudioChunk(invoke, "recording_append_chunk", recordingId, combined))
-      .catch((error) => {
-        audio.firstWriteError ??= error;
-      });
+    audio.wav.append(combined);
     if (audio === captureAudio) liveAudioQueue?.append(combined.buffer);
   }
 
@@ -293,7 +294,8 @@ export function createDictationController(deps: DictationDeps) {
     }
     if (!current()) return false;
     flushAudioBatch();
-    await captureAudio.wavWrites;
+    // A failed write never replaces the failure being reported.
+    await captureAudio.wav.drain().catch(() => undefined);
     if (!current()) return false;
     const message = errorMessage(error);
     const recordingId = currentRecordingId;
@@ -344,11 +346,7 @@ export function createDictationController(deps: DictationDeps) {
         return;
       }
       const live = isLiveTranscription(settings.transcriptionModel);
-      liveAudioQueue = live
-        ? new SessionAudioQueue((sessionId, buffer) =>
-            sendAudioChunk(invoke, "worker_append_audio_chunk", sessionId, buffer),
-          )
-        : null;
+      liveAudioQueue = live ? newAudioQueue("worker_append_audio_chunk") : null;
 
       currentRecordingId = null;
       const audio = newCaptureAudio();
@@ -395,15 +393,16 @@ export function createDictationController(deps: DictationDeps) {
           // up, and a new recording may have started since. A cancelled
           // recording neither waits for nor reports the paste target.
           await audio.stopAtCancel;
+          audio.wav.attach(backupId);
           flushAudioBatch(audio, backupId);
-          await audio.wavWrites;
-          if (audio.firstWriteError) {
-            log(`recording append failed=${errorMessage(audio.firstWriteError)}`);
-          }
+          await audio.wav.drain().catch((error) => {
+            log(`recording append failed=${errorMessage(error)}`);
+          });
           await finishRecording(backupId, "cancelled", "", "Cancelled by user");
           return;
         }
         currentRecordingId = backupId;
+        audio.wav.attach(backupId);
         flushAudioBatch();
       } finally {
         markBackupOpened();
@@ -435,7 +434,7 @@ export function createDictationController(deps: DictationDeps) {
         return;
       }
       currentSessionId = sessionId;
-      liveAudioQueue?.attachSession(sessionId);
+      liveAudioQueue?.attach(sessionId);
       liveTranscript = "";
       streamTextToTarget = liveSession;
       targetWriteQueue = Promise.resolve();
@@ -517,8 +516,7 @@ export function createDictationController(deps: DictationDeps) {
           return true;
         },
       );
-      await audio.wavWrites;
-      if (audio.firstWriteError) throw audio.firstWriteError;
+      await audio.wav.drain();
       if (!owned()) return;
       // A Standard session's audio is read from the saved backup on disk, so
       // it crosses to the transcriber once instead of a second time while
@@ -571,8 +569,9 @@ export function createDictationController(deps: DictationDeps) {
     currentSessionId = null;
     if (sessionId) await stopSession(sessionId);
     await audio.stopAtCancel;
-    // Capture has stopped; let its last pieces reach the backup before closing it.
-    await audio.wavWrites;
+    // Capture has stopped; let its last pieces reach the backup before closing
+    // it. A failed write still lets the cancel finish.
+    await audio.wav.drain().catch(() => undefined);
     await finishCurrentRecording("cancelled", "", "Cancelled by user");
     cleanup();
     setState("idle");

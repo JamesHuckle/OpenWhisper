@@ -1,6 +1,9 @@
 import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
 
-export type AudioChunkUploader = (sessionId: string, buffer: ArrayBuffer) => Promise<unknown>;
+/** Raw PCM bytes on their way to a WAV file or a Live session. */
+export type AudioChunk = ArrayBuffer | Uint8Array;
+
+export type AudioChunkUploader = (id: string, chunk: AudioChunk) => Promise<unknown>;
 
 /** The shape of Tauri's invoke, so tests can pass a fake. */
 export type Invoke = (
@@ -26,7 +29,7 @@ export async function sendAudioChunk(
   invoke: Invoke,
   command: AudioChunkCommand,
   id: string,
-  chunk: ArrayBuffer | Uint8Array,
+  chunk: AudioChunk,
 ): Promise<void> {
   await invoke(command, chunk, { headers: { [AUDIO_CHUNK_ID_HEADERS[command]]: id } });
 }
@@ -43,45 +46,48 @@ export function joinAudioParts(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
 }
 
 /**
- * Keeps audio captured before a session exists, then uploads every chunk
- * serially. Serial uploads make the byte order independent of IPC latency.
- * Each recording gets its own queue, so one's uploads never reach another.
+ * Keeps audio captured before its WAV file or Live session exists, then
+ * uploads every chunk serially. Serial uploads make the byte order
+ * independent of IPC latency. Each WAV file and each Live session gets its
+ * own queue, so one's uploads and failures never reach another.
  */
-export class SessionAudioQueue {
-  private sessionId: string | null = null;
-  private buffered: ArrayBuffer[] = [];
+export class AudioUploadQueue {
+  private id: string | null = null;
+  private buffered: AudioChunk[] = [];
   private uploadTail: Promise<void> = Promise.resolve();
   private firstError: unknown = null;
 
   constructor(private readonly upload: AudioChunkUploader) {}
 
-  append(buffer: ArrayBuffer): void {
-    if (buffer.byteLength === 0) return;
-    if (!this.sessionId) {
-      this.buffered.push(buffer);
+  append(chunk: AudioChunk): void {
+    if (chunk.byteLength === 0) return;
+    if (!this.id) {
+      this.buffered.push(chunk);
       return;
     }
-    this.scheduleUpload(this.sessionId, buffer);
+    this.scheduleUpload(this.id, chunk);
   }
 
-  attachSession(sessionId: string): void {
-    if (this.sessionId && this.sessionId !== sessionId) {
-      throw new Error("An audio queue cannot be attached to two sessions");
+  /** Names the recording or session the audio goes to, and sends what waited. */
+  attach(id: string): void {
+    if (this.id && this.id !== id) {
+      throw new Error("An audio queue cannot be attached to two recordings or sessions");
     }
-    this.sessionId = sessionId;
+    this.id = id;
     const openingAudio = this.buffered.splice(0);
-    for (const buffer of openingAudio) this.scheduleUpload(sessionId, buffer);
+    for (const chunk of openingAudio) this.scheduleUpload(id, chunk);
   }
 
+  /** Waits for every upload queued so far; rejects with the first that failed. */
   async drain(): Promise<void> {
     await this.uploadTail;
     if (this.firstError !== null) throw this.firstError;
   }
 
-  private scheduleUpload(sessionId: string, buffer: ArrayBuffer): void {
+  private scheduleUpload(id: string, chunk: AudioChunk): void {
     this.uploadTail = this.uploadTail
       .then(async () => {
-        await this.upload(sessionId, buffer);
+        await this.upload(id, chunk);
       })
       .catch((error) => {
         if (this.firstError === null) this.firstError = error;
