@@ -413,30 +413,27 @@ class MainActivity : Activity() {
     }
 
     private fun refreshStatus() {
-        accessibilityStatus.text = getString(
-            R.string.status_format,
-            getString(R.string.accessibility_service_label),
-            getString(if (isAccessibilityServiceEnabled()) R.string.enabled else R.string.not_enabled),
+        accessibilityStatus.text = statusText(
+            R.string.accessibility_service_label,
+            if (isAccessibilityServiceEnabled()) R.string.enabled else R.string.not_enabled,
         )
-        microphoneStatus.text = getString(
-            R.string.status_format,
-            getString(R.string.microphone_permission_label),
-            getString(
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    R.string.granted
-                } else {
-                    R.string.not_granted
-                },
-            ),
+        microphoneStatus.text = statusText(
+            R.string.microphone_permission_label,
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                R.string.granted
+            } else {
+                R.string.not_granted
+            },
         )
         onStorageThread({ secretStore.load() == null }) { missing ->
-            keyStatus.text = getString(
-                R.string.status_format,
-                getString(R.string.api_key_label),
-                getString(if (missing) R.string.not_saved else R.string.saved_securely),
-            )
+            keyStatus.text =
+                statusText(R.string.api_key_label, if (missing) R.string.not_saved else R.string.saved_securely)
         }
     }
+
+    /** One status row's text, such as "Microphone permission: granted". */
+    private fun statusText(label: Int, state: Int) =
+        getString(R.string.status_format, getString(label), getString(state))
 
     private fun isAccessibilityServiceEnabled(): Boolean {
         val manager = getSystemService(AccessibilityManager::class.java)
@@ -465,13 +462,13 @@ class MainActivity : Activity() {
                         if (update != null) showUpdatePrompt(update)
                         else if (showUpToDate) showMessage(
                             R.string.up_to_date_title,
-                            R.string.up_to_date_message,
+                            getString(R.string.up_to_date_message),
                         )
                     },
                     onFailure = {
                         if (reportFailure) showMessage(
                             R.string.update_failed_title,
-                            R.string.update_failed_message,
+                            getString(R.string.update_failed_message),
                         )
                     },
                 )
@@ -515,7 +512,7 @@ class MainActivity : Activity() {
                         requestInstallOrLaunch(file)
                     },
                     onFailure = {
-                        showMessage(R.string.update_failed_title, R.string.update_failed_message)
+                        showMessage(R.string.update_failed_title, getString(R.string.update_failed_message))
                     },
                 )
             }
@@ -556,7 +553,7 @@ class MainActivity : Activity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
-    private fun showMessage(title: Int, message: Int) {
+    private fun showMessage(title: Int, message: CharSequence) {
         AlertDialog.Builder(this)
             .setTitle(title)
             .setMessage(message)
@@ -569,11 +566,7 @@ class MainActivity : Activity() {
         source.removeExtra(EXTRA_DICTATION_ERROR)
         window.decorView.post {
             if (isFinishing || isDestroyed) return@post
-            AlertDialog.Builder(this)
-                .setTitle(R.string.dictation_recovery_title)
-                .setMessage(getString(R.string.dictation_recovery_message, error))
-                .setPositiveButton(android.R.string.ok, null)
-                .show()
+            showMessage(R.string.dictation_recovery_title, getString(R.string.dictation_recovery_message, error))
         }
     }
 
