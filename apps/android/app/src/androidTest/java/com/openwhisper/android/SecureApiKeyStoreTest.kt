@@ -40,4 +40,15 @@ class SecureApiKeyStoreTest {
         store.clear()
         assertEquals(null, store.load())
     }
+
+    @Test
+    fun clearsAStoredValueThatCanNeverBeDecrypted() {
+        val preferences = context.getSharedPreferences("openwhisper_secrets", 0)
+        for (malformed in listOf("v0:AAAA:AAAA", "v1:not base64!:AAAA", "v1:AAAA:AAAA", "garbage")) {
+            preferences.edit().putString("api_key_encrypted", malformed).commit()
+
+            assertEquals(null, store.load())
+            assertFalse(malformed, preferences.contains("api_key_encrypted"))
+        }
+    }
 }
