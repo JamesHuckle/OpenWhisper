@@ -4,6 +4,7 @@ import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -61,6 +62,22 @@ class LongAudioChunkingTest {
     @Test
     fun fourHoursOfPcmIsSplitBelowUploadLimitWithoutLosingBytes() {
         assertChunkPlan(hours = 4)
+    }
+
+    @Test
+    fun chunkSizesFillEachChunkThenKeepTheRemainder() {
+        assertEquals(emptyList<Int>(), pcmChunkSizes(0, 10))
+        assertEquals(listOf(7), pcmChunkSizes(7, 10))
+        assertEquals(listOf(10), pcmChunkSizes(10, 10))
+        assertEquals(listOf(10, 1), pcmChunkSizes(11, 10))
+        assertEquals(listOf(10, 10, 5), pcmChunkSizes(25, 10))
+    }
+
+    @Test
+    fun chunkSizesRejectNegativeTotalsAndNonPositiveChunkLimits() {
+        assertThrows(IllegalArgumentException::class.java) { pcmChunkSizes(-1, 10) }
+        assertThrows(IllegalArgumentException::class.java) { pcmChunkSizes(10, 0) }
+        assertThrows(IllegalArgumentException::class.java) { pcmChunkSizes(10, -1) }
     }
 
     private fun assertChunkPlan(hours: Int) {
