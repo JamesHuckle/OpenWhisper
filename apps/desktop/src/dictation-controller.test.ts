@@ -1127,6 +1127,41 @@ describe("dictation controller", () => {
     expect(dictation.state).toBe("idle");
   });
 
+  it("still cancels a recording whose backup could not be written", async () => {
+    const { app, mic, dictation, failures, toasts } = setup();
+    app.fail("recording_append_chunk", new Error("Disk full"));
+    await startRecording(dictation);
+    mic.hear(BATCH);
+
+    await dictation.cancelTranscription();
+
+    expect(app.named("recording_append_chunk")).toHaveLength(1);
+    expect(app.named("recording_finish").map((call) => call.args)).toEqual([
+      { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" },
+    ]);
+    expect(failures).toEqual([]);
+    expect(toasts).toEqual(["Transcription cancelled. Raw audio is still saved."]);
+    expect(dictation.state).toBe("idle");
+  });
+
+  it("reports the session error, not the failed backup write, when a failed dictation's last audio cannot be saved", async () => {
+    const { app, mic, dictation, failures } = setup();
+    await startRecording(dictation);
+    mic.hear(100);
+    app.fail("recording_append_chunk", new Error("Disk full"));
+
+    await dictation.receiveSessionEvent(
+      sessionEvent({ type: "error", text: "OpenAI is unreachable" }, true),
+    );
+
+    expect(app.named("recording_append_chunk")).toHaveLength(1);
+    expect(failures).toEqual([{ message: "OpenAI is unreachable", recordingSaved: true }]);
+    expect(app.named("recording_finish").map((call) => call.args)).toEqual([
+      { recordingId: "rec-1", status: "failed", transcript: "", error: "OpenAI is unreachable" },
+    ]);
+    expect(dictation.state).toBe("idle");
+  });
+
   // A recording whose microphone could not stop: it is saved with the audio
   // it received, marked failed and shown as a failure, and the pill is idle.
   function expectMicrophoneStopFailure(
