@@ -383,7 +383,8 @@ export function createDictationController(deps: DictationDeps) {
       log(`capture ready startup_ms=${Math.round(performance.now() - startupStartedAt)}`);
 
       // A hold shortcut may be released, or a toggle shortcut may be pressed
-      // again, while microphone permission/capture is still starting.
+      // again, while microphone permission/capture is still starting. From
+      // here on the shortcut handlers stop the recording themselves.
       if (op === operationId && ((holdStart && !pressToTalkHeld) || toggleStart?.stopRequested)) {
         await stopRecording();
       }
@@ -816,9 +817,6 @@ export function createDictationController(deps: DictationDeps) {
       toggleStart = start;
       try {
         await startRecording();
-        if (toggleStart === start && start.stopRequested && currentState() === "recording") {
-          await stopRecording();
-        }
       } finally {
         if (toggleStart === start) toggleStart = null;
       }
@@ -834,19 +832,10 @@ export function createDictationController(deps: DictationDeps) {
 
     const start = {};
     holdStart = start;
-    // Set when the user released the shortcut while this start was still in
-    // flight and it is still current, so it stops once recording is active.
-    let releasedDuringStart = false;
     try {
       await startRecording();
-      releasedDuringStart = holdStart === start && !pressToTalkHeld && capture.isActive();
     } finally {
       if (holdStart === start) holdStart = null;
-    }
-
-    if (releasedDuringStart) {
-      log("pressToTalkStart detected release during startup");
-      await stopRecording();
     }
   }
 
