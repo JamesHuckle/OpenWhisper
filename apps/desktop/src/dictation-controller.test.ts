@@ -2017,6 +2017,33 @@ describe("dictation controller", () => {
     expect(ran).toBe(true);
   });
 
+  it("runs an idle task only once a transcript save a cancel left running is written", async () => {
+    // F1 (2026-12-02): the Windows installer closes the app, and a transcript
+    // not yet written is missing from the recordings list.
+    const { app, dictation } = setup();
+    await startRecording(dictation);
+    await dictation.toggleRecording();
+    app.hold("recording_finish");
+    const delivering = dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello" }));
+    await settle();
+    await dictation.cancelTranscription();
+    expect(dictation.state).toBe("idle");
+
+    let ran = false;
+    const task = dictation.runOnceIdle(async () => {
+      ran = true;
+    });
+    await settle();
+    expect(ran).toBe(false);
+
+    app.release("recording_finish");
+    await Promise.all([delivering, task]);
+    expect(ran).toBe(true);
+    expect(app.named("recording_finish").map((call) => call.args)).toEqual([
+      { recordingId: "rec-1", status: "complete", transcript: "Hello", error: "" },
+    ]);
+  });
+
   it("runs an idle task once an import's picker closes with no file", async () => {
     const { app, dictation } = setup();
     app.hold("recording_import");

@@ -122,6 +122,10 @@ export function createDictationController(deps: DictationDeps) {
   // its file only then: the app closes every file left open as it opens a new
   // one, so an earlier begin answering later would close the newer file.
   let backupOpened: Promise<void> = Promise.resolve();
+  // Settles once every recording_finish called so far has answered. A cancel
+  // can return the pill to idle while a transcript is still being saved, and
+  // runOnceIdle's task (the update installing) must not close the app first.
+  let recordingsFinishing: Promise<void> = Promise.resolve();
   // Set while a stop waits for the microphone's last samples; whatever
   // finishes the recording waits for them too, so they are saved and sent.
   // It never rejects: it settles once a failed stop has set captureStopError.
@@ -193,6 +197,7 @@ export function createDictationController(deps: DictationDeps) {
       // A start cancelled while its backup file opened is idle already, but
       // still has its audio and metadata to save once the file opens.
       await backupOpened;
+      await recordingsFinishing;
       return await task();
     } finally {
       startsRefused = false;
@@ -258,13 +263,14 @@ export function createDictationController(deps: DictationDeps) {
   // is only logged, and the recordings list is refreshed either way.
   async function finishRecording(recordingId: string, status: string, transcript: string, error: string) {
     let saved = true;
+    const finishing = invoke("recording_finish", { recordingId, status, transcript, error });
+    const answered = finishing.then(
+      () => undefined,
+      () => undefined,
+    );
+    recordingsFinishing = recordingsFinishing.then(() => answered);
     try {
-      await invoke("recording_finish", {
-        recordingId,
-        status,
-        transcript,
-        error,
-      });
+      await finishing;
     } catch (finishError) {
       saved = false;
       log(`recording metadata update failed=${errorMessage(finishError)}`);
