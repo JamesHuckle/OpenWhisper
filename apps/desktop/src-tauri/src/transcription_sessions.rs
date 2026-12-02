@@ -319,12 +319,12 @@ impl Sessions {
     }
 
     fn cancel(session: &Session) {
-        // Under the state lock, so a Live rotation either sees the cancel or
-        // has its new connection closed here, and a finalize either sees it
-        // or has prepared its recording already.
-        let state = lock(&session.state);
+        // Cancelled before the state lock, so a finalize preparing its
+        // recording under that lock sends nothing once it ends. Taking the
+        // lock then waits for that preparation, and a Live rotation either
+        // sees the cancel or has its new connection closed here.
         session.cancel.cancel();
-        Self::close_stream(state);
+        Self::close_stream(lock(&session.state));
     }
 
     /// Sends a Live session's next chunk of 16-bit PCM.
@@ -1131,8 +1131,10 @@ mod tests {
 
     #[tokio::test]
     async fn stop_waits_for_a_finalize_to_prepare_its_recording() {
-        let h = harness("http://127.0.0.1:9/v1");
+        let server = TestServer::start(vec![Reply::transcript("Too late.")]).await;
+        let h = harness(&server.base_url);
         let id = h.start("gpt-transcribe", true, "").await;
+        let session = h.sessions.session(&id).unwrap();
         let path = h.wav(1.0, 6_000);
         // The recording's saved status, and the stop that then cancels it.
         let status = Arc::new(Mutex::new(""));
@@ -1145,7 +1147,13 @@ mod tests {
                     sessions.stop(&stop_id).unwrap();
                     *lock(&cancelled) = "cancelled";
                 }));
-                std::thread::sleep(Duration::from_millis(50));
+                // The stop cancels at once, so nothing is sent once this
+                // preparation ends.
+                let started = Instant::now();
+                while !session.cancel.is_cancelled() && started.elapsed() < Duration::from_secs(2) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(session.cancel.is_cancelled());
                 *lock(&status) = "transcribing";
                 Ok(Some(saved_wav(path)))
             })
@@ -1154,6 +1162,10 @@ mod tests {
 
         stopping.unwrap().join().unwrap();
         assert_eq!(*lock(&status), "cancelled");
+        // The stop began during preparation, so the recording is never sent.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(server.received().is_empty());
+        assert!(h.events().is_empty());
     }
 
     #[tokio::test]
