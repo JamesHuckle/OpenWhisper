@@ -17,7 +17,7 @@ class DeterministicDemoBackend(
         val expected = generation
         val expectedListener = listener ?: return
         handler.postDelayed({
-            if (expected == generation && listener === expectedListener) {
+            if (expected == generation) {
                 expectedListener.onFinal("OpenWhisper dictation works perfectly.")
             }
         }, 220)

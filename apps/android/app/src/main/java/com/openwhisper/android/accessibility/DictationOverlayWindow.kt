@@ -58,9 +58,6 @@ class DictationOverlayWindow(
     }
     private val control = DictationControlView(context).apply {
         id = R.id.overlay_microphone
-        elevation = context.dp(2).toFloat()
-        contentDescription = context.getString(R.string.start_dictation)
-        tooltipText = context.getString(R.string.move_microphone_hint)
         setOnClickListener { onClick() }
         setOnTouchListener { _, event -> handleTouch(event) }
     }

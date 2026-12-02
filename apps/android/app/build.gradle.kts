@@ -66,10 +66,8 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
-            buildConfigField("boolean", "DEMO_TRANSCRIBER", "true")
         }
         release {
-            buildConfigField("boolean", "DEMO_TRANSCRIBER", "false")
             signingConfig = signingConfigs.getByName("release").takeIf { it.storeFile != null }
         }
     }

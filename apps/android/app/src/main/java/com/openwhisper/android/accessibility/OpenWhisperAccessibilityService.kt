@@ -37,6 +37,7 @@ import com.openwhisper.android.overlay.OverlayKeyGeometry
 import com.openwhisper.android.overlay.OverlayPolicy
 import com.openwhisper.android.overlay.ScreenRect
 import com.openwhisper.android.settings.SettingsRepository
+import com.openwhisper.android.update.DailyUpdateCheck
 import com.openwhisper.android.update.UpdateNotifier
 import java.util.concurrent.Executor
 
@@ -106,7 +107,7 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
         )
         createNotificationChannel()
         UpdateNotifier.checkIfDue(this)
-        handler.postDelayed(updateCheck, UPDATE_CHECK_INTERVAL_MS)
+        handler.postDelayed(updateCheck, DailyUpdateCheck.CHECK_INTERVAL_MS)
         scheduleRefresh(100)
     }
 
@@ -261,7 +262,7 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
     private val updateCheck = object : Runnable {
         override fun run() {
             UpdateNotifier.checkIfDue(this@OpenWhisperAccessibilityService)
-            handler.postDelayed(this, UPDATE_CHECK_INTERVAL_MS)
+            handler.postDelayed(this, DailyUpdateCheck.CHECK_INTERVAL_MS)
         }
     }
 
@@ -278,6 +279,5 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
     private companion object {
         const val NOTIFICATION_CHANNEL = "openwhisper_dictation"
         const val NOTIFICATION_ID = 7001
-        const val UPDATE_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
     }
 }

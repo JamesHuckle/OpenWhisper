@@ -289,12 +289,7 @@ class OpenAiHttpTranscriptionClient(
 internal fun pcmChunkSizes(totalBytes: Long, maxChunkBytes: Int): List<Int> {
     require(totalBytes >= 0) { "totalBytes must not be negative" }
     require(maxChunkBytes > 0) { "maxChunkBytes must be positive" }
-    val chunks = mutableListOf<Int>()
-    var remaining = totalBytes
-    while (remaining > 0) {
-        val size = minOf(remaining, maxChunkBytes.toLong()).toInt()
-        chunks += size
-        remaining -= size
+    return (0L until totalBytes step maxChunkBytes.toLong()).map { start ->
+        minOf(maxChunkBytes.toLong(), totalBytes - start).toInt()
     }
-    return chunks
 }
