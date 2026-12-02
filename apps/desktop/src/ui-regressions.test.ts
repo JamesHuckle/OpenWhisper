@@ -80,4 +80,14 @@ describe("desktop regression guards", () => {
 
     expect(printing).toEqual([]);
   });
+
+  it("gives the page no window commands and no global Tauri object", () => {
+    // F1 (2026-12-02): Rust moves, shows and focuses the pill itself, so the page
+    // needs no core:window grants and no window.__TAURI__ (imports use the bridge).
+    const capability = JSON.parse(read("src-tauri/capabilities/default.json"));
+    const config = JSON.parse(read("src-tauri/tauri.conf.json"));
+
+    expect(capability.permissions.filter((grant: string) => grant.startsWith("core:window:"))).toEqual([]);
+    expect(config.app.withGlobalTauri).toBeUndefined();
+  });
 });
