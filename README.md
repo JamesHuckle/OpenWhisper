@@ -196,7 +196,8 @@ local tools: commit and push normally.
 
 The workflow caches npm, Cargo and Gradle downloads and builds (the checked-in
 Gradle wrapper fetches Gradle itself), and the JDK and Android SDK that
-`scripts/bootstrap-android.ps1` installs (they download again only when that
+`scripts/bootstrap-android.ps1` installs in the folders
+`scripts/android-toolchain.ps1` names (they download again only when either
 script changes), so a release only rebuilds what changed.
 
 **One-time setup:**

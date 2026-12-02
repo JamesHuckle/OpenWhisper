@@ -4,9 +4,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+. "$PSScriptRoot/android-toolchain.ps1"
 $envPath = Join-Path $repoRoot ".env"
-$jdkRoot = Join-Path $repoRoot ".tools\jdk-17"
 $keytool = Join-Path $jdkRoot "bin\keytool.exe"
 
 if (-not (Test-Path -LiteralPath $keytool)) {

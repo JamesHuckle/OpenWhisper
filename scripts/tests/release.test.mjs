@@ -76,6 +76,7 @@ describe("release decision", () => {
       "packages/protocol/audio-examples/make_examples.py",
       "packages/protocol/audio-examples/tap.wav",
       ".github/workflows/release.yml",
+      "scripts/android-toolchain.ps1",
     ]) {
       assert.equal(isAppChange(path), false, path);
     }
@@ -712,9 +713,9 @@ describe("build caches", () => {
     assert.ok(windows.indexOf("rust-cache") < windows.indexOf("build-windows-installer.ps1"));
   });
 
-  it("downloads the Android toolchain again only when its script changes", () => {
+  it("downloads the Android toolchain again only when its scripts change", () => {
     const android = job("build-android");
-    assert.match(android, /actions\/cache@v\d[\s\S]*?\.tools[\s\S]*?hashFiles\('scripts\/bootstrap-android\.ps1'\)/);
+    assert.match(android, /actions\/cache@v\d[\s\S]*?\.tools[\s\S]*?hashFiles\('scripts\/bootstrap-android\.ps1', 'scripts\/android-toolchain\.ps1'\)/);
     assert.ok(android.indexOf("actions/cache") < android.indexOf("./scripts/bootstrap-android.ps1"));
     assert.match(android, /gradle\/actions\/setup-gradle@/);
     assert.match(job("test-android"), /gradle\/actions\/setup-gradle@/);

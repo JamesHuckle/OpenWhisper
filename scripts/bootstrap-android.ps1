@@ -4,11 +4,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$toolsRoot = Join-Path $repoRoot ".tools"
+. "$PSScriptRoot/android-toolchain.ps1"
 $downloads = Join-Path $toolsRoot "downloads"
-$jdkRoot = Join-Path $toolsRoot "jdk-17"
-$androidRoot = Join-Path $toolsRoot "android-sdk"
 $cmdlineRoot = Join-Path $androidRoot "cmdline-tools\latest"
 
 New-Item -ItemType Directory -Force -Path $downloads | Out-Null
@@ -26,10 +23,7 @@ if (-not (Test-Path (Join-Path $jdkRoot "bin\java.exe"))) {
   Remove-Item -Recurse -Force -LiteralPath $jdkExtract
 }
 
-$env:JAVA_HOME = $jdkRoot
-$env:ANDROID_HOME = $androidRoot
-$env:ANDROID_SDK_ROOT = $androidRoot
-$env:Path = "$(Join-Path $jdkRoot 'bin');$(Join-Path $androidRoot 'platform-tools');$env:Path"
+Use-AndroidToolchain
 
 if (-not (Test-Path (Join-Path $cmdlineRoot "bin\sdkmanager.bat"))) {
   $commandLineZip = Join-Path $downloads "android-commandlinetools.zip"

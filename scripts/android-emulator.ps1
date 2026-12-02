@@ -7,12 +7,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$jdkRoot = Join-Path $repoRoot ".tools\jdk-17"
-$androidRoot = Join-Path $repoRoot ".tools\android-sdk"
-$avdHome = Join-Path $repoRoot ".tools\android-avd"
-$androidUserHome = Join-Path $repoRoot ".tools\android-user"
-$adb = Join-Path $androidRoot "platform-tools\adb.exe"
+. "$PSScriptRoot/android-toolchain.ps1"
+$avdHome = Join-Path $toolsRoot "android-avd"
+$androidUserHome = Join-Path $toolsRoot "android-user"
 $emulator = Join-Path $androidRoot "emulator\emulator.exe"
 $avdManager = Join-Path $androidRoot "cmdline-tools\latest\bin\avdmanager.bat"
 $avdName = "openwhisper_api36"
@@ -21,12 +18,9 @@ if (-not (Test-Path $emulator)) {
   throw "Android emulator is missing. Run .\scripts\bootstrap-android.ps1 -WithEmulator."
 }
 
-$env:JAVA_HOME = $jdkRoot
-$env:ANDROID_HOME = $androidRoot
-$env:ANDROID_SDK_ROOT = $androidRoot
+Use-AndroidToolchain
 $env:ANDROID_AVD_HOME = $avdHome
 $env:ANDROID_USER_HOME = $androidUserHome
-$env:Path = "$(Join-Path $jdkRoot 'bin');$(Join-Path $androidRoot 'platform-tools');$env:Path"
 
 if ($Action -eq "status") {
   & $adb devices -l

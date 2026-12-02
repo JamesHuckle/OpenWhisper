@@ -153,15 +153,16 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - name: Set version ${{ needs.plan.outputs.version }}
         run: node scripts/release.mjs set-version ${{ needs.plan.outputs.version }}
-      # The JDK and Android SDK that bootstrap-android.ps1 installs. They
-      # download again only when that script changes. Gradle itself comes
-      # through the checked-in wrapper, cached by setup-gradle below.
+      # The JDK and Android SDK that bootstrap-android.ps1 installs in the
+      # folders android-toolchain.ps1 names. They download again only when
+      # either script changes. Gradle itself comes through the checked-in
+      # wrapper, cached by setup-gradle below.
       - uses: actions/cache@v4
         with:
           path: |
             .tools
             !.tools/downloads
-          key: android-tools-${{ runner.os }}-${{ hashFiles('scripts/bootstrap-android.ps1') }}
+          key: android-tools-${{ runner.os }}-${{ hashFiles('scripts/bootstrap-android.ps1', 'scripts/android-toolchain.ps1') }}
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic
