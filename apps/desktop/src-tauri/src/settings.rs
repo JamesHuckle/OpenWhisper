@@ -1,12 +1,16 @@
 //! The app's saved settings: the settings file (which never holds the API
-//! key) and the copy the settings menu sees. Each dictation starts with the
+//! key), loading and saving it together with the key in the credential store,
+//! and the copy the settings menu sees. Each dictation starts with the
 //! settings saved at that moment (src/transcription_sessions.rs).
 //!
 //! This file needs no Tauri, so its tests run in the `core` crate.
 
+use crate::api_key_store::{self, LoadOutcome, SecretStore};
 use crate::json_file;
 use crate::log_line;
-use crate::models::default_transcription_model;
+use crate::models::{
+    default_transcription_model, is_supported_transcription_model, migrate_transcription_model,
+};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -72,6 +76,121 @@ pub fn save_settings_file(path: &Path, settings: &AppSettings) -> Result<()> {
     Ok(())
 }
 
+/// The settings one save from the menu changes. A field left out keeps its
+/// saved value; an empty API key removes the stored key. No `Debug`, so the
+/// key is never printed.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsChange {
+    pub openai_api_key: Option<String>,
+    pub transcription_model: Option<String>,
+    pub transcription_prompt: Option<String>,
+    pub refine_enabled: Option<bool>,
+    pub refine_prompt: Option<String>,
+    pub show_idle_pill: Option<bool>,
+    pub hold_to_talk: Option<bool>,
+}
+
+/// Applies `change` to `settings`, stores a new API key in `store` and saves
+/// the settings file at `path`, returning the saved settings. On error the
+/// settings file and the stored key are as they were (or the error says the
+/// previous key could not be put back).
+pub fn save_change(
+    path: &Path,
+    mut settings: AppSettings,
+    change: SettingsChange,
+    store: &dyn SecretStore,
+) -> Result<AppSettings, String> {
+    if let Some(model) = change.transcription_model {
+        if !is_supported_transcription_model(&model) {
+            return Err(format!("Unsupported transcription model: {model}"));
+        }
+        settings.transcription_model = model;
+    }
+    if let Some(prompt) = change.transcription_prompt {
+        settings.transcription_prompt = prompt;
+    }
+    if let Some(enabled) = change.refine_enabled {
+        settings.refine_enabled = enabled;
+    }
+    if let Some(prompt) = change.refine_prompt {
+        settings.refine_prompt = prompt;
+    }
+    if let Some(show) = change.show_idle_pill {
+        settings.show_idle_pill = show;
+    }
+    if let Some(enabled) = change.hold_to_talk {
+        settings.hold_to_talk = enabled;
+    }
+    // Last, after every check above, so a rejected save leaves the stored
+    // key untouched.
+    let mut previous_key = None;
+    if let Some(key) = change.openai_api_key {
+        let key = api_key_store::replace(store, &key)
+            .map_err(|e| format!("Could not save the API key securely: {e}"))?;
+        previous_key = Some(std::mem::replace(&mut settings.openai_api_key, key));
+        settings.plain_openai_api_key.clear();
+    }
+    if let Err(err) = save_settings_file(path, &settings) {
+        // The settings stay as they were, so the stored key must too.
+        if let Some(previous) = previous_key {
+            if let Err(restore) = api_key_store::replace(store, &previous) {
+                return Err(format!(
+                    "{err}; the previous API key could not be put back: {restore}"
+                ));
+            }
+        }
+        return Err(err.to_string());
+    }
+    Ok(settings)
+}
+
+/// Loads the settings file at `path` (the defaults when there is no file or
+/// `path` is None) and the API key, moving a plain-text key from the settings
+/// file into `store`.
+pub fn load_settings_and_key(path: Option<&Path>, store: &dyn SecretStore) -> AppSettings {
+    let mut settings = match path.map(json_file::read_json_file::<AppSettings>) {
+        Some(Ok(Some(mut settings))) => {
+            settings.transcription_model =
+                migrate_transcription_model(&settings.transcription_model);
+            settings
+        }
+        Some(Ok(None)) | None => AppSettings::default(),
+        Some(Err(e)) => {
+            log_line!("settings", "load failed, using defaults: {e}");
+            AppSettings::default()
+        }
+    };
+    let loaded = api_key_store::load(store, &settings.plain_openai_api_key);
+    settings.openai_api_key = loaded.key;
+    if !loaded.keep_plain_copy {
+        settings.plain_openai_api_key.clear();
+    }
+    match loaded.outcome {
+        LoadOutcome::Ready => {}
+        LoadOutcome::Migrated => {
+            // The key is safe in the credential store, so the plain copy can
+            // go. If this write fails, the move is repeated on the next start.
+            // A plain key came from the file, so `path` is set.
+            match path.map_or(Ok(()), |path| save_settings_file(path, &settings)) {
+                Ok(()) => log_line!("settings", "moved API key to credential store"),
+                Err(e) => log_line!(
+                    "settings",
+                    "API key stored securely, plain copy not yet removed: {e}"
+                ),
+            }
+        }
+        LoadOutcome::MigrationFailed(e) => log_line!(
+            "settings",
+            "could not move API key to credential store, keeping it: {e}"
+        ),
+        LoadOutcome::ReadFailed(e) => {
+            log_line!("settings", "could not read API key: {e}")
+        }
+    }
+    settings
+}
+
 /// True when the backup holds a plain-text API key, or cannot be read or
 /// parsed to tell. A missing backup holds nothing.
 fn backup_may_hold_plain_api_key(settings_path: &Path) -> bool {
@@ -124,6 +243,7 @@ pub fn masked_api_key_preview(api_key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api_key_store::tests::FakeStore;
     use serde_json::json;
 
     fn with_plain_key(key: &str) -> AppSettings {
@@ -230,6 +350,123 @@ mod tests {
         let backup = fs::read_to_string(json_file::backup_path(&path)).unwrap();
         assert!(backup.contains("sk-legacy"));
         assert!(!backup.contains("British"), "the backup is the previous file");
+    }
+
+    #[test]
+    fn a_failed_settings_write_puts_the_previous_key_back() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file where the settings folder should be, so the save fails.
+        fs::write(dir.path().join("blocked"), b"").unwrap();
+        let path = dir.path().join("blocked").join("settings.json");
+        let store = FakeStore::holding("sk-old");
+        let current = AppSettings {
+            openai_api_key: "sk-old".into(),
+            ..AppSettings::default()
+        };
+        let change = SettingsChange {
+            openai_api_key: Some(" sk-new ".into()),
+            refine_prompt: Some("Use British spelling.".into()),
+            ..SettingsChange::default()
+        };
+
+        assert!(save_change(&path, current, change, &store).is_err());
+
+        assert_eq!(store.stored().as_deref(), Some("sk-old"));
+    }
+
+    #[test]
+    fn an_unsupported_model_leaves_the_stored_key_and_the_file_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let store = FakeStore::holding("sk-old");
+        let change = SettingsChange {
+            openai_api_key: Some("sk-new".into()),
+            transcription_model: Some("gpt-5.4".into()),
+            ..SettingsChange::default()
+        };
+
+        let result = save_change(&path, AppSettings::default(), change, &store);
+
+        assert_eq!(
+            result.err().as_deref(),
+            Some("Unsupported transcription model: gpt-5.4")
+        );
+        assert_eq!(store.stored().as_deref(), Some("sk-old"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_saved_change_stores_the_key_and_writes_the_rest_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let store = FakeStore::holding("sk-old");
+        let change: SettingsChange = serde_json::from_value(json!({
+            "openaiApiKey": " sk-new ",
+            "holdToTalk": false
+        }))
+        .unwrap();
+
+        let saved = save_change(&path, with_plain_key("sk-legacy"), change, &store).unwrap();
+
+        assert_eq!(store.stored().as_deref(), Some("sk-new"));
+        assert_eq!(saved.openai_api_key, "sk-new");
+        assert!(!saved.hold_to_talk);
+        assert!(saved.refine_enabled, "fields left out keep their value");
+        let file = fs::read_to_string(&path).unwrap();
+        assert!(!file.contains("sk-"), "{file}");
+    }
+
+    #[test]
+    fn loading_moves_a_plain_key_into_the_store_and_out_of_the_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            br#"{"openaiApiKey":"sk-legacy","transcriptionModel":"gpt-4o-transcribe","holdToTalk":false}"#,
+        )
+        .unwrap();
+        let store = FakeStore::default();
+
+        let loaded = load_settings_and_key(Some(&path), &store);
+
+        assert_eq!(store.stored().as_deref(), Some("sk-legacy"));
+        assert_eq!(loaded.openai_api_key, "sk-legacy");
+        assert_eq!(loaded.plain_openai_api_key, "");
+        assert_eq!(loaded.transcription_model, "gpt-transcribe");
+        assert!(!loaded.hold_to_talk);
+        let file = fs::read_to_string(&path).unwrap();
+        assert!(!file.contains("sk-legacy"), "{file}");
+        let backup = fs::read_to_string(json_file::backup_path(&path)).unwrap();
+        assert!(!backup.contains("sk-legacy"), "{backup}");
+    }
+
+    #[test]
+    fn loading_keeps_the_plain_key_while_the_store_refuses_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, br#"{"openaiApiKey":"sk-legacy"}"#).unwrap();
+        let store = FakeStore::default();
+        store.fail_writes.set(true);
+
+        let loaded = load_settings_and_key(Some(&path), &store);
+
+        assert_eq!(loaded.openai_api_key, "sk-legacy");
+        assert_eq!(loaded.plain_openai_api_key, "sk-legacy");
+        assert!(fs::read_to_string(&path).unwrap().contains("sk-legacy"));
+    }
+
+    #[test]
+    fn loading_with_no_settings_file_uses_the_defaults_and_the_stored_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let store = FakeStore::holding("sk-secure");
+
+        for path in [Some(path.as_path()), None] {
+            let loaded = load_settings_and_key(path, &store);
+            assert_eq!(loaded.openai_api_key, "sk-secure");
+            assert_eq!(loaded.hold_to_talk, AppSettings::default().hold_to_talk);
+        }
+        assert!(!path.exists(), "loading writes no file");
     }
 
     #[test]

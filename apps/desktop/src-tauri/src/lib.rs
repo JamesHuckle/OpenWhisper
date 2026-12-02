@@ -5,12 +5,11 @@ mod overlay_positioner;
 mod text_inserter;
 
 use openwhisper_core::{
-    api_key_store, debug_log, json_file, log_line, models, overlay_geometry, paste_target,
-    recording_store, recordings, settings, sync, transcriber, transcription_sessions,
+    api_key_store, debug_log, log_line, overlay_geometry, paste_target, recording_store,
+    recordings, settings, sync, transcriber, transcription_sessions,
 };
 
 use anyhow::{anyhow, Result};
-use models::{is_supported_transcription_model, migrate_transcription_model};
 use overlay_geometry::{
     overlay_placement, MonitorTransitionDebouncer, OverlayAnchor, OverlayLayoutSpec,
     OverlayPlacement, OverlayRevealIntent, PlacementVisibility,
@@ -22,7 +21,7 @@ use recordings::{
     RecordingMetadata,
 };
 use serde::Deserialize;
-use settings::{frontend_settings_from, AppSettings, FrontendSettings};
+use settings::{frontend_settings_from, AppSettings, FrontendSettings, SettingsChange};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -361,64 +360,15 @@ async fn app_get_openai_api_key(state: State<'_, Arc<AppState>>) -> Result<Strin
 async fn app_save_settings(
     app_handle: AppHandle,
     state: State<'_, Arc<AppState>>,
-    openai_api_key: Option<String>,
-    transcription_model: Option<String>,
-    transcription_prompt: Option<String>,
-    refine_enabled: Option<bool>,
-    refine_prompt: Option<String>,
-    show_idle_pill: Option<bool>,
-    hold_to_talk: Option<bool>,
+    change: SettingsChange,
 ) -> Result<FrontendSettings, String> {
     // One save at a time, from reading the settings to storing them, so two
     // saves never undo each other's change or API key.
     static SAVING_SETTINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _saving = lock(&SAVING_SETTINGS);
-    let mut previous_key = None;
-    let updated = {
-        let mut current = lock(&state.settings).clone();
-        if let Some(model) = transcription_model {
-            if !is_supported_transcription_model(&model) {
-                return Err(format!("Unsupported transcription model: {model}"));
-            }
-            current.transcription_model = model;
-        }
-        if let Some(prompt) = transcription_prompt {
-            current.transcription_prompt = prompt;
-        }
-        if let Some(enabled) = refine_enabled {
-            current.refine_enabled = enabled;
-        }
-        if let Some(prompt) = refine_prompt {
-            current.refine_prompt = prompt;
-        }
-        if let Some(show) = show_idle_pill {
-            current.show_idle_pill = show;
-        }
-        if let Some(enabled) = hold_to_talk {
-            current.hold_to_talk = enabled;
-        }
-        // Last, after every check above, so a rejected save leaves the stored
-        // key untouched.
-        if let Some(key) = openai_api_key {
-            let key = api_key_store::replace(&CredentialStore, &key)
-                .map_err(|e| format!("Could not save the API key securely: {e}"))?;
-            previous_key = Some(std::mem::replace(&mut current.openai_api_key, key));
-            current.plain_openai_api_key.clear();
-        }
-        current
-    };
-    if let Err(err) = save_settings(&app_handle, &updated) {
-        // The settings stay as they were, so the stored key must too.
-        if let Some(previous) = previous_key {
-            if let Err(restore) = api_key_store::replace(&CredentialStore, &previous) {
-                return Err(format!(
-                    "{err}; the previous API key could not be put back: {restore}"
-                ));
-            }
-        }
-        return Err(err.to_string());
-    }
-
+    let path = settings_path(&app_handle).map_err(|e| e.to_string())?;
+    let current = lock(&state.settings).clone();
+    let updated = settings::save_change(&path, current, change, &CredentialStore)?;
     *lock(&state.settings) = updated.clone();
 
     #[cfg(target_os = "windows")]
@@ -649,49 +599,13 @@ fn settings_path(app_handle: &AppHandle) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn load_settings(app_handle: &AppHandle) -> Result<AppSettings> {
-    let path = settings_path(app_handle)?;
-    let Some(mut settings) = json_file::read_json_file::<AppSettings>(&path)? else {
-        return Ok(AppSettings::default());
-    };
-    settings.transcription_model = migrate_transcription_model(&settings.transcription_model);
-    Ok(settings)
-}
-
 /// Loads the settings and the API key, moving a plain-text key from the
 /// settings file into the OS credential store.
 fn load_settings_and_api_key(app_handle: &AppHandle) -> AppSettings {
-    let mut settings = load_settings(app_handle).unwrap_or_else(|e| {
-        log_line!("settings", "load failed, using defaults: {e}");
-        AppSettings::default()
-    });
-    let loaded = api_key_store::load(&CredentialStore, &settings.plain_openai_api_key);
-    settings.openai_api_key = loaded.key;
-    if !loaded.keep_plain_copy {
-        settings.plain_openai_api_key.clear();
-    }
-    match loaded.outcome {
-        api_key_store::LoadOutcome::Ready => {}
-        api_key_store::LoadOutcome::Migrated => {
-            // The key is safe in the credential store, so the plain copy can
-            // go. If this write fails, the move is repeated on the next start.
-            match save_settings(app_handle, &settings) {
-                Ok(()) => log_line!("settings", "moved API key to credential store"),
-                Err(e) => log_line!(
-                    "settings",
-                    "API key stored securely, plain copy not yet removed: {e}"
-                ),
-            }
-        }
-        api_key_store::LoadOutcome::MigrationFailed(e) => log_line!(
-            "settings",
-            "could not move API key to credential store, keeping it: {e}"
-        ),
-        api_key_store::LoadOutcome::ReadFailed(e) => {
-            log_line!("settings", "could not read API key: {e}")
-        }
-    }
-    settings
+    let path = settings_path(app_handle)
+        .map_err(|e| log_line!("settings", "load failed, using defaults: {e}"))
+        .ok();
+    settings::load_settings_and_key(path.as_deref(), &CredentialStore)
 }
 
 const API_KEY_CREDENTIAL_SERVICE: &str = "com.openwhisper.app";
@@ -727,10 +641,6 @@ impl api_key_store::SecretStore for CredentialStore {
             Err(e) => Err(e.to_string()),
         }
     }
-}
-
-fn save_settings(app_handle: &AppHandle, settings: &AppSettings) -> Result<()> {
-    settings::save_settings_file(&settings_path(app_handle)?, settings)
 }
 
 fn make_tray_icon() -> tauri::image::Image<'static> {

@@ -94,26 +94,27 @@ pub fn replace(store: &dyn SecretStore, new_key: &str) -> Result<String, String>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
 
+    /// A credential store in memory, for the tests here and in settings.rs.
     #[derive(Default)]
-    struct FakeStore {
+    pub(crate) struct FakeStore {
         key: RefCell<Option<String>>,
-        fail_reads: Cell<bool>,
-        fail_writes: Cell<bool>,
-        fail_deletes: Cell<bool>,
+        pub(crate) fail_reads: Cell<bool>,
+        pub(crate) fail_writes: Cell<bool>,
+        pub(crate) fail_deletes: Cell<bool>,
     }
 
     impl FakeStore {
-        fn holding(key: &str) -> Self {
+        pub(crate) fn holding(key: &str) -> Self {
             let store = Self::default();
             *store.key.borrow_mut() = Some(key.to_string());
             store
         }
 
-        fn stored(&self) -> Option<String> {
+        pub(crate) fn stored(&self) -> Option<String> {
             self.key.borrow().clone()
         }
     }

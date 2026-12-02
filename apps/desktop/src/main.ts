@@ -917,7 +917,7 @@ function applySettingsUi(settings: AppSettings, configuredLabel = "Key configure
 }
 
 const { saveSettings, isSaving } = createSettingsSaver<AppSettings>({
-  save: (patch) => invoke<AppSettings>("app_save_settings", patch),
+  save: (change) => invoke<AppSettings>("app_save_settings", { change }),
   apply: applySettingsUi,
   showToast,
 });

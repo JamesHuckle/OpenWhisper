@@ -77,7 +77,7 @@ let startupCommands: string[] = [];
 async function answerLikeTheApp(command: string, args?: Record<string, unknown>) {
   if (command === "recording_list") return listed;
   if (command === "app_get_settings") return savedSettings;
-  if (command === "app_save_settings") return (savedSettings = { ...savedSettings, ...args });
+  if (command === "app_save_settings") return (savedSettings = { ...savedSettings, ...(args?.change as object) });
   if (command === "get_foreground_app") return null;
   if (dictating && command === "recording_begin") return "rec-live";
   if (dictating && command === "worker_start_session") return { session_id: "session-live" };
