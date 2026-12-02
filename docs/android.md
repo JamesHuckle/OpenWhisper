@@ -107,7 +107,12 @@ during dictation still cancel insertion.
   `packages/protocol/audio-examples`.
 - `SecureApiKeyStore` encrypts a user-supplied API key with AES-256-GCM using a
   non-exportable Android Keystore key. App backup and device transfer are
-  disabled. This protects the key at rest, but a rooted/compromised phone is
+  disabled. A saved value that can never be decrypted (malformed, a failed
+  integrity check, or an invalidated Keystore key) is cleared; any other
+  Keystore error keeps it, the main screen shows it as "saved, but can't be
+  read right now" and a transcription fails with a retry message. A failed
+  Save securely shows an error and leaves any earlier key unchanged.
+  This protects the key at rest, but a rooted/compromised phone is
   outside the threat model; a managed public release should use a server-side
   token broker instead of distributing an organization key to phones.
 - The accessibility and app UI share one process so settings and encrypted
@@ -139,7 +144,8 @@ The test command performs a clean build and runs:
   cancellation, one upload per recording, error recovery, WAV encoding, FLAC
   upload with WAV fallback, multipart requests, response parsing, and microphone shutdown races;
 - Android Keystore instrumentation tests proving encrypted round-trip, clear,
-  and absence of plaintext in preferences;
+  absence of plaintext in preferences, and that a value that can never be
+  decrypted is cleared;
 - main-screen instrumentation tests checking each label's size, colour and
   spacing, that buttons keep their written capitalisation, a saved
   recording's open and transcribe buttons, and that resuming or retrying never
