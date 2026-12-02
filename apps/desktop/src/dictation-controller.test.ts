@@ -313,6 +313,31 @@ describe("dictation controller", () => {
     expect(app.commands()).not.toContain("worker_start_session");
   });
 
+  it.each([
+    ["Standard", DEFAULT_TRANSCRIPTION_MODEL],
+    ["Live", LIVE_TRANSCRIPTION_MODEL],
+  ])("opens no %s session for a start cancelled while the paste target is still locking", async (_mode, model) => {
+    const { app, dictation } = setup(model);
+    app.hold("capture_paste_target");
+    void dictation.toggleRecording();
+    await settle();
+    expect(dictation.state).toBe("recording");
+    // The backup is open; only the paste target is still answering.
+    expect(app.commands()).toEqual(["capture_paste_target", "recording_begin"]);
+
+    await dictation.toggleRecording();
+    await dictation.cancelTranscription();
+    expect(dictation.state).toBe("idle");
+    app.release("capture_paste_target");
+    await settle();
+
+    expect(app.commands()).not.toContain("worker_start_session");
+    expect(app.named("recording_finish").map((call) => call.args)).toEqual([
+      { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" },
+    ]);
+    expect(dictation.state).toBe("idle");
+  });
+
   it("asks for a Standard session when Live is saved while a Standard recording starts", async () => {
     const { app, config, dictation } = setup();
     app.hold("recording_begin");

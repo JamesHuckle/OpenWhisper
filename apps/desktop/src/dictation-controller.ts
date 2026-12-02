@@ -418,6 +418,9 @@ export function createDictationController(deps: DictationDeps) {
       // The backup was handed over first, so a paste target failure still
       // finishes it with the audio captured so far.
       await pasteTarget;
+      // Cancelled while the paste target was locking; the cancel already
+      // finished the backup, so no session opens.
+      if (op !== operationId) return;
       // The microphone failed to stop while this started: no session opens.
       if (captureStopError) throw captureStopError;
       let sessionId: string;
