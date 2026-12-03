@@ -6,6 +6,7 @@ import {
   PCM_CHUNK_FRAMES,
   PCM_FLUSH_REQUEST,
   PCM_FLUSHED,
+  PCM_OPENING_CHUNK_FRAMES,
   PCM_SAMPLE_RATE,
   PCM_WORKLET_NAME,
   Pcm16Chunker,
@@ -14,6 +15,11 @@ import {
 function int16(buffer: ArrayBuffer): number[] {
   return Array.from(new Int16Array(buffer));
 }
+
+// The first full chunk's worth of sound is sent in smaller chunks.
+const OPENING_CHUNK_BYTES = Array(PCM_CHUNK_FRAMES / PCM_OPENING_CHUNK_FRAMES).fill(
+  PCM_OPENING_CHUNK_FRAMES * 2,
+);
 
 function ramp(length: number, start = 0): Float32Array {
   return Float32Array.from({ length }, (_, i) => Math.sin((start + i) / 7) * 0.8);
@@ -46,19 +52,25 @@ describe("PCM16 chunker", () => {
     }
     const tail = chunker.flush();
 
-    expect(chunks).toHaveLength(3);
-    expect(chunks.every((chunk) => chunk.byteLength === PCM_CHUNK_FRAMES * 2)).toBe(true);
+    expect(chunks.map((chunk) => chunk.byteLength)).toEqual([
+      ...OPENING_CHUNK_BYTES,
+      PCM_CHUNK_FRAMES * 2,
+      PCM_CHUNK_FRAMES * 2,
+    ]);
     expect(tail?.byteLength).toBe(300 * 2);
     expect([...chunks, tail!].flatMap(int16)).toEqual(int16(floatToPcm16(source)));
     expect(chunker.flush()).toBeNull();
   });
 
   it("splits an input larger than one chunk", () => {
-    const chunker = new Pcm16Chunker(4);
-    const chunks = chunker.push(ramp(10));
+    const chunker = new Pcm16Chunker();
+    const source = ramp(PCM_CHUNK_FRAMES * 3 + 2);
+    const chunks = chunker.push(source);
+    const tail = chunker.flush();
 
-    expect(chunks.map((chunk) => chunk.byteLength)).toEqual([8, 8]);
-    expect(chunker.flush()?.byteLength).toBe(4);
+    expect(chunks.map((chunk) => chunk.byteLength)).toEqual([4096, 4096, 4096, 4096, 16384, 16384]);
+    expect(tail?.byteLength).toBe(4);
+    expect([...chunks, tail!].flatMap(int16)).toEqual(int16(floatToPcm16(source)));
   });
 });
 
@@ -93,7 +105,7 @@ describe("PCM capture worklet", () => {
 
   it("sends full chunks from the audio thread and the held-back tail when asked to flush", async () => {
     const { name, processor, port, posted } = await loadProcessor();
-    const source = ramp(PCM_CHUNK_FRAMES + 256);
+    const source = ramp(PCM_CHUNK_FRAMES * 2 + 256);
 
     expect(name).toBe(PCM_WORKLET_NAME);
     // No channels yet: the microphone is still connecting.
@@ -101,18 +113,19 @@ describe("PCM capture worklet", () => {
     for (let i = 0; i < source.length; i += 128) {
       expect(processor.process([[source.subarray(i, i + 128)]])).toBe(true);
     }
-    expect(posted).toHaveLength(1);
+    expect(posted).toHaveLength(OPENING_CHUNK_BYTES.length + 1);
 
     port.onmessage!({ data: PCM_FLUSH_REQUEST } as MessageEvent);
 
     expect(posted.map(({ data }) => (data instanceof ArrayBuffer ? data.byteLength : data))).toEqual([
+      ...OPENING_CHUNK_BYTES,
       PCM_CHUNK_FRAMES * 2,
       256 * 2,
       PCM_FLUSHED,
     ]);
     // Chunks are moved, not copied, to the page.
     expect(posted[0].transfer).toEqual([posted[0].data]);
-    expect(posted.slice(0, 2).flatMap(({ data }) => int16(data as ArrayBuffer))).toEqual(
+    expect(posted.slice(0, -1).flatMap(({ data }) => int16(data as ArrayBuffer))).toEqual(
       int16(floatToPcm16(source)),
     );
   });

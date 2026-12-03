@@ -34,17 +34,6 @@ export async function sendAudioChunk(
   await invoke(command, chunk, { headers: { [AUDIO_CHUNK_ID_HEADERS[command]]: id } });
 }
 
-/** Joins captured audio parts into one chunk, in order. */
-export function joinAudioParts(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
-  const combined = new Uint8Array(parts.reduce((bytes, part) => bytes + part.byteLength, 0));
-  let offset = 0;
-  for (const part of parts) {
-    combined.set(part, offset);
-    offset += part.byteLength;
-  }
-  return combined;
-}
-
 /**
  * Keeps audio captured before its WAV file or Live session exists, then
  * uploads every chunk serially. Serial uploads make the byte order

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   AudioUploadQueue,
-  joinAudioParts,
   sendAudioChunk,
   type AudioChunk,
   type Invoke,
@@ -102,7 +101,7 @@ describe("recording startup latency contracts", () => {
     await expect(queue.drain()).rejects.toThrow("shell rejected the chunk");
   });
 
-  it("sends batched audio to the shell as the same raw bytes, in order", async () => {
+  it("sends audio to the shell as the same raw bytes, in order", async () => {
     const calls: { command: string; bytes: number[]; headers: unknown }[] = [];
     let releaseFirst!: () => void;
     const firstGate = new Promise<void>((resolve) => {
@@ -112,21 +111,19 @@ describe("recording startup latency contracts", () => {
       // Raw bytes, not a JSON object holding base64 text.
       expect(args instanceof Uint8Array || args instanceof ArrayBuffer).toBe(true);
       const bytes = Array.from(new Uint8Array(args as ArrayBuffer | Uint8Array));
-      // The first batch is slow to save; the second still waits for it.
+      // The first chunk is slow to save; the second still waits for it.
       if (bytes[0] === 1) await firstGate;
       calls.push({ command, bytes, headers: options?.headers });
     };
 
-    // The backup gets each batch, joined from the captured parts, in order,
-    // through its own queue.
+    // The backup gets each captured chunk, in order, through its own queue.
     const backupQueue = new AudioUploadQueue((recordingId, chunk) =>
       sendAudioChunk(invoke, "recording_append_chunk", recordingId, chunk),
     );
     backupQueue.attach("recording-1");
-    for (const parts of [[Uint8Array.of(1, 2), Uint8Array.of(3)], [Uint8Array.of(4, 255)]]) {
-      backupQueue.append(joinAudioParts(parts));
-    }
-    // A Live session gets the same batches through its queue.
+    backupQueue.append(Uint8Array.of(1, 2, 3).buffer);
+    backupQueue.append(Uint8Array.of(4, 255).buffer);
+    // A Live session gets its chunks through its own queue.
     const queue = new AudioUploadQueue((sessionId, buffer) =>
       sendAudioChunk(invoke, "worker_append_audio_chunk", sessionId, buffer),
     );

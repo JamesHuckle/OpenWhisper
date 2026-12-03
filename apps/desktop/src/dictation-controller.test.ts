@@ -174,8 +174,8 @@ function fakeCapture() {
   };
 }
 
-// A batch this size is sent at once; a smaller one waits for more audio.
-const BATCH = 16 * 1024;
+// A full chunk from the audio worklet.
+const CHUNK = 16 * 1024;
 
 // overrides replaces any of the page's parts, such as how settings load.
 function setup(model = DEFAULT_TRANSCRIPTION_MODEL, overrides: Partial<DictationDeps> = {}) {
@@ -403,7 +403,7 @@ describe("dictation controller", () => {
     app.answers.worker_start_session = { session_id: "s-1", live: false };
     await startRecording(dictation);
 
-    mic.hear(BATCH, 1);
+    mic.hear(CHUNK, 1);
     await dictation.toggleRecording();
     await settle();
 
@@ -417,7 +417,7 @@ describe("dictation controller", () => {
     const { app, mic, dictation, states } = setup();
     await startRecording(dictation);
 
-    mic.hear(BATCH, 1);
+    mic.hear(CHUNK, 1);
     mic.hear(100, 2);
     await dictation.toggleRecording();
     await settle();
@@ -432,16 +432,16 @@ describe("dictation controller", () => {
       { "recording-id": "rec-1" },
       { "recording-id": "rec-1" },
     ]);
-    expect(backup.map((call) => bytesSent(call).length)).toEqual([BATCH, 100]);
+    expect(backup.map((call) => bytesSent(call).length)).toEqual([CHUNK, 100]);
     expect(states.at(-1)).toBe("transcribing");
   });
 
-  it("sends every Live batch to the session as it is recorded, then finalizes as PCM", async () => {
+  it("sends every Live chunk to the session as it is recorded, then finalizes as PCM", async () => {
     const { app, mic, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
     await startRecording(dictation);
 
-    mic.hear(BATCH, 1);
-    mic.hear(BATCH, 2);
+    mic.hear(CHUNK, 1);
+    mic.hear(CHUNK, 2);
     await settle();
 
     const live = app.named("worker_append_audio_chunk");
@@ -588,7 +588,7 @@ describe("dictation controller", () => {
       { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" },
     ]);
 
-    mic.hear(BATCH, 9);
+    mic.hear(CHUNK, 9);
     await dictation.pressToTalkStop();
     await settle();
 
@@ -638,7 +638,7 @@ describe("dictation controller", () => {
     await settle();
     expect(app.named("recording_begin")).toHaveLength(2);
 
-    mic.hear(BATCH, 9);
+    mic.hear(CHUNK, 9);
     await dictation.pressToTalkStop();
     await settle();
     expect(app.named("recording_append_chunk").map((call) => call.headers)).toEqual([
@@ -680,7 +680,7 @@ describe("dictation controller", () => {
       const { app, mic, dictation, states, meter, micOpens, start } = await cancelledWhileOpening();
       const newer = dictation.toggleRecording();
       await settle();
-      mic.hear(BATCH, 9);
+      mic.hear(CHUNK, 9);
 
       micOpens();
       await start;
@@ -793,7 +793,7 @@ describe("dictation controller", () => {
       const test = setup();
       const { app, mic } = test;
       await cancelWhileBackupOpens(test);
-      mic.hear(BATCH, 8);
+      mic.hear(CHUNK, 8);
 
       app.release("recording_begin", "rec-1");
       await settle();
@@ -834,7 +834,7 @@ describe("dictation controller", () => {
       await cancelWhileBackupOpens(test);
       void dictation.pressToTalkStart();
       await settle();
-      mic.hear(BATCH, 9);
+      mic.hear(CHUNK, 9);
 
       app.release("recording_begin", "rec-1");
       await settle();
@@ -1027,7 +1027,7 @@ describe("dictation controller", () => {
     it(`marks a ${kind} recording whose final text trims to empty failed, pastes nothing and lets Transcribe retry it`, async () => {
       const { app, mic, dictation, failures, pill } = setup(model);
       await startRecording(dictation);
-      mic.hear(BATCH);
+      mic.hear(CHUNK);
       await dictation.toggleRecording();
 
       await dictation.receiveSessionEvent(sessionEvent({ type: "final", text }));
@@ -1291,7 +1291,7 @@ describe("dictation controller", () => {
     const { app, mic, dictation, failures } = setup();
     app.fail("recording_append_chunk", new Error("Disk full"));
     await startRecording(dictation);
-    mic.hear(BATCH);
+    mic.hear(CHUNK);
 
     await dictation.toggleRecording();
     await settle();
@@ -1311,7 +1311,7 @@ describe("dictation controller", () => {
     const { app, mic, dictation, failures, toasts } = setup();
     app.fail("recording_append_chunk", new Error("Disk full"));
     await startRecording(dictation);
-    mic.hear(BATCH);
+    mic.hear(CHUNK);
 
     await dictation.cancelTranscription();
 
@@ -1435,7 +1435,7 @@ describe("dictation controller", () => {
       run.app.hold("worker_start_session");
       void run.dictation.toggleRecording();
       await settle();
-      run.mic.hear(BATCH, 7);
+      run.mic.hear(CHUNK, 7);
 
       run.mic.holdStop();
       const stopping = run.dictation.stopRecording();
@@ -1447,7 +1447,7 @@ describe("dictation controller", () => {
       run.app.release("worker_start_session");
       await settle();
 
-      expectMicrophoneStopFailure(run, Array(BATCH).fill(7));
+      expectMicrophoneStopFailure(run, Array(CHUNK).fill(7));
       expect(run.app.commands()).not.toContain("worker_append_audio_chunk");
       expect(run.app.named("worker_stop_session").map((call) => call.args)).toEqual([
         { sessionId: "s-1" },
@@ -1754,13 +1754,76 @@ describe("dictation controller", () => {
     expect(app.commands()).not.toContain("worker_finalize_session_audio");
   });
 
+  it("saves the microphone's last samples when a running recording is cancelled, and streams none of them", async () => {
+    const { app, mic, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
+    await startRecording(dictation);
+    mic.hear(100, 3);
+
+    mic.holdStop();
+    const cancelling = dictation.cancelTranscription();
+    await settle();
+    expect(app.commands()).not.toContain("recording_finish");
+    mic.hear(50, 4);
+    mic.finishStop();
+    await cancelling;
+
+    expect(app.named("recording_append_chunk").flatMap(bytesSent)).toEqual([
+      ...Array(100).fill(3),
+      ...Array(50).fill(4),
+    ]);
+    expect(liveAudioSent(app)).toEqual(["s-1:3"]);
+    expect(app.commands().at(-1)).toBe("recording_finish");
+    expect(mic.capture.isActive()).toBe(false);
+    expect(dictation.state).toBe("idle");
+  });
+
+  it("saves the microphone's last samples when cancelled while recording_begin is pending", async () => {
+    const { app, mic, dictation } = setup();
+    app.hold("recording_begin");
+    void dictation.toggleRecording();
+    await settle();
+    mic.hear(100, 7);
+
+    mic.holdStop();
+    const cancelling = dictation.cancelTranscription();
+    app.release("recording_begin");
+    await settle();
+    mic.hear(50, 8);
+    mic.finishStop();
+    await cancelling;
+    await settle();
+
+    expect(app.named("recording_append_chunk").flatMap(bytesSent)).toEqual([
+      ...Array(100).fill(7),
+      ...Array(50).fill(8),
+    ]);
+    expect(app.named("recording_finish").map((call) => call.args)).toEqual([
+      { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" },
+    ]);
+  });
+
+  it("still cancels a recording, and closes its microphone, when the microphone cannot stop", async () => {
+    const { app, mic, dictation, failures } = setup();
+    await startRecording(dictation);
+    mic.hear(100, 3);
+    mic.failEveryStop(new Error("Microphone stop failed"));
+
+    await dictation.cancelTranscription();
+
+    expect(app.named("recording_append_chunk").flatMap(bytesSent)).toEqual(Array(100).fill(3));
+    expect(app.named("recording_finish")).toHaveLength(1);
+    expect(mic.capture.isActive()).toBe(false);
+    expect(failures).toEqual([]);
+    expect(dictation.state).toBe("idle");
+  });
+
   describe("two Live recordings in a row", () => {
     it("never sends audio held for a cancelled recording's session to the next one", async () => {
       const { app, mic, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
       app.hold("worker_start_session");
       void dictation.toggleRecording();
       await settle();
-      mic.hear(BATCH, 4);
+      mic.hear(CHUNK, 4);
       await dictation.cancelTranscription();
       app.release("worker_start_session");
       await settle();
@@ -1769,7 +1832,7 @@ describe("dictation controller", () => {
       app.answers.recording_begin = "rec-2";
       app.answers.worker_start_session = { session_id: "s-2" };
       await startRecording(dictation);
-      mic.hear(BATCH, 5);
+      mic.hear(CHUNK, 5);
       await settle();
 
       expect(liveAudioSent(app)).toEqual(["s-2:5"]);
@@ -1779,7 +1842,7 @@ describe("dictation controller", () => {
       const { app, mic, dictation, failures } = setup(LIVE_TRANSCRIPTION_MODEL);
       app.hold("worker_append_audio_chunk");
       await startRecording(dictation);
-      mic.hear(BATCH, 4);
+      mic.hear(CHUNK, 4);
       await settle();
       await dictation.cancelTranscription();
 
@@ -1787,7 +1850,7 @@ describe("dictation controller", () => {
       app.answers.recording_begin = "rec-2";
       app.answers.worker_start_session = { session_id: "s-2" };
       await startRecording(dictation);
-      mic.hear(BATCH, 5);
+      mic.hear(CHUNK, 5);
       await settle();
       app.reject("worker_append_audio_chunk", new Error("old session closed"));
       await dictation.toggleRecording();
@@ -1806,7 +1869,7 @@ describe("dictation controller", () => {
     const { app, mic, dictation, failures, logs } = setup(LIVE_TRANSCRIPTION_MODEL);
     app.fail("worker_append_audio_chunk", new Error("Connection lost"));
     await startRecording(dictation);
-    mic.hear(BATCH);
+    mic.hear(CHUNK);
 
     await dictation.toggleRecording();
     await settle();
@@ -1827,7 +1890,7 @@ describe("dictation controller", () => {
     const env = setup(LIVE_TRANSCRIPTION_MODEL);
     const { app, mic, dictation } = env;
     await startRecording(dictation);
-    mic.hear(BATCH);
+    mic.hear(CHUNK);
     await settle();
     app.hold("recording_append_chunk");
     app.fail("worker_append_audio_chunk", new Error("Connection lost"));
@@ -1874,7 +1937,7 @@ describe("dictation controller", () => {
     async function liveDictationStopped() {
       const env = setup(LIVE_TRANSCRIPTION_MODEL);
       await startRecording(env.dictation);
-      env.mic.hear(BATCH);
+      env.mic.hear(CHUNK);
       await settle();
       return env;
     }
