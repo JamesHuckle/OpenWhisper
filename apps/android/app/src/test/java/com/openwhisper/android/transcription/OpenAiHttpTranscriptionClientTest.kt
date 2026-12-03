@@ -287,6 +287,29 @@ class OpenAiHttpTranscriptionClientTest {
     }
 
     @Test
+    fun everyTryUploadsTheSameFlac() {
+        val flac = "fLaC".encodeToByteArray() + ByteArray(5 * UploadAudio.COPY_BUFFER_BYTES + 3) { (it % 251).toByte() }
+        var encoded = 0
+        val service = FakeService(
+            "Busy", "Reset", "Hello.",
+            statuses = listOf(503, DROPPED),
+            encodeFlac = { _, _, _, _, _ -> encoded += 1; flac },
+        )
+
+        assertEquals("Hello.", service.client.transcribe(pcmAudio()))
+
+        assertEquals(1, encoded)
+        assertEquals(3, service.uploads.size)
+        val fileHeader = "Content-Type: audio/flac\r\n\r\n".encodeToByteArray()
+        service.uploads.forEachIndexed { index, upload ->
+            assertEquals(upload.size.toLong(), service.connections[index].declaredLength)
+            val start = upload.indexOf(fileHeader) + fileHeader.size
+            assertTrue(upload.copyOfRange(start, start + flac.size).contentEquals(flac))
+            assertTrue(upload.copyOfRange(start + flac.size, upload.size).decodeToString().startsWith("\r\n--"))
+        }
+    }
+
+    @Test
     fun aPhoneThatCannotEncodeFlacUploadsWav() {
         val service = FakeService("Hello.")
 
