@@ -111,7 +111,9 @@ during dictation still cancel insertion.
   integrity check, or an invalidated Keystore key) is cleared; any other
   Keystore error keeps it, the main screen shows it as "saved, but can't be
   read right now" and a transcription fails with a retry message. A failed
-  Save securely shows an error and leaves any earlier key unchanged.
+  Save securely shows an error and leaves any earlier key unchanged. While
+  the key cannot be read, Save securely with the field empty keeps it; Clear
+  removes it.
   This protects the key at rest, but a rooted/compromised phone is
   outside the threat model; a managed public release should use a server-side
   token broker instead of distributing an organization key to phones.

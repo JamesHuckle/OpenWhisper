@@ -154,14 +154,18 @@ class MainActivity : Activity() {
 
         keyStatus = statusRow(getString(R.string.api_key_label), paddingTopDp = 22)
         content.addView(keyStatus)
+        // A key that cannot be read just now leaves the field empty; the
+        // status row above says so. Save then must not delete it as an empty
+        // key; Clear still does.
+        var fieldLacksSavedKey = false
         val apiKey = EditText(this).apply {
             hint = getString(R.string.api_key_hint)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             contentDescription = getString(R.string.api_key_label)
-            // A key that cannot be read just now leaves the field empty; the
-            // status row above says so.
-            setText(runCatching { secretStore.load() }.getOrNull().orEmpty())
+            val loaded = runCatching { secretStore.load() }
+            fieldLacksSavedKey = loaded.isFailure
+            setText(loaded.getOrNull().orEmpty())
         }
         content.addView(apiKey)
         content.addView(LinearLayout(this).apply {
@@ -169,12 +173,18 @@ class MainActivity : Activity() {
             gravity = Gravity.END
             addView(button(getString(R.string.clear)) {
                 secretStore.clear()
+                fieldLacksSavedKey = false
                 apiKey.text.clear()
                 refreshStatus()
             })
             addView(button(getString(R.string.save_securely)) {
+                if (fieldLacksSavedKey && apiKey.text.isBlank()) {
+                    refreshStatus()
+                    return@button
+                }
                 runCatching { secretStore.save(apiKey.text.toString()) }
                     .onSuccess {
+                        fieldLacksSavedKey = false
                         apiKey.setText(apiKey.text.toString().trim())
                         apiKey.setSelection(apiKey.text.length)
                     }
