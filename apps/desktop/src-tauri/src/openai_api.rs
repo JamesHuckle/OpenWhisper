@@ -19,7 +19,6 @@ use crate::recording_store::extension_for_mime_type;
 use bytes::Bytes;
 use reqwest::{multipart, Client, Response};
 use serde_json::{json, Value};
-use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
@@ -54,9 +53,10 @@ fn transcribe_timeout(upload_bytes: usize) -> Duration {
     (TRANSCRIBE_BASE_TIMEOUT + upload).min(MAX_TRANSCRIBE_TIMEOUT)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ApiError {
     /// The service answered with an error status.
+    #[error("Error code: {status} - {message}")]
     Status {
         status: u16,
         code: Option<String>,
@@ -64,10 +64,14 @@ pub enum ApiError {
         message: String,
     },
     /// The request could not be sent or its answer could not be read.
+    #[error("Connection error: {0}")]
     Connection(String),
+    #[error("Request timed out.")]
     Timeout,
+    #[error("Add your OpenAI API key in settings")]
     MissingKey,
     /// The answer was not what the API documents.
+    #[error("Unexpected answer from OpenAI: {0}")]
     Unexpected(String),
 }
 
@@ -117,22 +121,6 @@ impl ApiError {
         }
     }
 }
-
-impl fmt::Display for ApiError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ApiError::Status {
-                status, message, ..
-            } => write!(f, "Error code: {status} - {message}"),
-            ApiError::Connection(detail) => write!(f, "Connection error: {detail}"),
-            ApiError::Timeout => write!(f, "Request timed out."),
-            ApiError::MissingKey => write!(f, "Add your OpenAI API key in settings"),
-            ApiError::Unexpected(detail) => write!(f, "Unexpected answer from OpenAI: {detail}"),
-        }
-    }
-}
-
-impl std::error::Error for ApiError {}
 
 /// The names the OpenAI SDKs give each status, so logs read as before.
 fn status_error_name(status: u16) -> &'static str {

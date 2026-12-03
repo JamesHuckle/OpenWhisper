@@ -24,7 +24,6 @@ use crate::sync::lock;
 use crate::wav_file::{read_wav_format, read_wav_part, WavFormat};
 use futures_util::future::try_join_all;
 use regex::Regex;
-use std::fmt;
 use std::fs::{self, File};
 use std::io;
 use std::path::PathBuf;
@@ -63,10 +62,13 @@ kind of, basically, literally, right (at sentence ends), so (as a standalone sen
   dictated content
 - Return ONLY the cleaned text \u{2014} no preamble, labels, or commentary";
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum TranscribeError {
-    Api(ApiError),
-    Io(io::Error),
+    #[error(transparent)]
+    Api(#[from] ApiError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("{0}")]
     Message(String),
 }
 
@@ -84,28 +86,6 @@ impl TranscribeError {
     /// part's WAV is sent instead.
     fn upload_refused(&self) -> bool {
         matches!(self, TranscribeError::Api(error) if error.is_bad_request())
-    }
-}
-
-impl fmt::Display for TranscribeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            TranscribeError::Api(error) => error.fmt(f),
-            TranscribeError::Io(error) => error.fmt(f),
-            TranscribeError::Message(message) => f.write_str(message),
-        }
-    }
-}
-
-impl From<ApiError> for TranscribeError {
-    fn from(error: ApiError) -> Self {
-        TranscribeError::Api(error)
-    }
-}
-
-impl From<io::Error> for TranscribeError {
-    fn from(error: io::Error) -> Self {
-        TranscribeError::Io(error)
     }
 }
 
