@@ -80,22 +80,25 @@ fn parts_key_for(audio_bytes: u64, modified_ns: u128, model: &str, prompt: &str)
 /// The parts saved for one key. Without a path nothing is read or saved.
 pub struct SavedParts {
     path: Option<PathBuf>,
-    key: String,
-    parts: Vec<SavedPart>,
+    file: PartsFile,
 }
 
 impl SavedParts {
     pub fn new(path: Option<PathBuf>, key: String) -> Self {
-        let parts = path
+        let file = path
             .as_deref()
-            .map(|path| load(path, &key))
-            .unwrap_or_default();
-        Self { path, key, parts }
+            .and_then(|path| load(path, &key))
+            .unwrap_or(PartsFile {
+                key,
+                parts: Vec::new(),
+            });
+        Self { path, file }
     }
 
     /// The saved part `index`, when it covers exactly these bytes.
     pub fn get(&self, index: usize, start: u64, end: u64) -> Option<&SavedPart> {
-        self.parts
+        self.file
+            .parts
             .get(index)
             .filter(|part| part.start == start && part.end == end)
     }
@@ -105,29 +108,26 @@ impl SavedParts {
     /// A part that cannot be saved is only logged: the transcription goes
     /// on, and a retry sends that part again.
     pub fn add(&mut self, index: usize, part: SavedPart) {
-        self.parts.truncate(index);
-        self.parts.push(part);
+        self.file.parts.truncate(index);
+        self.file.parts.push(part);
         let Some(path) = &self.path else {
             return;
         };
-        let file = PartsFile {
-            key: self.key.clone(),
-            parts: self.parts.clone(),
-        };
-        let bytes = serde_json::to_vec(&file).expect("numbers and strings always serialize");
+        let bytes = serde_json::to_vec(&self.file).expect("numbers and strings always serialize");
         if let Err(error) = write_file_atomic(path, &bytes) {
             log_line!("parts", "save_failed error={:?}", error.kind());
         }
     }
 }
 
-fn load(path: &Path, key: &str) -> Vec<SavedPart> {
+/// The file saved at `path`, when it can be read and carries `key`.
+fn load(path: &Path, key: &str) -> Option<PartsFile> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
         Err(error) => {
             log_line!("parts", "unreadable error={:?}", error.kind());
-            return Vec::new();
+            return None;
         }
     };
     match serde_json::from_str::<PartsFile>(&text) {
@@ -135,13 +135,13 @@ fn load(path: &Path, key: &str) -> Vec<SavedPart> {
             if !saved.parts.is_empty() {
                 log_line!("parts", "resuming saved_parts={}", saved.parts.len());
             }
-            saved.parts
+            Some(saved)
         }
-        Ok(_) => Vec::new(),
+        Ok(_) => None,
         // A damaged file is the same as none: start fresh.
         Err(_) => {
             log_line!("parts", "unreadable error=json");
-            Vec::new()
+            None
         }
     }
 }
