@@ -2252,6 +2252,21 @@ describe("dictation controller", () => {
       { recordingId: "rec-9", sessionId: "s-1" },
     ]);
   });
+
+  it("shows a retry without an API key as a failure and leaves its recording as it was", async () => {
+    const { app, dictation, failures } = setup(DEFAULT_TRANSCRIPTION_MODEL, {
+      settings: async () => ({ hasOpenaiApiKey: false, transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL }),
+    });
+
+    await dictation.retranscribeRecording("rec-9");
+
+    expect(failures).toEqual([
+      { message: "Set your OpenAI API key before transcribing saved audio", recordingSaved: false },
+    ]);
+    expect(app.calls).toEqual([]);
+    expect(dictation.state).toBe("idle");
+  });
+
   it("refuses an import while a dictation runs", async () => {
     const { app, dictation, toasts } = setup();
     await startRecording(dictation);
