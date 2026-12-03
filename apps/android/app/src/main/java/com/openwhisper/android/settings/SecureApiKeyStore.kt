@@ -49,6 +49,8 @@ class SecureApiKeyStore(context: Context) {
             iv = Base64.decode(parts[1], Base64.NO_WRAP)
             encrypted = Base64.decode(parts[2], Base64.NO_WRAP)
             require(iv.size == GCM_IV_BYTES)
+            // Even an empty key encrypts to a whole authentication tag.
+            require(encrypted.size >= GCM_TAG_BITS / 8)
         } catch (error: IllegalArgumentException) {
             return clearUnreadable(error)
         }

@@ -44,7 +44,15 @@ class SecureApiKeyStoreTest {
     @Test
     fun clearsAStoredValueThatCanNeverBeDecrypted() {
         val preferences = context.getSharedPreferences("openwhisper_secrets", 0)
-        for (malformed in listOf("v0:AAAA:AAAA", "v1:not base64!:AAAA", "v1:AAAA:AAAA", "garbage")) {
+        val malformedValues = listOf(
+            "v0:AAAA:AAAA",
+            "v1:not base64!:AAAA",
+            "v1:AAAA:AAAA",
+            // A 12-byte IV but fewer bytes than the 16-byte authentication tag.
+            "v1:AAAAAAAAAAAAAAAA:AAAA",
+            "garbage",
+        )
+        for (malformed in malformedValues) {
             preferences.edit().putString("api_key_encrypted", malformed).commit()
 
             assertEquals(null, store.load())
