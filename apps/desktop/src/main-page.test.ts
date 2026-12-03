@@ -7,8 +7,8 @@ import { check } from "@tauri-apps/plugin-updater";
 
 // Renders the real menu page (main.ts) headless with the Tauri bridge faked:
 // the recent recording cards it draws, the pill's settings arrow while a
-// dictation runs, hover, the Dictionary's target program, model saves and
-// failure notices.
+// dictation runs, the microphone choices, hover, the Dictionary's target
+// program, model saves and failure notices.
 const recordings = [
   {
     id: "rec-1",
@@ -142,6 +142,12 @@ async function returnToIdle() {
     await settled();
   }
   expect([widget().dataset.state, menuShown()]).toEqual(["idle", false]);
+}
+
+// A native button clicks itself on Enter or Space unless the key is cancelled.
+function pressKey(button: HTMLElement, key: string) {
+  const press = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+  if (button.dispatchEvent(press) && button instanceof HTMLButtonElement) button.click();
 }
 
 // Runs the page from its start, as a newly started app does.
@@ -350,15 +356,9 @@ describe("settings arrow on the pill", () => {
   const arrow = () => document.getElementById("btn-dropdown")!;
   const activations = {
     click: () => arrow().click(),
-    Enter: () => pressOnArrow("Enter"),
-    Space: () => pressOnArrow(" "),
+    Enter: () => pressKey(arrow(), "Enter"),
+    Space: () => pressKey(arrow(), " "),
   };
-
-  // A native button clicks itself on Enter or Space unless the key is cancelled.
-  function pressOnArrow(key: string) {
-    const press = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
-    if (arrow().dispatchEvent(press)) arrow().click();
-  }
 
   beforeEach(async () => {
     holdTranscription = false;
@@ -883,4 +883,48 @@ describe("settings the page shows", () => {
       }
     }
   });
+});
+
+describe("microphone choices", () => {
+  const choices = () => [...document.getElementById("mic-list")!.children] as HTMLElement[];
+  const shown = () =>
+    choices().map((choice) => [
+      choice.textContent,
+      choice.getAttribute("aria-pressed"),
+      choice.classList.contains("selected"),
+    ]);
+
+  for (const [name, key] of [["Enter", "Enter"], ["Space", " "]]) {
+    it(`records from the microphone chosen with ${name}`, async () => {
+      vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValueOnce([
+        { kind: "audioinput", deviceId: "usb-mic", label: "USB microphone" } as MediaDeviceInfo,
+      ]);
+      await loadPage();
+      await page().openMenu();
+      // Tab stops at each choice.
+      expect(choices().map((choice) => choice.tabIndex)).toEqual([0, 0]);
+      expect(shown()).toEqual([
+        ["System default", "true", true],
+        ["USB microphone", "false", false],
+      ]);
+
+      choices()[1].focus();
+      expect(document.activeElement).toBe(choices()[1]);
+      pressKey(choices()[1], key);
+      await settled();
+
+      expect([menuShown(), shown()]).toEqual([
+        false,
+        [
+          ["System default", "false", false],
+          ["USB microphone", "true", true],
+        ],
+      ]);
+      await startDictation("recording");
+      expect(navigator.mediaDevices.getUserMedia).toHaveBeenLastCalledWith({
+        audio: { deviceId: { exact: "usb-mic" } },
+      });
+      await returnToIdle();
+    });
+  }
 });

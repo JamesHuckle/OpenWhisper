@@ -865,16 +865,28 @@ body {
 }
 
 .menu-item {
+  display: block;
+  width: 100%;
   padding: 9px 16px;
+  border: 0;
+  background: transparent;
   color: var(--text);
+  font: inherit;
   font-size: 13px;
   line-height: 1.35;
+  text-align: left;
   cursor: pointer;
   transition: background 100ms ease, color 100ms ease;
 }
 
 .menu-item:hover {
   background: rgba(255, 255, 255, 0.06);
+}
+
+/* Inside the row: the scrolling menu would clip an outline around it. */
+.menu-item:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: -2px;
 }
 
 .menu-item.selected {

@@ -472,8 +472,11 @@ function renderMicList() {
   micList.innerHTML = "";
   const all: MicDevice[] = [{ id: "default", label: "System default" }, ...micDevices];
   for (const dev of all) {
-    const el = document.createElement("div");
-    el.className = `menu-item${dev.id === selectedMicId ? " selected" : ""}`;
+    const selected = dev.id === selectedMicId;
+    const el = document.createElement("button");
+    el.type = "button";
+    el.className = `menu-item${selected ? " selected" : ""}`;
+    el.setAttribute("aria-pressed", String(selected));
     el.textContent = dev.label;
     el.addEventListener("click", () => {
       selectedMicId = dev.id;
