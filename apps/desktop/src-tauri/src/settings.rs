@@ -259,6 +259,25 @@ mod tests {
         }
     }
 
+    /// Starts the app with `plain_key` in the settings file.
+    fn load_with_plain_key(store: &FakeStore, plain_key: &str) -> AppSettings {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        save_settings_file(&path, &with_plain_key(plain_key)).unwrap();
+        load_settings_and_key(Some(&path), store)
+    }
+
+    /// Saves `key` from the settings menu and returns the key then in use.
+    fn save_api_key(store: &FakeStore, key: &str) -> Result<String, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let change = SettingsChange {
+            openai_api_key: Some(key.into()),
+            ..SettingsChange::default()
+        };
+        save_change(&path, AppSettings::default(), change, store).map(|saved| saved.openai_api_key)
+    }
+
     #[test]
     fn a_save_without_the_plain_key_clears_it_from_the_backup_too() {
         let dir = tempfile::tempdir().unwrap();
@@ -510,6 +529,117 @@ mod tests {
             assert_eq!(loaded.hold_to_talk, AppSettings::default().hold_to_talk);
         }
         assert!(!path.exists(), "loading writes no file");
+    }
+
+    #[test]
+    fn plain_key_moves_into_the_store_and_drops_the_plain_copy() {
+        let store = FakeStore::default();
+        let loaded = load_with_plain_key(&store, "  sk-legacy  ");
+        assert_eq!(store.stored().as_deref(), Some("sk-legacy"));
+        assert_eq!(loaded.openai_api_key, "sk-legacy");
+        assert_eq!(loaded.plain_openai_api_key, "");
+    }
+
+    #[test]
+    fn failed_move_keeps_the_plain_copy_and_still_uses_the_key() {
+        let store = FakeStore::default();
+        store.fail_writes.set(true);
+        let loaded = load_with_plain_key(&store, " sk-legacy ");
+        assert_eq!(store.stored(), None);
+        assert_eq!(loaded.openai_api_key, "sk-legacy");
+        assert_eq!(loaded.plain_openai_api_key, " sk-legacy ");
+    }
+
+    #[test]
+    fn failed_move_is_retried_on_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        save_settings_file(&path, &with_plain_key("sk-legacy")).unwrap();
+        let store = FakeStore::default();
+        store.fail_writes.set(true);
+        load_settings_and_key(Some(&path), &store);
+        assert!(fs::read_to_string(&path).unwrap().contains("sk-legacy"));
+        store.fail_writes.set(false);
+        let loaded = load_settings_and_key(Some(&path), &store);
+        assert_eq!(loaded.openai_api_key, "sk-legacy");
+        assert_eq!(loaded.plain_openai_api_key, "");
+        assert_eq!(store.stored().as_deref(), Some("sk-legacy"));
+        assert!(!fs::read_to_string(&path).unwrap().contains("sk-legacy"));
+    }
+
+    #[test]
+    fn plain_key_replaces_an_older_stored_key() {
+        let store = FakeStore::holding("sk-old");
+        let loaded = load_with_plain_key(&store, "sk-new");
+        assert_eq!(loaded.openai_api_key, "sk-new");
+        assert_eq!(store.stored().as_deref(), Some("sk-new"));
+    }
+
+    #[test]
+    fn stored_key_is_used_when_the_settings_file_has_none() {
+        let store = FakeStore::holding(" sk-secure ");
+        let loaded = load_with_plain_key(&store, "");
+        assert_eq!(loaded.openai_api_key, "sk-secure");
+        assert_eq!(loaded.plain_openai_api_key, "");
+    }
+
+    #[test]
+    fn no_key_anywhere_loads_empty() {
+        let store = FakeStore::default();
+        let loaded = load_with_plain_key(&store, "   ");
+        assert_eq!(loaded.openai_api_key, "");
+        assert_eq!(loaded.plain_openai_api_key, "");
+        assert_eq!(store.stored(), None);
+    }
+
+    #[test]
+    fn unreadable_store_loads_no_key() {
+        let store = FakeStore::holding("sk-secure");
+        store.fail_reads.set(true);
+        let loaded = load_with_plain_key(&store, "   ");
+        assert_eq!(loaded.openai_api_key, "");
+        assert_eq!(loaded.plain_openai_api_key, "");
+        assert_eq!(store.stored().as_deref(), Some("sk-secure"));
+    }
+
+    #[test]
+    fn replacing_the_key_writes_the_trimmed_key() {
+        let store = FakeStore::holding("sk-old");
+        assert_eq!(save_api_key(&store, "  sk-new ").as_deref(), Ok("sk-new"));
+        assert_eq!(store.stored().as_deref(), Some("sk-new"));
+    }
+
+    #[test]
+    fn failed_replace_leaves_the_old_key() {
+        let store = FakeStore::holding("sk-old");
+        store.fail_writes.set(true);
+        assert_eq!(
+            save_api_key(&store, "sk-new"),
+            Err("Could not save the API key securely: store unavailable".to_string())
+        );
+        assert_eq!(store.stored().as_deref(), Some("sk-old"));
+    }
+
+    #[test]
+    fn empty_key_deletes_the_stored_key() {
+        let store = FakeStore::holding("sk-old");
+        assert_eq!(save_api_key(&store, "   ").as_deref(), Ok(""));
+        assert_eq!(store.stored(), None);
+    }
+
+    #[test]
+    fn deleting_when_nothing_is_stored_succeeds() {
+        let store = FakeStore::default();
+        assert_eq!(save_api_key(&store, "").as_deref(), Ok(""));
+        assert_eq!(store.stored(), None);
+    }
+
+    #[test]
+    fn failed_delete_leaves_the_old_key() {
+        let store = FakeStore::holding("sk-old");
+        store.fail_deletes.set(true);
+        assert!(save_api_key(&store, "").is_err());
+        assert_eq!(store.stored().as_deref(), Some("sk-old"));
     }
 
     #[test]
