@@ -5,7 +5,6 @@
 //!
 //! This file needs no Tauri, so its tests run in the `core` crate.
 
-use crate::api_key_store::{self, LoadOutcome, SecretStore};
 use crate::json_file;
 use crate::log_line;
 use crate::models::{
@@ -15,6 +14,16 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
+
+/// A place that holds one secret: the user's OpenAI API key.
+pub trait SecretStore {
+    /// Returns the stored key, or `None` when nothing is stored.
+    fn read(&self) -> Result<Option<String>, String>;
+    /// Stores `key`, replacing any earlier key.
+    fn write(&self, key: &str) -> Result<(), String>;
+    /// Removes the stored key. Succeeds when nothing is stored.
+    fn delete(&self) -> Result<(), String>;
+}
 
 fn default_transcription_prompt() -> String {
     "I was editing @README.md and checking @package.json in my IDE. Let me also look at @tsconfig.json and the @src directory.".to_string()
@@ -132,7 +141,7 @@ pub fn save_change(
         let stored = store
             .read()
             .map_err(|e| format!("Could not save the API key securely: {e}"))?;
-        settings.openai_api_key = api_key_store::replace(store, &key)
+        settings.openai_api_key = replace_stored_key(store, &key)
             .map_err(|e| format!("Could not save the API key securely: {e}"))?;
         previous_key = Some(stored.unwrap_or_default());
         settings.plain_openai_api_key.clear();
@@ -140,7 +149,7 @@ pub fn save_change(
     if let Err(err) = save_settings_file(path, &settings) {
         // The settings stay as they were, so the stored key must too.
         if let Some(previous) = previous_key {
-            if let Err(restore) = api_key_store::replace(store, &previous) {
+            if let Err(restore) = replace_stored_key(store, &previous) {
                 return Err(format!(
                     "{err}; the previous API key could not be put back: {restore}"
                 ));
@@ -149,6 +158,18 @@ pub fn save_change(
         return Err(err.to_string());
     }
     Ok(settings)
+}
+
+/// Stores the trimmed `new_key` and returns it; an empty key deletes the
+/// stored one. On error nothing has changed.
+fn replace_stored_key(store: &dyn SecretStore, new_key: &str) -> Result<String, String> {
+    let new_key = new_key.trim();
+    if new_key.is_empty() {
+        store.delete()?;
+    } else {
+        store.write(new_key)?;
+    }
+    Ok(new_key.to_string())
 }
 
 /// Loads the settings file at `path` (the defaults when there is no file or
@@ -167,31 +188,33 @@ pub fn load_settings_and_key(path: Option<&Path>, store: &dyn SecretStore) -> Ap
             AppSettings::default()
         }
     };
-    let loaded = api_key_store::load(store, &settings.plain_openai_api_key);
-    settings.openai_api_key = loaded.key;
-    if !loaded.keep_plain_copy {
+    // A plain key wins over a stored one: it is only there when an earlier
+    // move did not finish, or when an older version saved a newer key.
+    settings.openai_api_key = settings.plain_openai_api_key.trim().to_string();
+    if settings.openai_api_key.is_empty() {
         settings.plain_openai_api_key.clear();
-    }
-    match loaded.outcome {
-        LoadOutcome::Ready => {}
-        LoadOutcome::Migrated => {
-            // The key is safe in the credential store, so the plain copy can
-            // go. If this write fails, the move is repeated on the next start.
-            // A plain key came from the file, so `path` is set.
-            match path.map_or(Ok(()), |path| save_settings_file(path, &settings)) {
-                Ok(()) => log_line!("settings", "moved API key to credential store"),
-                Err(e) => log_line!(
-                    "settings",
-                    "API key stored securely, plain copy not yet removed: {e}"
-                ),
+        match store.read() {
+            Ok(stored) => {
+                settings.openai_api_key = stored.unwrap_or_default().trim().to_string();
             }
+            Err(e) => log_line!("settings", "could not read API key: {e}"),
         }
-        LoadOutcome::MigrationFailed(e) => log_line!(
+    } else if let Err(e) = store.write(&settings.openai_api_key) {
+        log_line!(
             "settings",
             "could not move API key to credential store, keeping it: {e}"
-        ),
-        LoadOutcome::ReadFailed(e) => {
-            log_line!("settings", "could not read API key: {e}")
+        );
+    } else {
+        // The key is safe in the credential store, so the plain copy can go.
+        // If this write fails, the move is repeated on the next start. A plain
+        // key came from the file, so `path` is set.
+        settings.plain_openai_api_key.clear();
+        match path.map_or(Ok(()), |path| save_settings_file(path, &settings)) {
+            Ok(()) => log_line!("settings", "moved API key to credential store"),
+            Err(e) => log_line!(
+                "settings",
+                "API key stored securely, plain copy not yet removed: {e}"
+            ),
         }
     }
     settings
@@ -249,8 +272,54 @@ pub fn masked_api_key_preview(api_key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api_key_store::tests::FakeStore;
     use serde_json::json;
+    use std::cell::{Cell, RefCell};
+
+    /// A credential store in memory.
+    #[derive(Default)]
+    struct FakeStore {
+        key: RefCell<Option<String>>,
+        fail_reads: Cell<bool>,
+        fail_writes: Cell<bool>,
+        fail_deletes: Cell<bool>,
+    }
+
+    impl FakeStore {
+        fn holding(key: &str) -> Self {
+            let store = Self::default();
+            *store.key.borrow_mut() = Some(key.to_string());
+            store
+        }
+
+        fn stored(&self) -> Option<String> {
+            self.key.borrow().clone()
+        }
+    }
+
+    impl SecretStore for FakeStore {
+        fn read(&self) -> Result<Option<String>, String> {
+            if self.fail_reads.get() {
+                return Err("store locked".into());
+            }
+            Ok(self.stored())
+        }
+
+        fn write(&self, key: &str) -> Result<(), String> {
+            if self.fail_writes.get() {
+                return Err("store unavailable".into());
+            }
+            *self.key.borrow_mut() = Some(key.to_string());
+            Ok(())
+        }
+
+        fn delete(&self) -> Result<(), String> {
+            if self.fail_deletes.get() {
+                return Err("store unavailable".into());
+            }
+            *self.key.borrow_mut() = None;
+            Ok(())
+        }
+    }
 
     fn with_plain_key(key: &str) -> AppSettings {
         AppSettings {

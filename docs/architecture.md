@@ -18,7 +18,7 @@ WhisperFlow is split into two runtime layers, in one process:
      Credential Manager, macOS Keychain, Linux Secret Service), never in the
      file. On start, a plain key left by an older version is moved into the
      credential store and removed from the file only after the move succeeds
-     (`src-tauri/src/api_key_store.rs`).
+     (`src-tauri/src/settings.rs`).
    - saved files: `settings.json` and each recording's `metadata.json` are
      saved through `src-tauri/src/json_file.rs`. It writes a `.tmp` file,
      flushes it to disk and renames it over the old file, keeping the old

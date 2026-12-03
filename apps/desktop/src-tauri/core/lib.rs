@@ -3,8 +3,6 @@
 //! libraries. A new file that needs neither Tauri nor the windows crate is
 //! declared here, not in the app.
 
-#[path = "../src/api_key_store.rs"]
-pub mod api_key_store;
 #[path = "../src/audio_rules.rs"]
 pub mod audio_rules;
 // Keeps the UI Automation client the Windows writer reuses.

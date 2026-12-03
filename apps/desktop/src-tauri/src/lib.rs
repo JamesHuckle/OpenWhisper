@@ -5,8 +5,8 @@ mod overlay_positioner;
 mod text_inserter;
 
 use openwhisper_core::{
-    api_key_store, debug_log, log_line, overlay_geometry, paste_target, recording_store,
-    recordings, settings, sync, transcriber, transcription_sessions,
+    debug_log, log_line, overlay_geometry, paste_target, recording_store, recordings, settings,
+    sync, transcriber, transcription_sessions,
 };
 
 use anyhow::{anyhow, Result};
@@ -622,7 +622,7 @@ impl CredentialStore {
     }
 }
 
-impl api_key_store::SecretStore for CredentialStore {
+impl settings::SecretStore for CredentialStore {
     fn read(&self) -> Result<Option<String>, String> {
         match Self::entry()?.get_password() {
             Ok(key) => Ok(Some(key)),
