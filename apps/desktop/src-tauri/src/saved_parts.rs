@@ -204,6 +204,34 @@ mod tests {
     }
 
     #[test]
+    fn saving_after_a_retry_keeps_earlier_parts_only_when_the_key_matches() {
+        let path =
+            std::env::temp_dir().join(format!("openwhisper-parts-{}.json", uuid::Uuid::new_v4()));
+        let part = |start: u64, text: &str| SavedPart {
+            start,
+            end: start + 10,
+            text: text.into(),
+        };
+        let mut first = SavedParts::new(Some(path.clone()), "key-1".into());
+        first.add(0, part(0, "One."));
+        first.add(1, part(10, "Two."));
+        SavedParts::new(Some(path.clone()), "key-1".into()).add(1, part(10, "Again."));
+        let resumed = fs::read_to_string(&path).unwrap();
+        SavedParts::new(Some(path.clone()), "key-2".into()).add(0, part(0, "New."));
+        let replaced = fs::read_to_string(&path).unwrap();
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(
+            resumed,
+            r#"{"key":"key-1","parts":[{"start":0,"end":10,"text":"One."},{"start":10,"end":20,"text":"Again."}]}"#
+        );
+        assert_eq!(
+            replaced,
+            r#"{"key":"key-2","parts":[{"start":0,"end":10,"text":"New."}]}"#
+        );
+    }
+
+    #[test]
     fn saving_parts_leaves_no_backup_or_temp_file() {
         let folder =
             std::env::temp_dir().join(format!("openwhisper-parts-{}", uuid::Uuid::new_v4()));
