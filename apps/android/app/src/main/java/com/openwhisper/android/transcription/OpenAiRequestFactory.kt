@@ -2,10 +2,14 @@ package com.openwhisper.android.transcription
 
 import com.openwhisper.android.BuildConfig
 import com.openwhisper.android.audio.WavEncoder
+import java.io.ByteArrayInputStream
 import java.io.EOFException
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
 import java.io.OutputStream
-import java.io.RandomAccessFile
+import java.io.SequenceInputStream
+import java.util.Collections
 import java.util.UUID
 import org.json.JSONObject
 
@@ -26,23 +30,21 @@ class TranscriptionHttpRequest(
 
 /**
  * The audio file one request uploads: [head] first, then [length] bytes of
- * [file] from [offset], copied through a small buffer rather than read whole.
+ * [openSource], which each try opens afresh and copies through a small buffer
+ * rather than whole.
  */
 class UploadAudio private constructor(
     val fileName: String,
     val mimeType: String,
     private val head: ByteArray,
-    private val file: File?,
-    private val offset: Long,
     private val length: Long,
+    private val openSource: () -> InputStream,
 ) {
     val size: Long = head.size + length
 
     fun writeTo(output: OutputStream, checkCancelled: () -> Unit) {
         output.write(head)
-        if (file == null || length == 0L) return
-        RandomAccessFile(file, "r").use { source ->
-            source.seek(offset)
+        openSource().use { source ->
             val buffer = ByteArray(COPY_BUFFER_BYTES)
             var remaining = length
             while (remaining > 0) {
@@ -56,16 +58,20 @@ class UploadAudio private constructor(
     }
 
     companion object {
-        /** The size of each block copied from the file into the request. */
+        /** The size of each block of audio copied into the request. */
         const val COPY_BUFFER_BYTES = 64 * 1024
 
-        /** Audio already in memory, such as an encoded FLAC part. */
-        fun bytes(fileName: String, mimeType: String, audio: ByteArray) =
-            UploadAudio(fileName, mimeType, audio, null, 0, 0)
+        /** A part encoded as FLAC, sent as the [blocks] the encoder gave. */
+        fun flac(blocks: List<ByteArray>) = UploadAudio(
+            "dictation.flac",
+            OpenAiRequestFactory.FLAC_MIME_TYPE,
+            ByteArray(0),
+            blocks.sumOf { it.size.toLong() },
+        ) { SequenceInputStream(Collections.enumeration(blocks.map(::ByteArrayInputStream))) }
 
         /** A whole file, sent with its own name and type. */
         fun file(file: File, mimeType: String) =
-            UploadAudio(file.name, mimeType, ByteArray(0), file, 0, file.length())
+            UploadAudio(file.name, mimeType, ByteArray(0), file.length()) { FileInputStream(file) }
 
         /**
          * [length] bytes of 16-bit mono PCM from [offset] in [file], sent as a
@@ -75,10 +81,8 @@ class UploadAudio private constructor(
             "dictation.wav",
             OpenAiRequestFactory.WAV_MIME_TYPE,
             WavEncoder.header(length, sampleRate),
-            file,
-            offset,
             length,
-        )
+        ) { FileInputStream(file).apply { channel.position(offset) } }
     }
 }
 

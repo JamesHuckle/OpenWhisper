@@ -18,10 +18,11 @@ class OpenAiHttpTranscriptionClient(
     },
     /**
      * Encodes the 16-bit mono PCM at an offset and length in a file, at a
-     * sample rate, to FLAC, or throws. It stops, throwing, once the last
-     * argument returns true (the transcription was cancelled).
+     * sample rate, to the blocks of a FLAC file, or throws. It stops,
+     * throwing, once the last argument returns true (the transcription was
+     * cancelled).
      */
-    private val encodeFlac: (File, Long, Int, Int, () -> Boolean) -> ByteArray =
+    private val encodeFlac: (File, Long, Int, Int, () -> Boolean) -> List<ByteArray> =
         FlacFileEncoder::encodePcm16Mono,
     /**
      * Set when the service refused this phone's FLAC but took the same audio
@@ -147,7 +148,6 @@ class OpenAiHttpTranscriptionClient(
         } else {
             try {
                 encodeFlac(file, offset, length, sampleRate) { isCancelled() }
-                    .takeIf(ByteArray::isNotEmpty)
             } catch (_: Exception) {
                 // A cancel is reported as one, never answered with the WAV.
                 throwIfCancelled()
@@ -156,8 +156,7 @@ class OpenAiHttpTranscriptionClient(
         }
         if (flac != null) {
             try {
-                val upload = UploadAudio.bytes("dictation.flac", FLAC, flac)
-                return transcribeRequest(key, upload, prompt)
+                return transcribeRequest(key, UploadAudio.flac(flac), prompt)
             } catch (error: TranscriptionHttpException) {
                 if (error.statusCode != 400) throw error
             }
@@ -260,7 +259,6 @@ class OpenAiHttpTranscriptionClient(
 
     companion object {
         const val CANCELLED_MESSAGE = "Transcription cancelled"
-        private const val FLAC = OpenAiRequestFactory.FLAC_MIME_TYPE
         val RETRY_DELAYS_MILLIS = listOf(1_000L, 3_000L)
         private const val MAX_RETRY_AFTER_MILLIS = 10_000L
 

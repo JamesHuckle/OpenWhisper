@@ -3,7 +3,6 @@ package com.openwhisper.android.audio
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaFormat
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -24,7 +23,8 @@ object FlacFileEncoder {
     /**
      * Encodes [length] bytes of 16-bit mono PCM from [offset] in [file]. The
      * samples are read in blocks as the encoder takes them, never whole.
-     * Stops, throwing, once [cancelled] returns true.
+     * Stops, throwing, once [cancelled] returns true. The FLAC file comes back
+     * as the blocks the encoder gave, so a long part is never copied whole.
      */
     fun encodePcm16Mono(
         file: File,
@@ -32,7 +32,7 @@ object FlacFileEncoder {
         length: Int,
         sampleRate: Int,
         cancelled: () -> Boolean = { false },
-    ): ByteArray {
+    ): List<ByteArray> {
         require(length > 0) { "No audio to encode" }
         val format: MediaFormat =
             MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_FLAC, sampleRate, 1)
@@ -45,7 +45,7 @@ object FlacFileEncoder {
             codec.start()
             return RandomAccessFile(file, "r").use { source ->
                 source.seek(offset)
-                withStreamHeader(drain(codec, source, length, sampleRate, cancelled))
+                drain(codec, source, length, sampleRate, cancelled)
             }
         } finally {
             runCatching { codec.stop() }
@@ -53,16 +53,14 @@ object FlacFileEncoder {
         }
     }
 
-    private class Encoded(val bytes: ByteArray, val formatHeader: ByteArray?)
-
     private fun drain(
         codec: MediaCodec,
         source: RandomAccessFile,
         length: Int,
         sampleRate: Int,
         cancelled: () -> Boolean,
-    ): Encoded {
-        val output = ByteArrayOutputStream(length / 2)
+    ): List<ByteArray> {
+        val output = mutableListOf<ByteArray>()
         val block = ByteArray(INPUT_BYTES)
         val info = MediaCodec.BufferInfo()
         val deadline = System.nanoTime() + DEADLINE_NANOS
@@ -101,12 +99,12 @@ object FlacFileEncoder {
                 val buffer = checkNotNull(codec.getOutputBuffer(index))
                 buffer.position(info.offset)
                 buffer.limit(info.offset + info.size)
-                output.write(buffer.toByteArray())
+                output += buffer.toByteArray()
                 codec.releaseOutputBuffer(index, false)
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
             }
         }
-        return Encoded(output.toByteArray(), formatHeader)
+        return withStreamHeader(output, formatHeader)
     }
 
     /**
@@ -114,16 +112,19 @@ object FlacFileEncoder {
      * its first buffer. Should a phone give it only in the output format,
      * it is put in front here; without it the result is not a FLAC file.
      */
-    private fun withStreamHeader(encoded: Encoded): ByteArray {
-        val bytes = encoded.bytes
-        if (bytes.startsWith(FLAC_MARKER)) return bytes
-        val header = encoded.formatHeader
-        check(header != null && header.startsWith(FLAC_MARKER)) { "FLAC encoder gave no stream header" }
-        return header + bytes
+    internal fun withStreamHeader(blocks: List<ByteArray>, formatHeader: ByteArray?): List<ByteArray> {
+        if (startsWithMarker(blocks)) return blocks
+        check(formatHeader != null && startsWithMarker(listOf(formatHeader))) {
+            "FLAC encoder gave no stream header"
+        }
+        return listOf(formatHeader) + blocks
     }
 
-    private fun ByteArray.startsWith(prefix: ByteArray): Boolean =
-        size > prefix.size && prefix.indices.all { this[it] == prefix[it] }
+    /** The marker alone, with nothing after it, is not a header. */
+    private fun startsWithMarker(blocks: List<ByteArray>): Boolean {
+        val start = blocks.asSequence().flatMap { it.asSequence() }.take(FLAC_MARKER.size + 1).toList()
+        return start.size > FLAC_MARKER.size && start.dropLast(1) == FLAC_MARKER.toList()
+    }
 
     private fun ByteBuffer.toByteArray(): ByteArray = ByteArray(remaining()).also(::get)
 }

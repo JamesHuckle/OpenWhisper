@@ -303,6 +303,7 @@ class OpenAiHttpTranscriptionClientTest {
         val fileHeader = "Content-Type: audio/flac\r\n\r\n".encodeToByteArray()
         service.uploads.forEachIndexed { index, upload ->
             assertEquals(upload.size.toLong(), service.connections[index].declaredLength)
+            assertTrue(service.connections[index].largestWrite <= UploadAudio.COPY_BUFFER_BYTES)
             val start = upload.indexOf(fileHeader) + fileHeader.size
             assertTrue(upload.copyOfRange(start, start + flac.size).contentEquals(flac))
             assertTrue(upload.copyOfRange(start + flac.size, upload.size).decodeToString().startsWith("\r\n--"))
@@ -529,6 +530,27 @@ class OpenAiHttpTranscriptionClientTest {
     }
 
     @Test
+    fun cancellingStopsCopyingFlacIntoTheUpload() {
+        lateinit var service: FakeService
+        service = FakeService(
+            "unused",
+            encodeFlac = { _, _, _, _, _ ->
+                "fLaC".encodeToByteArray() + ByteArray(20 * UploadAudio.COPY_BUFFER_BYTES)
+            },
+            onWrite = { written ->
+                if (written > 4 * UploadAudio.COPY_BUFFER_BYTES) service.client.cancel()
+            },
+        )
+
+        val error = assertThrows(TranscriptionException::class.java) {
+            service.client.transcribe(pcmAudio())
+        }
+
+        assertEquals(OpenAiHttpTranscriptionClient.CANCELLED_MESSAGE, error.message)
+        assertTrue(service.uploads.single().size < 6 * UploadAudio.COPY_BUFFER_BYTES)
+    }
+
+    @Test
     fun cancellingStopsFlacEncodingWithoutAnyUpload() {
         var encoderSawCancel = false
         lateinit var service: FakeService
@@ -560,7 +582,7 @@ class OpenAiHttpTranscriptionClientTest {
             encodeFlac = { _, _, _, _, cancelled ->
                 encoded += 1
                 check(!cancelled()) { "FLAC encoding cancelled" }
-                ByteArray(8)
+                listOf(ByteArray(8))
             },
             // The job is cancelled, but has not told the client yet.
             cancelled = CountDownLatch(0),
@@ -603,7 +625,9 @@ class OpenAiHttpTranscriptionClientTest {
                     retryAfter,
                 ).also(connections::add)
             },
-            encodeFlac = encodeFlac,
+            encodeFlac = { file, offset, length, rate, isCancelled ->
+                listOf(encodeFlac(file, offset, length, rate, isCancelled))
+            },
             cancelled = cancelled,
             retryDelaysMillis = retryDelaysMillis,
         )

@@ -28,7 +28,7 @@ class OpenAiRequestFactoryTest {
         val audio = byteArrayOf(0, 1, 2, 3, 13, 10, -1)
         val request = factory().create(
             apiKey = "sk-test-secret",
-            audio = UploadAudio.bytes("dictation.flac", OpenAiRequestFactory.FLAC_MIME_TYPE, audio),
+            audio = UploadAudio.flac(listOf(audio)),
         )
 
         assertEquals("https://api.openai.com/v1/audio/transcriptions", request.url)

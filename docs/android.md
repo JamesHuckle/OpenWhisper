@@ -59,18 +59,19 @@ during dictation still cancel insertion.
   once, and the microphone stays taken until that clean-up finishes.
 - `FlacFileEncoder` turns each upload part into lossless FLAC with the phone's
   own `MediaCodec` encoder, about half the bytes of WAV for speech, reading
-  the part from the saved file in blocks. If the
-  phone cannot encode FLAC the part goes as WAV, and if the service refuses
-  the FLAC (HTTP 400) the part is sent once more as WAV and later parts skip
+  the part from the saved file in blocks and keeping the encoder's output
+  blocks, which each upload try sends without joining them. If the phone
+  cannot encode FLAC the part goes as WAV, and if the service refuses the
+  FLAC (HTTP 400) the part is sent once more as WAV and later parts skip
   FLAC.
 - `OpenAiHttpTranscriptionClient` sends multipart form data directly to
   `POST /v1/audio/transcriptions` using the shared default model
   (`default_transcription_model` in `packages/protocol/models.json`, read
   into `BuildConfig` at build time). Each part is copied
-  from the saved file into the request in 64 KB blocks (behind a generated
-  WAV header when it goes as WAV), so a long recording is never held in
-  memory; an imported compressed file goes as it is, under its own name and
-  type. A part that never reaches the silence level is not uploaded; it is
+  into the request in blocks of at most 64 KB, from the encoded FLAC or from
+  the saved file (behind a generated WAV header), so a long recording's PCM
+  is never held in memory; an imported compressed file goes as it is, under
+  its own name and type. A part that never reaches the silence level is not uploaded; it is
   saved as finished and empty, so a retry skips it too. A request that
   fails because the connection dropped or the service answered 429, 500,
   502, 503 or 504 is sent again after 1 s and then 3 s (a rate limit's
