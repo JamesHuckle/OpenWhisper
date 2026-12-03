@@ -143,9 +143,6 @@ export function createDictationController(deps: DictationDeps) {
   // stopRequested: the toggle was pressed again while it started.
   let holdStart: object | null = null;
   let toggleStart: { stopRequested: boolean } | null = null;
-  // Set while a retry reads its settings, until the pill shows it
-  // transcribing, so no other transcription or dictation starts meanwhile.
-  let storedAudioStarting = false;
   // Set while a task runOnceIdle started runs (the update installing), so no
   // dictation, import or retry starts that it would interrupt.
   let startsRefused = false;
@@ -165,12 +162,8 @@ export function createDictationController(deps: DictationDeps) {
     if (readyForIdleTasks()) for (const startTask of tasksWaitingForIdle.splice(0)) startTask();
   }
 
-  function isIdle() {
-    return state === "idle" && !storedAudioStarting;
-  }
-
   function readyForIdleTasks() {
-    return isIdle() && importsPicking === 0;
+    return state === "idle" && importsPicking === 0;
   }
 
   // True, after telling the user why, while runOnceIdle's task runs.
@@ -319,7 +312,7 @@ export function createDictationController(deps: DictationDeps) {
   async function startRecording() {
     const startupStartedAt = performance.now();
     log(`startRecording enter state=${state} held=${pressToTalkHeld} starting=${holdStart !== null}`);
-    if (state !== "idle" || storedAudioStarting || refuseWhileStartsRefused()) return;
+    if (state !== "idle" || refuseWhileStartsRefused()) return;
     const op = ++operationId;
     // Settles this start's backupOpened; called on every way the start ends.
     let markBackupOpened = () => undefined as void;
@@ -585,9 +578,19 @@ export function createDictationController(deps: DictationDeps) {
   // telling the user so.
   function refuseWhileBusy(): boolean {
     if (refuseWhileStartsRefused()) return true;
-    if (isIdle()) return false;
+    if (state === "idle") return false;
     deps.showToast("Finish the current recording first");
     return true;
+  }
+
+  // Takes the idle controller for an import or a retry and returns its
+  // operation. The pill shows it transcribing at once, so nothing else starts
+  // and the pill can cancel it, even while a retry still reads its settings.
+  function beginStoredAudio(): number {
+    operationId += 1;
+    deps.clearNotice();
+    setState("transcribing");
+    return operationId;
   }
 
   async function transcribeImportedFile() {
@@ -611,7 +614,7 @@ export function createDictationController(deps: DictationDeps) {
       picking = false;
       importsPicking -= 1;
       if (refuseWhileBusy()) return;
-      op = ++operationId;
+      op = beginStoredAudio();
       await transcribeStoredAudio(importedId, op);
     } catch (error) {
       if (op === null) {
@@ -619,7 +622,7 @@ export function createDictationController(deps: DictationDeps) {
         // dictation may have started meanwhile, and stays untouched.
         const message = errorMessage(error);
         log(`import error=${message}`);
-        if (currentState() === "idle" && !storedAudioStarting) deps.showFailure(message, false);
+        if (currentState() === "idle") deps.showFailure(message, false);
         else deps.showToast(message);
         return;
       }
@@ -634,10 +637,11 @@ export function createDictationController(deps: DictationDeps) {
 
   async function retranscribeRecording(recordingId: string) {
     if (refuseWhileBusy()) return;
-    storedAudioStarting = true;
-    const op = ++operationId;
+    const op = beginStoredAudio();
     try {
       const settings = await deps.settings();
+      // Cancelled while the settings were read; the cancel already tidied up.
+      if (op !== operationId) return;
       if (!settings.hasOpenaiApiKey) {
         throw new Error("Set your OpenAI API key before transcribing saved audio");
       }
@@ -654,20 +658,16 @@ export function createDictationController(deps: DictationDeps) {
       log(`saved audio error after cancel=${errorMessage(error)}`);
       return;
     }
-    storedAudioStarting = false;
     await failAndReset(error, () => op === operationId);
   }
 
   // Transcribes a saved recording with a new Standard session; the app reads
   // the file from disk, so the audio never loads into this window.
   async function transcribeStoredAudio(recordingId: string, op: number) {
-    deps.clearNotice();
     currentRecordingId = recordingId;
     lastFailedRecordingId = null;
     shouldPasteFinalTranscript = false;
     targetWriteQueue = Promise.resolve();
-    setState("transcribing");
-    storedAudioStarting = false;
     deps.closeMenu();
 
     // Saved audio is always transcribed with Standard, so no Live

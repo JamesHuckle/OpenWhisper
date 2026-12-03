@@ -516,6 +516,36 @@ describe("pill and menu behaviour once guarded by source text checks", () => {
     await vi.waitFor(() => expect(savedSettings.transcriptionModel).toBe(DEFAULT_TRANSCRIPTION_MODEL));
   });
 
+  for (const input of ["click", "Enter"]) {
+    it(`cancels a saved recording's retry on ${input} on the pill while it reads its settings`, async () => {
+      // While the model saves, a retry asks the app for its settings.
+      let finishSave!: () => void;
+      let answerSettings!: () => void;
+      await openMenuWith(recordings);
+      invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+        const answer = answerLikeTheApp(command, args);
+        if (command === "app_save_settings") return new Promise((resolve) => (finishSave = () => resolve(answer)));
+        if (command === "app_get_settings") return new Promise((resolve) => (answerSettings = () => resolve(answer)));
+        return answer;
+      });
+      document.getElementById("menu-model-select")!.dispatchEvent(new Event("change"));
+      await vi.waitFor(() => expect(finishSave).toBeDefined());
+      cards().querySelector<HTMLButtonElement>(".recording-transcribe")!.click();
+      await settled();
+      expect([widget().dataset.state, commandCalls("app_get_settings").length]).toEqual(["transcribing", 1]);
+
+      if (input === "click") widget().click();
+      else widget().dispatchEvent(new KeyboardEvent("keydown", { key: input, bubbles: true, cancelable: true }));
+      await settled();
+      expect(widget().dataset.state).toBe("idle");
+
+      answerSettings();
+      finishSave();
+      await settled();
+      expect([widget().dataset.state, commandCalls("worker_start_session")]).toEqual(["idle", []]);
+    });
+  }
+
   it("shows a failure as a notice on the pill without opening the menu", async () => {
     // Bug (fixed in 38cabe0): every failure forced the menu open over the user's work.
     await startDictation("recording");

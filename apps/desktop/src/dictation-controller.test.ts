@@ -2253,6 +2253,49 @@ describe("dictation controller", () => {
     ]);
   });
 
+  describe("a retry cancelled while it reads its settings", () => {
+    const answers = {
+      arrive: (settings: Deferred) =>
+        settings.resolve({ hasOpenaiApiKey: true, transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL }),
+      fail: (settings: Deferred) => settings.reject(new Error("Could not read the settings")),
+    };
+    for (const [outcome, answer] of Object.entries(answers)) {
+      it(`returns the pill to idle and runs waiting work at once, and changes nothing when they ${outcome} late`, async () => {
+        const reads: Deferred[] = [];
+        const { app, dictation, failures, states } = setup(DEFAULT_TRANSCRIPTION_MODEL, {
+          settings: () => new Promise((resolve, reject) => reads.push({ resolve: resolve as Deferred["resolve"], reject })),
+        });
+        const retry = dictation.retranscribeRecording("rec-9");
+        expect(dictation.state).toBe("transcribing");
+        let updateInstalled = false;
+        const installing = dictation.runOnceIdle(async () => {
+          updateInstalled = true;
+        });
+        await settle();
+        expect(updateInstalled).toBe(false);
+
+        await dictation.cancelTranscription();
+        await installing;
+        expect(updateInstalled).toBe(true);
+
+        // A new dictation starts before the cancelled retry gets its answer.
+        const recording = dictation.toggleRecording();
+        answer(reads[0]);
+        await retry;
+        answers.arrive(reads[1]);
+        await recording;
+
+        expect(states).toEqual(["transcribing", "idle", "starting", "recording"]);
+        expect(app.named("worker_start_session")).toHaveLength(1);
+        expect(app.commands()).not.toContain("worker_finalize_session_audio");
+        // The saved recording keeps the status it had before the retry.
+        expect(app.commands()).not.toContain("recording_finish");
+        expect(failures).toEqual([]);
+        expect(dictation.currentRecordingId).toBe("rec-1");
+      });
+    }
+  });
+
   it("shows a retry without an API key as a failure and leaves its recording as it was", async () => {
     const { app, dictation, failures } = setup(DEFAULT_TRANSCRIPTION_MODEL, {
       settings: async () => ({ hasOpenaiApiKey: false, transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL }),
