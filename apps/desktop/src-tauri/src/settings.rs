@@ -126,9 +126,15 @@ pub fn save_change(
     // key untouched.
     let mut previous_key = None;
     if let Some(key) = change.openai_api_key {
-        let key = api_key_store::replace(store, &key)
+        // What the store holds may differ from the key in use (a key that
+        // could not be read at start is still stored), so a failed save puts
+        // back what the store held, and a store that cannot say is left alone.
+        let stored = store
+            .read()
             .map_err(|e| format!("Could not save the API key securely: {e}"))?;
-        previous_key = Some(std::mem::replace(&mut settings.openai_api_key, key));
+        settings.openai_api_key = api_key_store::replace(store, &key)
+            .map_err(|e| format!("Could not save the API key securely: {e}"))?;
+        previous_key = Some(stored.unwrap_or_default());
         settings.plain_openai_api_key.clear();
     }
     if let Err(err) = save_settings_file(path, &settings) {
@@ -372,6 +378,43 @@ mod tests {
         assert!(save_change(&path, current, change, &store).is_err());
 
         assert_eq!(store.stored().as_deref(), Some("sk-old"));
+    }
+
+    #[test]
+    fn a_failed_settings_write_puts_back_a_key_that_could_not_be_read_at_start() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("blocked"), b"").unwrap();
+        let path = dir.path().join("blocked").join("settings.json");
+        let store = FakeStore::holding("sk-old");
+        store.fail_reads.set(true);
+        let current = load_settings_and_key(None, &store);
+        assert_eq!(current.openai_api_key, "");
+        store.fail_reads.set(false);
+        let change = SettingsChange {
+            openai_api_key: Some("sk-new".into()),
+            ..SettingsChange::default()
+        };
+
+        assert!(save_change(&path, current, change, &store).is_err());
+
+        assert_eq!(store.stored().as_deref(), Some("sk-old"));
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_read_keeps_its_key_and_the_file_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let store = FakeStore::holding("sk-old");
+        store.fail_reads.set(true);
+        let change = SettingsChange {
+            openai_api_key: Some("sk-new".into()),
+            ..SettingsChange::default()
+        };
+
+        assert!(save_change(&path, AppSettings::default(), change, &store).is_err());
+
+        assert_eq!(store.stored().as_deref(), Some("sk-old"));
+        assert!(!path.exists());
     }
 
     #[test]
