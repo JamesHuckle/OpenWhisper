@@ -41,6 +41,10 @@ class MainActivity : Activity() {
     private lateinit var accessibilityStatus: TextView
     private lateinit var microphoneStatus: TextView
     private lateinit var keyStatus: TextView
+    private lateinit var apiKeyField: EditText
+    // True until the field has shown the saved key, or Save or Clear has
+    // replaced it. Save must not delete that key as an empty one; Clear does.
+    private var fieldLacksSavedKey = true
     private lateinit var secretStore: SecureApiKeyStore
     private lateinit var settingsRepository: SettingsRepository
     private lateinit var recordingStore: RecordingStore
@@ -154,39 +158,33 @@ class MainActivity : Activity() {
 
         keyStatus = statusRow(getString(R.string.api_key_label), paddingTopDp = 22)
         content.addView(keyStatus)
-        // A key that cannot be read just now leaves the field empty; the
-        // status row above says so. Save then must not delete it as an empty
-        // key; Clear still does.
-        var fieldLacksSavedKey = false
-        val apiKey = EditText(this).apply {
+        // Its text is set by refreshStatus.
+        apiKeyField = EditText(this).apply {
             hint = getString(R.string.api_key_hint)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             contentDescription = getString(R.string.api_key_label)
-            val loaded = runCatching { secretStore.load() }
-            fieldLacksSavedKey = loaded.isFailure
-            setText(loaded.getOrNull().orEmpty())
         }
-        content.addView(apiKey)
+        content.addView(apiKeyField)
         content.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
             addView(button(getString(R.string.clear)) {
                 secretStore.clear()
                 fieldLacksSavedKey = false
-                apiKey.text.clear()
+                apiKeyField.text.clear()
                 refreshStatus()
             })
             addView(button(getString(R.string.save_securely)) {
-                if (fieldLacksSavedKey && apiKey.text.isBlank()) {
+                if (fieldLacksSavedKey && apiKeyField.text.isBlank()) {
                     refreshStatus()
                     return@button
                 }
-                runCatching { secretStore.save(apiKey.text.toString()) }
+                runCatching { secretStore.save(apiKeyField.text.toString()) }
                     .onSuccess {
                         fieldLacksSavedKey = false
-                        apiKey.setText(apiKey.text.toString().trim())
-                        apiKey.setSelection(apiKey.text.length)
+                        apiKeyField.setText(apiKeyField.text.toString().trim())
+                        apiKeyField.setSelection(apiKeyField.text.length)
                     }
                     .onFailure {
                         showMessage(R.string.api_key_save_failed_title, getString(R.string.api_key_save_failed_message))
@@ -449,6 +447,11 @@ class MainActivity : Activity() {
                 else -> R.string.saved_securely
             }
             keyStatus.text = statusText(R.string.api_key_label, state)
+            // Never over or under what the user is entering.
+            if (fieldLacksSavedKey && loaded.isSuccess && apiKeyField.text.isEmpty() && !apiKeyField.isFocused) {
+                apiKeyField.setText(loaded.getOrNull().orEmpty())
+                fieldLacksSavedKey = false
+            }
         }
     }
 

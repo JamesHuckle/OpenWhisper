@@ -19,6 +19,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleCallback
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import com.openwhisper.android.accessibility.OpenWhisperAccessibilityService
 import com.openwhisper.android.recordings.StoredRecording
 import com.openwhisper.android.settings.SecureApiKeyStore
@@ -275,6 +278,80 @@ class MainActivityViewsTest {
             }
         }
         assertNull(store.load())
+    }
+
+    @Test
+    fun aKeyThatCannotBeReadFillsItsFieldOnceItCan() {
+        SecureApiKeyStore(context).save(SAVED_KEY)
+        lateinit var scenario: ActivityScenario<MainActivity>
+        withoutKeystore {
+            scenario = ActivityScenario.launch(MainActivity::class.java)
+            awaitStorage(scenario)
+        }
+        scenario.use {
+            scenario.moveToState(Lifecycle.State.STARTED)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            awaitStorage(scenario)
+            scenario.onActivity { assertKeyShown(it, SAVED_KEY, R.string.saved_securely) }
+        }
+    }
+
+    @Test
+    fun aBlankSaveBeforeTheSavedKeyShowsKeepsIt() =
+        assertKeyAfterActingBeforeItShows(shown = SAVED_KEY, saved = SAVED_KEY) { saveButton(it).performClick() }
+
+    @Test
+    fun clearBeforeTheSavedKeyShowsRemovesIt() =
+        assertKeyAfterActingBeforeItShows(shown = "", saved = null) { clearButton(it).performClick() }
+
+    @Test
+    fun aNewKeySavedBeforeTheSavedKeyShowsReplacesIt() =
+        assertKeyAfterActingBeforeItShows(shown = "sk-new", saved = "sk-new") {
+            keyField(it).setText("sk-new")
+            saveButton(it).performClick()
+        }
+
+    @Test
+    fun aKeyBeingEnteredBeforeTheSavedKeyShowsIsLeftAlone() {
+        assertKeyAfterActingBeforeItShows(shown = "sk-n", saved = SAVED_KEY) { keyField(it).setText("sk-n") }
+        // Tapped but still empty: a paste must not join the saved key.
+        assertKeyAfterActingBeforeItShows(shown = "", saved = SAVED_KEY) {
+            assertTrue(keyField(it).requestFocusFromTouch())
+        }
+    }
+
+    /** Runs [act] once the saved key has been read but is not yet on the screen. */
+    private fun assertKeyAfterActingBeforeItShows(shown: String, saved: String?, act: (MainActivity) -> Unit) {
+        val store = SecureApiKeyStore(context)
+        store.save(SAVED_KEY)
+        val storageReady = CountDownLatch(1)
+        val holdStorage = ActivityLifecycleCallback { activity, stage ->
+            if (activity is MainActivity && stage == Stage.PRE_ON_CREATE) {
+                activity.storageExecutor.execute { storageReady.await(30, TimeUnit.SECONDS) }
+            }
+        }
+        val lifecycle = ActivityLifecycleMonitorRegistry.getInstance()
+        lifecycle.addLifecycleCallback(holdStorage)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    // The main thread never reads the key itself.
+                    assertEquals("", keyField(activity).text.toString())
+                    storageReady.countDown()
+                    activity.storageExecutor.submit {}.get(5, TimeUnit.SECONDS)
+                    act(activity)
+                }
+                awaitStorage(scenario)
+                scenario.onActivity { activity ->
+                    val state = if (saved == null) R.string.not_saved else R.string.saved_securely
+                    assertKeyShown(activity, shown, state)
+                }
+            }
+        } finally {
+            storageReady.countDown()
+            lifecycle.removeLifecycleCallback(holdStorage)
+        }
+        assertEquals(saved, store.load())
     }
 
     private fun keyField(activity: MainActivity) = contentViews(activity)[7] as EditText
