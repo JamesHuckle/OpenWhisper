@@ -1,5 +1,8 @@
 package com.openwhisper.android
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.openwhisper.android.settings.SecureApiKeyStore
@@ -58,5 +61,26 @@ class SecureApiKeyStoreTest {
             assertEquals(null, store.load())
             assertFalse(malformed, preferences.contains("api_key_encrypted"))
         }
+    }
+
+    @Test
+    fun keepsAKeySavedWhileAnUnreadableOneIsBeingRead() {
+        val preferences = context.getSharedPreferences("openwhisper_secrets", 0)
+        preferences.edit().putString("api_key_encrypted", "garbage").commit()
+        var firstRead = true
+        val saveAfterFirstRead = object : SharedPreferences by preferences {
+            override fun getString(key: String?, defValue: String?): String? =
+                preferences.getString(key, defValue).also {
+                    if (firstRead) store.save("sk-new")
+                    firstRead = false
+                }
+        }
+        val slowContext = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = saveAfterFirstRead
+        }
+
+        assertEquals(null, SecureApiKeyStore(slowContext).load())
+        assertEquals("sk-new", store.load())
     }
 }

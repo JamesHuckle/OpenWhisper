@@ -30,7 +30,7 @@ class SecureApiKeyStore(context: Context) {
             Base64.encodeToString(cipher.iv, Base64.NO_WRAP),
             Base64.encodeToString(encrypted, Base64.NO_WRAP),
         ).joinToString(":")
-        preferences.edit().putString(API_KEY, encoded).apply()
+        synchronized(preferences) { preferences.edit().putString(API_KEY, encoded).apply() }
     }
 
     /**
@@ -52,22 +52,26 @@ class SecureApiKeyStore(context: Context) {
             // Even an empty key encrypts to a whole authentication tag.
             require(encrypted.size >= GCM_TAG_BITS / 8)
         } catch (error: IllegalArgumentException) {
-            return clearUnreadable(error)
+            return clearUnreadable(encoded, error)
         }
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
             cipher.doFinal(encrypted).decodeToString()
         } catch (error: Exception) {
-            if (canNeverBeDecrypted(error)) return clearUnreadable(error)
+            if (canNeverBeDecrypted(error)) return clearUnreadable(encoded, error)
             Log.w(LOG_TAG, "Saved API key could not be read; keeping it (${error.javaClass.name})")
             throw ApiKeyUnreadableException(error)
         }
     }
 
-    private fun clearUnreadable(error: Exception): String? {
+    private fun clearUnreadable(encoded: String, error: Exception): String? {
         Log.w(LOG_TAG, "Saved API key can never be decrypted; clearing it (${error.javaClass.name})")
-        clear()
+        // A key saved since [encoded] was read stays. Android shares one
+        // preferences object between all stores, so this locks out their saves.
+        synchronized(preferences) {
+            if (preferences.getString(API_KEY, null) == encoded) clear()
+        }
         return null
     }
 
