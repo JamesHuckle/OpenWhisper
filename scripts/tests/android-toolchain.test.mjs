@@ -9,11 +9,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { noPowerShell, unwrapped } from "./powershell.mjs";
 
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const noPowerShell = process.platform === "win32" || spawnSync("pwsh", ["-v"]).error
-  ? "needs PowerShell on Linux or macOS"
-  : false;
 
 const printedVariables = ["JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "ANDROID_AVD_HOME", "ANDROID_USER_HOME", "Path"];
 
@@ -48,9 +46,6 @@ function runScript(t, script, scriptArguments, { withEmulator = true } = {}) {
   );
   return { root, status: run.status, output: `${run.stdout}${run.stderr}`, printed };
 }
-
-// PowerShell wraps long error messages and starts each line with "     | ".
-const unwrapped = (output) => output.replace(/\s*\n\s*\|?\s*/g, " ");
 
 const toolchainEnvironment = (root) => ({
   JAVA_HOME: join(root, ".tools/jdk-17"),

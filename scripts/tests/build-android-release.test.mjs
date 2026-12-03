@@ -9,12 +9,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { noPowerShell, unwrapped } from "./powershell.mjs";
 
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
-const noPowerShell = process.platform === "win32" || spawnSync("pwsh", ["-v"]).error
-  ? "needs PowerShell on Linux or macOS"
-  : false;
 
 const gradleFile = "apps/android/app/build.gradle.kts";
 const version = readFileSync(join(repositoryRoot, gradleFile), "utf8").match(/versionName\s*=\s*"([^"]+)"/)[1];
@@ -99,9 +97,6 @@ function runBuild(t, { gradleFailures = 0, signature = goodSignature, manifest =
     read: (name) => readFileSync(join(publicFolder, name), "utf8"),
   };
 }
-
-// PowerShell wraps long error messages and starts each line with "     | ".
-const unwrapped = (output) => output.replace(/\s*\n\s*\|?\s*/g, " ");
 
 describe("build-android-release.ps1", { skip: noPowerShell }, () => {
   it("builds, checks and copies the versioned APK with its checksum", (t) => {
