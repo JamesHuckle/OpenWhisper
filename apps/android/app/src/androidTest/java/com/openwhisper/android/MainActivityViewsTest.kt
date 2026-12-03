@@ -22,6 +22,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.openwhisper.android.accessibility.OpenWhisperAccessibilityService
 import com.openwhisper.android.recordings.StoredRecording
 import com.openwhisper.android.settings.SecureApiKeyStore
+import java.security.Security
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.After
@@ -239,6 +240,66 @@ class MainActivityViewsTest {
         assertRetryFailsWithoutAKey()
     }
 
+    @Test
+    fun aSavedKeyShowsInItsFieldAndStatus() {
+        SecureApiKeyStore(context).save(SAVED_KEY)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitStorage(scenario)
+            scenario.onActivity { assertKeyShown(it, SAVED_KEY, R.string.saved_securely) }
+        }
+    }
+
+    @Test
+    fun aKeyThatCannotBeReadIsKeptByABlankSaveAndRemovedByClear() {
+        val store = SecureApiKeyStore(context)
+        store.save(SAVED_KEY)
+        withoutKeystore {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                awaitStorage(scenario)
+                scenario.onActivity { activity ->
+                    assertKeyShown(activity, "", R.string.saved_but_unreadable)
+                    saveButton(activity).performClick()
+                }
+                awaitStorage(scenario)
+                scenario.onActivity { assertKeyShown(it, "", R.string.saved_but_unreadable) }
+            }
+        }
+        assertEquals(SAVED_KEY, store.load())
+
+        withoutKeystore {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                awaitStorage(scenario)
+                scenario.onActivity { clearButton(it).performClick() }
+                awaitStorage(scenario)
+                scenario.onActivity { assertKeyShown(it, "", R.string.not_saved) }
+            }
+        }
+        assertNull(store.load())
+    }
+
+    private fun keyField(activity: MainActivity) = contentViews(activity)[7] as EditText
+
+    private fun clearButton(activity: MainActivity) = (contentViews(activity)[8] as LinearLayout).getChildAt(0)
+
+    private fun saveButton(activity: MainActivity) = (contentViews(activity)[8] as LinearLayout).getChildAt(1)
+
+    private fun assertKeyShown(activity: MainActivity, text: String, stateRes: Int) {
+        assertEquals(text, keyField(activity).text.toString())
+        assertEquals(status(R.string.api_key_label, stateRes), (contentViews(activity)[6] as TextView).text.toString())
+    }
+
+    /** Runs [block] while every Keystore call fails, as when its service is down. */
+    private fun withoutKeystore(block: () -> Unit) {
+        val position = Security.getProviders().indexOfFirst { it.name == "AndroidKeyStore" } + 1
+        val keystore = Security.getProvider("AndroidKeyStore")
+        Security.removeProvider(keystore.name)
+        try {
+            block()
+        } finally {
+            Security.insertProviderAt(keystore, position)
+        }
+    }
+
     private fun assertRetryFailsWithoutAKey() {
         val transcriptions = OpenWhisperApplication.transcriptions(context)
         val deadline = System.currentTimeMillis() + 5_000
@@ -253,4 +314,8 @@ class MainActivityViewsTest {
         context.getString(label),
         context.getString(state),
     )
+
+    private companion object {
+        const val SAVED_KEY = "sk-saved"
+    }
 }
