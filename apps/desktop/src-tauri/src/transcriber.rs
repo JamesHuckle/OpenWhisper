@@ -1589,6 +1589,35 @@ mod tests {
         assert!(lock(&transcriber.api.sent).is_empty());
     }
 
+    #[test]
+    fn errors_show_the_text_users_read() {
+        let status = ApiError::Status {
+            status: 429,
+            code: Some("rate_limit_exceeded".into()),
+            param: Some("model".into()),
+            message: "Slow down {0}".into(),
+        };
+        let api_errors = [
+            (status, "Error code: 429 - Slow down {0}"),
+            (
+                ApiError::Connection("reset".into()),
+                "Connection error: reset",
+            ),
+            (ApiError::Timeout, "Request timed out."),
+            (ApiError::MissingKey, "Add your OpenAI API key in settings"),
+            (
+                ApiError::Unexpected("no text".into()),
+                "Unexpected answer from OpenAI: no text",
+            ),
+        ];
+        for (error, text) in api_errors {
+            assert_eq!(error.to_string(), text);
+            assert_eq!(TranscribeError::from(error).to_string(), text);
+        }
+        let io_error = io::Error::new(io::ErrorKind::NotFound, "no recording");
+        assert_eq!(TranscribeError::from(io_error).to_string(), "no recording");
+    }
+
     #[tokio::test]
     async fn only_a_compressed_import_over_the_upload_limit_is_refused() {
         let dir = tempfile::tempdir().unwrap();
