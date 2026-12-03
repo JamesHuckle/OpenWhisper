@@ -212,6 +212,44 @@ describe("microphone capture", () => {
     expect(capture.isActive()).toBe(false);
   });
 
+  it("leaves a newer recording running when a discarded one was still awaiting its last audio", async () => {
+    vi.useFakeTimers();
+    workletAnswersFlush = false;
+    const { capture, onAudio } = setup();
+    getUserMedia.mockResolvedValueOnce(microphone("discarded microphone"));
+    await capture.start(onAudio);
+
+    const stopped = capture.stop();
+    capture.discard();
+    expect(events).toContain("discarded microphone closed");
+    expect(capture.isActive()).toBe(false);
+    await capture.start(onAudio);
+    const newerSource = capture.source();
+    events = [];
+    await vi.advanceTimersByTimeAsync(250);
+    await stopped;
+
+    expect(events).toEqual([]);
+    expect(capture.source()).toBe(newerSource);
+    expect(contexts[0].state).toBe("running");
+  });
+
+  it("closes the microphone of a recording whose worklet could not be built", async () => {
+    const { capture, onAudio } = setup();
+    vi.stubGlobal("AudioWorkletNode", class {
+      constructor() {
+        throw new Error("no worklet");
+      }
+    });
+
+    await expect(capture.start(onAudio)).rejects.toThrow("no worklet");
+    expect(capture.isActive()).toBe(false);
+    capture.discard();
+
+    expect(events).toEqual(["microphone closed"]);
+    expect(contexts[0].state).toBe("suspended");
+  });
+
   describe("discarded while it opens", () => {
     it("closes the microphone once it opens and captures nothing", async () => {
       const { capture, onAudio } = setup();
