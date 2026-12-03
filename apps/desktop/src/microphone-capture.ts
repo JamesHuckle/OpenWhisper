@@ -40,21 +40,31 @@ const CAPTURE_CONTEXT_OPTIONS = {
   sinkId: { type: "none" },
 } as AudioContextOptions & { sinkId: { type: "none" } };
 
+// One recording's capture, from before its microphone opens until it is torn down.
+type Capture = {
+  onAudio: (chunk: ArrayBuffer) => void;
+  /** Set once the microphone is open. */
+  stream?: MediaStream;
+  /** Set once the microphone's audio is being captured. */
+  graph?: {
+    context: AudioContext;
+    source: MediaStreamAudioSourceNode;
+    processor: AudioWorkletNode;
+    silentGain: GainNode;
+  };
+};
+
+function closeMicrophone(stream: MediaStream | undefined) {
+  stream?.getTracks().forEach((track) => track.stop());
+}
+
 export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): MicrophoneCapture {
   // Built once at the upload rate with the worklet loaded, then suspended
   // between recordings, so the microphone opens without rebuilding it.
   let pcmContextReady: Promise<AudioContext> | null = null;
-  // The context of the capture now running; null when none is.
-  let pcmAudioContext: AudioContext | null = null;
-  let pcmSource: MediaStreamAudioSourceNode | null = null;
-  let pcmProcessor: AudioWorkletNode | null = null;
-  let pcmSilentGain: GainNode | null = null;
-  // Where the running capture sends its audio.
-  let pcmOnAudio: ((chunk: ArrayBuffer) => void) | null = null;
-  let micStream: MediaStream | null = null;
-  // The latest start, until it is discarded. A start discarded while it was
-  // still opening closes its own microphone, never a newer start's.
-  let latestStart: object | null = null;
+  // The latest capture, until it is torn down. One torn down while it was still
+  // opening closes its own microphone, never a newer capture's.
+  let currentCapture: Capture | null = null;
 
   // Opens the picked microphone. One that is gone (headphones switched off or
   // unplugged) falls back to the Windows default, which becomes the choice.
@@ -102,17 +112,23 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
     return pcmContextReady;
   }
 
-  async function startPcmCapture(stream: MediaStream, onAudio: (chunk: ArrayBuffer) => void) {
+  async function startCapture(capture: Capture) {
+    const stream = await openMicrophone();
+    if (currentCapture !== capture) {
+      closeMicrophone(stream);
+      return;
+    }
+    capture.stream = stream;
     let context = await pcmCaptureContext();
     if (context.state === "closed") {
       pcmContextReady = null;
       context = await pcmCaptureContext();
     }
     await context.resume();
-    if (micStream !== stream) {
+    if (currentCapture !== capture) {
       // Discarded meanwhile, which closed this microphone. The context is left
       // running for a newer start whose microphone is open.
-      if (!micStream) await context.suspend().catch(() => undefined);
+      if (!currentCapture?.stream) await context.suspend().catch(() => undefined);
       return;
     }
     const source = context.createMediaStreamSource(stream);
@@ -131,7 +147,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       throw error;
     }
     processor.port.onmessage = (event: MessageEvent<ArrayBuffer | string>) => {
-      if (event.data instanceof ArrayBuffer) onAudio(event.data);
+      if (event.data instanceof ArrayBuffer) capture.onAudio(event.data);
     };
     // A silent path to the speakers keeps the browser pulling audio through
     // the worklet.
@@ -140,11 +156,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
     source.connect(processor);
     processor.connect(silentGain);
     silentGain.connect(context.destination);
-    pcmAudioContext = context;
-    pcmSource = source;
-    pcmProcessor = processor;
-    pcmSilentGain = silentGain;
-    pcmOnAudio = onAudio;
+    capture.graph = { context, source, processor, silentGain };
   }
 
   // Asks the worklet for the samples that did not yet fill a chunk, so the end
@@ -167,52 +179,40 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
     });
   }
 
-  // keepTail is false when the recording is being thrown away.
-  async function stopPcmCapture(keepTail = true) {
-    const processor = pcmProcessor;
-    const onAudio = pcmOnAudio;
-    if (processor && onAudio && keepTail && pcmAudioContext?.state === "running") {
-      await flushPcmWorklet(processor, onAudio);
-      // Another stop finished this capture while the tail was on its way.
-      if (pcmProcessor !== processor) return;
+  async function tearDown({ stream, graph }: Capture) {
+    currentCapture = null;
+    if (graph) {
+      graph.processor.port.onmessage = null;
+      graph.source.disconnect();
+      graph.processor.disconnect();
+      graph.silentGain.disconnect();
     }
-    if (processor) processor.port.onmessage = null;
-    pcmSource?.disconnect();
-    pcmProcessor?.disconnect();
-    pcmSilentGain?.disconnect();
-    pcmSource = null;
-    pcmProcessor = null;
-    pcmSilentGain = null;
-    pcmOnAudio = null;
-    const context = pcmAudioContext;
-    pcmAudioContext = null;
-    micStream?.getTracks().forEach((track) => track.stop());
+    closeMicrophone(stream);
     // Kept for the next recording; suspended, it does no work meanwhile. One
     // the system closed is rebuilt when the next recording starts.
-    if (context) await context.suspend().catch(() => undefined);
+    await graph?.context.suspend().catch(() => undefined);
   }
 
   return {
-    async start(onAudio) {
-      const thisStart = {};
-      latestStart = thisStart;
-      const stream = await openMicrophone();
-      if (latestStart !== thisStart) {
-        stream.getTracks().forEach((track) => track.stop());
-        return;
+    start(onAudio) {
+      currentCapture = { onAudio };
+      return startCapture(currentCapture);
+    },
+    isActive: () => Boolean(currentCapture?.graph),
+    async stop() {
+      const capture = currentCapture;
+      if (!capture) return;
+      if (capture.graph?.context.state === "running") {
+        await flushPcmWorklet(capture.graph.processor, capture.onAudio);
+        // Torn down by another stop or a discard while the tail was on its way.
+        if (currentCapture !== capture) return;
       }
-      micStream = stream;
-      await startPcmCapture(stream, onAudio);
+      await tearDown(capture);
     },
-    isActive: () => pcmAudioContext !== null,
-    stop: () => stopPcmCapture(),
     discard() {
-      latestStart = null;
-      if (pcmAudioContext) void stopPcmCapture(false);
-      micStream?.getTracks().forEach((track) => track.stop());
-      micStream = null;
+      if (currentCapture) void tearDown(currentCapture);
     },
-    source: () => pcmSource,
+    source: () => currentCapture?.graph?.source ?? null,
     warmUp() {
       void pcmCaptureContext().catch((error) => {
         deps.log(`audio capture warm-up failed=${errorMessage(error)}`);

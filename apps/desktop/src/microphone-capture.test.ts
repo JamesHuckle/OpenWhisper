@@ -250,6 +250,20 @@ describe("microphone capture", () => {
     expect(contexts[0].state).toBe("suspended");
   });
 
+  it("closes the microphone once, whether a recording is discarded or stopped first", async () => {
+    const { capture, onAudio } = setup();
+
+    await capture.start(onAudio);
+    capture.discard();
+    expect(events.filter((event) => event === "microphone closed")).toHaveLength(1);
+
+    events = [];
+    await capture.start(onAudio);
+    await capture.stop();
+    capture.discard();
+    expect(events.filter((event) => event === "microphone closed")).toHaveLength(1);
+  });
+
   describe("discarded while it opens", () => {
     it("closes the microphone once it opens and captures nothing", async () => {
       const { capture, onAudio } = setup();
