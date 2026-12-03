@@ -12,7 +12,7 @@ import { noPowerShell, unwrapped } from "./powershell.mjs";
 
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-function runBuild(t, { tools = ["cargo", "link.exe"], tauriFails = false } = {}) {
+function runBuild(t, { tools = ["cargo"], tauriFails = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "build-windows-installer-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const folder of ["scripts", "bin", "apps/desktop/src-tauri"]) mkdirSync(join(root, folder), { recursive: true });
@@ -50,25 +50,29 @@ function runBuild(t, { tools = ["cargo", "link.exe"], tauriFails = false } = {})
   };
 }
 
-const builtFiles = ["OpenWhisper_1.2.3_x64-setup.exe", "OpenWhisper_1.2.3_x64-setup.exe.sig", "OpenWhisper_x64-setup.exe"];
-
 describe("build-windows-installer.ps1", { skip: noPowerShell }, () => {
-  it("copies the versioned, signed and fixed-name installers", (t) => {
+  // Rust finds the MSVC linker itself. A link.exe on PATH can be Git's, so the
+  // script must not ask for one.
+  it("builds without link.exe on PATH and copies the versioned, signed and fixed-name installers", (t) => {
     const build = runBuild(t);
     assert.equal(build.status, 0, build.output);
-    assert.deepEqual(build.files, builtFiles);
+    assert.deepEqual(build.files, [
+      "OpenWhisper_1.2.3_x64-setup.exe",
+      "OpenWhisper_1.2.3_x64-setup.exe.sig",
+      "OpenWhisper_x64-setup.exe",
+    ]);
   });
 
   it("says how to install Rust when Cargo is missing", (t) => {
-    const build = runBuild(t, { tools: ["link.exe"] });
+    const build = runBuild(t, { tools: [] });
     assert.equal(build.status, 1, build.output);
     assert.match(build.output, /Rust\/Cargo was not found in PATH\..*winget install -e --id Rustlang\.Rustup/);
   });
 
-  it("stops when the Tauri build fails", (t) => {
+  it("says how to install the MSVC linker when the Tauri build fails", (t) => {
     const build = runBuild(t, { tauriFails: true });
     assert.equal(build.status, 1, build.output);
-    assert.match(build.output, /Tauri Windows build failed\./);
+    assert.match(build.output, /Tauri Windows build failed\..*link\.exe.*winget install -e --id Microsoft\.VisualStudio\.2022\.BuildTools/);
     assert.deepEqual(build.files, []);
   });
 });

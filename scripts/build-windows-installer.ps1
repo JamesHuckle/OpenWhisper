@@ -131,15 +131,6 @@ or:
 
 Write-Host "    cargo: $($cargoCmd.Source)"
 Import-VsBuildToolsEnvironment
-$linkCmd = Get-Command link.exe -ErrorAction SilentlyContinue
-if (-not $linkCmd) {
-  throw @"
-MSVC linker (link.exe) was not found.
-Install Visual Studio Build Tools with C++ workload, then rerun:
-  winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-"@
-}
-Write-Host "    link.exe: $($linkCmd.Source)"
 
 Push-Location -LiteralPath $DesktopDir
 Write-Host "==> Install desktop dependencies"
@@ -152,7 +143,13 @@ if ($LASTEXITCODE -ne 0) { throw "Desktop dependency installation failed. If a f
 
 Write-Host "==> Build Tauri Windows installer (NSIS)"
 npm run tauri:build:signed
-if ($LASTEXITCODE -ne 0) { throw "Tauri Windows build failed." }
+if ($LASTEXITCODE -ne 0) {
+  throw @"
+Tauri Windows build failed.
+If the error above mentions link.exe, install Visual Studio Build Tools with C++ workload, then rerun:
+  winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+"@
+}
 Pop-Location
 
 $InstallerDir = Join-Path $CargoTargetDir "release/bundle/nsis"
