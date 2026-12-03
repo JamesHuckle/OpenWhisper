@@ -7,6 +7,7 @@ import {
   type WorkerSessionEvent,
 } from "./dictation-controller";
 import { DEFAULT_TRANSCRIPTION_MODEL, LIVE_TRANSCRIPTION_MODEL } from "./models";
+import { Pcm16Chunker } from "./pcm-capture";
 
 type Call = { command: string; args: unknown; headers?: Record<string, string> };
 type Deferred = { resolve: (value: unknown) => void; reject: (error: unknown) => void };
@@ -163,8 +164,12 @@ function fakeCapture() {
     },
     /** Sends captured PCM bytes, all set to value. */
     hear(bytes: number, value = 1) {
+      this.hearChunk(new Uint8Array(bytes).fill(value).buffer);
+    },
+    /** Sends one captured chunk of PCM. */
+    hearChunk(chunk: ArrayBuffer) {
       if (!onAudio) throw new Error("capture has not started");
-      onAudio(new Uint8Array(bytes).fill(value).buffer);
+      onAudio(chunk);
     },
   };
 }
@@ -221,6 +226,19 @@ function sessionEvent(event: WorkerSessionEvent["event"]): WorkerSessionEvent {
 async function startRecording(dictation: ReturnType<typeof setup>["dictation"]) {
   await dictation.toggleRecording();
   expect(dictation.state).toBe("recording");
+}
+
+/** The audio a call sent to the app. */
+function bytesSent(call: Call): number[] {
+  return Array.from(new Uint8Array(call.args as ArrayBuffer));
+}
+
+/** Returns a function that captures that many frames of sound, as the audio worklet does. */
+function workletCapture(mic: ReturnType<typeof setup>["mic"]) {
+  const chunker = new Pcm16Chunker();
+  return (frames: number) => {
+    for (const chunk of chunker.push(new Float32Array(frames).fill(0.5))) mic.hearChunk(chunk);
+  };
 }
 
 function liveAudioSent(app: ReturnType<typeof setup>["app"]) {
@@ -299,7 +317,7 @@ describe("dictation controller", () => {
 
     const saved = app.named("recording_append_chunk");
     expect(saved.map((call) => call.headers)).toEqual([{ "recording-id": "rec-1" }]);
-    expect(Array.from(saved[0].args as Uint8Array)).toEqual(Array(100).fill(7));
+    expect(bytesSent(saved[0])).toEqual(Array(100).fill(7));
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", status: "failed", transcript: "", error: "no target" },
     ]);
@@ -414,7 +432,7 @@ describe("dictation controller", () => {
       { "recording-id": "rec-1" },
       { "recording-id": "rec-1" },
     ]);
-    expect(backup.map((call) => (call.args as Uint8Array).byteLength)).toEqual([BATCH, 100]);
+    expect(backup.map((call) => bytesSent(call).length)).toEqual([BATCH, 100]);
     expect(states.at(-1)).toBe("transcribing");
   });
 
@@ -442,6 +460,36 @@ describe("dictation controller", () => {
         args: { sessionId: "s-1", recordingId: "rec-1", liveAudioLost: false },
       },
     ]);
+  });
+
+  it("sends a Live session its first audio as soon as it opens, 128 ms after capture began", async () => {
+    const { app, mic, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
+    const capture = workletCapture(mic);
+    app.hold("recording_begin");
+    app.hold("worker_start_session");
+    void dictation.toggleRecording();
+    await settle();
+
+    capture(2048);
+    app.release("recording_begin");
+    await settle();
+    capture(1024);
+    app.release("worker_start_session");
+    await settle();
+
+    expect(app.named("worker_append_audio_chunk").map((call) => bytesSent(call).length)).toEqual([4096]);
+  });
+
+  it("saves the first 256 ms of a recording cancelled while the audio worklet never answers", async () => {
+    const { app, mic, dictation } = setup();
+    await startRecording(dictation);
+    workletCapture(mic)(6144);
+
+    // The fake microphone stops without sending any held-back samples.
+    await dictation.cancelTranscription();
+
+    expect(app.named("recording_append_chunk").flatMap(bytesSent)).toHaveLength(6144 * 2);
+    expect(dictation.state).toBe("idle");
   });
 
   it("finalizes the development smoke run, which saves no recording, with only its session", async () => {
@@ -485,7 +533,7 @@ describe("dictation controller", () => {
     const saved = app.named("recording_append_chunk");
     expect(saved).toHaveLength(1);
     expect(saved[0].headers).toEqual({ "recording-id": "rec-1" });
-    expect(Array.from(saved[0].args as Uint8Array)).toEqual(Array(100).fill(7));
+    expect(bytesSent(saved[0])).toEqual(Array(100).fill(7));
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" },
     ]);
@@ -704,8 +752,8 @@ describe("dictation controller", () => {
     await Promise.all([stopping, cancelling]);
     await settle();
 
-    const saved = app.named("recording_append_chunk").map((call) => Array.from(call.args as Uint8Array));
-    expect(saved).toEqual([[...Array(100).fill(7), ...Array(50).fill(8)]]);
+    const saved = app.named("recording_append_chunk").map(bytesSent);
+    expect(saved.flat()).toEqual([...Array(100).fill(7), ...Array(50).fill(8)]);
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" },
     ]);
@@ -738,7 +786,7 @@ describe("dictation controller", () => {
     function savedAudio(app: ReturnType<typeof setup>["app"]) {
       return app
         .named("recording_append_chunk")
-        .map((call) => [call.headers!["recording-id"], ...new Set(call.args as Uint8Array)]);
+        .map((call) => [call.headers!["recording-id"], ...new Set(bytesSent(call))]);
     }
 
     it("is saved before its recording is finished, without sound heard after the cancel", async () => {
@@ -1304,7 +1352,7 @@ describe("dictation controller", () => {
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", status: "failed", transcript: "", error: "Microphone stop failed" },
     ]);
-    const saved = app.named("recording_append_chunk").map((call) => Array.from(call.args as Uint8Array));
+    const saved = app.named("recording_append_chunk").map(bytesSent);
     expect(saved.flat()).toEqual(savedAudio);
     expect(app.commands()).not.toContain("worker_finalize_session_audio");
     expect(mic.capture.isActive()).toBe(false);
@@ -1675,7 +1723,7 @@ describe("dictation controller", () => {
     expect(commands.lastIndexOf("recording_append_chunk")).toBeLessThan(
       commands.indexOf("worker_finalize_session_audio"),
     );
-    expect(Array.from(app.named("recording_append_chunk").at(-1)!.args as Uint8Array)).toEqual(
+    expect(bytesSent(app.named("recording_append_chunk").at(-1)!)).toEqual(
       Array(100).fill(9),
     );
   });
@@ -1694,7 +1742,7 @@ describe("dictation controller", () => {
     await Promise.all([stopping, cancelling]);
     await settle();
 
-    const saved = app.named("recording_append_chunk").map((call) => Array.from(call.args as Uint8Array));
+    const saved = app.named("recording_append_chunk").map(bytesSent);
     expect(saved.flat()).toEqual([...Array(100).fill(3), ...Array(50).fill(4)]);
     const commands = app.commands();
     expect(commands.lastIndexOf("recording_append_chunk")).toBeLessThan(
