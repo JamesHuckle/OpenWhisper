@@ -52,6 +52,9 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
   // Where the running capture sends its audio.
   let pcmOnAudio: ((chunk: ArrayBuffer) => void) | null = null;
   let micStream: MediaStream | null = null;
+  // The latest start, until it is discarded. A start discarded while it was
+  // still opening closes its own microphone, never a newer start's.
+  let latestStart: object | null = null;
 
   // Opens the picked microphone. One that is gone (headphones switched off or
   // unplugged) falls back to the Windows default, which becomes the choice.
@@ -106,6 +109,12 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       context = await pcmCaptureContext();
     }
     await context.resume();
+    if (micStream !== stream) {
+      // Discarded meanwhile, which closed this microphone. The context is left
+      // running for a newer start whose microphone is open.
+      if (!micStream) await context.suspend().catch(() => undefined);
+      return;
+    }
     const source = context.createMediaStreamSource(stream);
     let processor: AudioWorkletNode;
     try {
@@ -185,12 +194,20 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
 
   return {
     async start(onAudio) {
-      micStream = await openMicrophone();
-      await startPcmCapture(micStream, onAudio);
+      const thisStart = {};
+      latestStart = thisStart;
+      const stream = await openMicrophone();
+      if (latestStart !== thisStart) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      micStream = stream;
+      await startPcmCapture(stream, onAudio);
     },
     isActive: () => pcmAudioContext !== null,
     stop: () => stopPcmCapture(),
     discard() {
+      latestStart = null;
       if (pcmAudioContext) void stopPcmCapture(false);
       micStream?.getTracks().forEach((track) => track.stop());
       micStream = null;

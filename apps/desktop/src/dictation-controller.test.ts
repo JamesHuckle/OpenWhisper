@@ -101,6 +101,9 @@ function fakeInvoke() {
 function fakeCapture() {
   let onAudio: ((chunk: ArrayBuffer) => void) | null = null;
   let active = false;
+  // As in microphone-capture.ts: a start discarded while it opens captures nothing.
+  let latestStart: object | null = null;
+  let startHeld: Promise<void> | null = null;
   let stopHeld: Promise<void> | null = null;
   let finishStop = () => undefined as void;
   let rejectStop = (_error: unknown) => undefined as void;
@@ -108,6 +111,12 @@ function fakeCapture() {
   let stopError: unknown = null;
   const capture: AudioCapture = {
     start: async (send) => {
+      const thisStart = {};
+      latestStart = thisStart;
+      const opening = startHeld;
+      startHeld = null;
+      await opening;
+      if (latestStart !== thisStart) return;
       onAudio = send;
       active = true;
     },
@@ -118,11 +127,20 @@ function fakeCapture() {
       active = false;
     },
     discard: () => {
+      latestStart = null;
       active = false;
     },
   };
   return {
     capture,
+    /** Keeps the next start waiting, as microphone permission does, until the returned call. */
+    holdNextStart() {
+      let opens = () => undefined as void;
+      startHeld = new Promise((resolve) => {
+        opens = resolve;
+      });
+      return () => opens();
+    },
     /** Keeps stop waiting, as the worklet does for its last samples, until finishStop. */
     holdStop() {
       stopHeld = new Promise((resolve, reject) => {
@@ -580,6 +598,57 @@ describe("dictation controller", () => {
       { "recording-id": "rec-3" },
     ]);
     expect(app.refusedChunks).toEqual([]);
+  });
+
+  describe("cancelled while the microphone is still opening", () => {
+    const CANCELLED = { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" };
+
+    // Starts a recording and cancels it before its microphone opens.
+    async function cancelledWhileOpening() {
+      const meter = { starts: 0 };
+      const run = setup(DEFAULT_TRANSCRIPTION_MODEL, { startMeter: () => void (meter.starts += 1) });
+      const micOpens = run.mic.holdNextStart();
+      const start = run.dictation.toggleRecording();
+      await settle();
+      await run.dictation.cancelTranscription();
+      return { ...run, meter, micOpens, start };
+    }
+
+    it("keeps the pill idle and the microphone closed, and saves the backup as cancelled", async () => {
+      const { app, mic, dictation, states, meter, micOpens, start } = await cancelledWhileOpening();
+
+      micOpens();
+      await start;
+
+      expect(states).toEqual(["starting", "idle"]);
+      expect(dictation.state).toBe("idle");
+      expect(meter.starts).toBe(0);
+      expect(mic.capture.isActive()).toBe(false);
+      expect(app.named("recording_finish").map((call) => call.args)).toEqual([CANCELLED]);
+      expect(app.commands()).not.toContain("worker_start_session");
+    });
+
+    it("leaves a newer recording running", async () => {
+      const { app, mic, dictation, states, meter, micOpens, start } = await cancelledWhileOpening();
+      const newer = dictation.toggleRecording();
+      await settle();
+      mic.hear(BATCH, 9);
+
+      micOpens();
+      await start;
+      app.answers.recording_begin = "rec-2";
+      await newer;
+      await settle();
+
+      expect(states).toEqual(["starting", "idle", "starting", "recording"]);
+      expect(meter.starts).toBe(1);
+      expect(mic.capture.isActive()).toBe(true);
+      expect(dictation.currentRecordingId).toBe("rec-2");
+      expect(app.named("recording_finish").map((call) => call.args)).toEqual([CANCELLED]);
+      expect(app.named("recording_append_chunk").map((call) => call.headers)).toEqual([
+        { "recording-id": "rec-2" },
+      ]);
+    });
   });
 
   it("logs a cancelled backup whose metadata could not be saved and still lists it", async () => {
@@ -1390,16 +1459,9 @@ describe("dictation controller", () => {
   });
 
   describe("shortcut presses while the microphone is still opening", () => {
-    // Keeps capture.start waiting, as microphone permission does, until micOpens.
     function setupWithSlowMicrophone() {
       const run = setup();
-      const start = run.mic.capture.start;
-      let micOpens = () => undefined as void;
-      run.mic.capture.start = (send) =>
-        new Promise<void>((resolve) => {
-          micOpens = () => resolve(start(send));
-        });
-      return { ...run, micOpens: () => micOpens() };
+      return { ...run, micOpens: run.mic.holdNextStart() };
     }
 
     it("stops once after a second toggle press", async () => {

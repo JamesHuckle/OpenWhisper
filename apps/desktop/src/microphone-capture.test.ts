@@ -59,8 +59,16 @@ class FakeAudioWorkletNode {
   }
 }
 
-function microphone() {
-  return { getTracks: () => [{ stop: () => events.push("microphone closed") }] };
+function microphone(name = "microphone") {
+  return { getTracks: () => [{ stop: () => events.push(`${name} closed`) }] };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
 }
 
 function setup(selectedMicrophoneId = "default") {
@@ -202,6 +210,85 @@ describe("microphone capture", () => {
     expect(events).toContain("worklet disconnected");
     expect(events).toContain("microphone closed");
     expect(capture.isActive()).toBe(false);
+  });
+
+  describe("discarded while it opens", () => {
+    it("closes the microphone once it opens and captures nothing", async () => {
+      const { capture, onAudio } = setup();
+      const opening = deferred<unknown>();
+      getUserMedia.mockReturnValueOnce(opening.promise);
+      const start = capture.start(onAudio);
+
+      capture.discard();
+      opening.resolve(microphone());
+      await start;
+
+      expect(events).toEqual(["microphone closed"]);
+      expect(capture.isActive()).toBe(false);
+      expect(workletNodes).toHaveLength(0);
+    });
+
+    it("closes only its own microphone when a newer recording runs", async () => {
+      const { capture, onAudio } = setup();
+      const opening = deferred<unknown>();
+      getUserMedia.mockReturnValueOnce(opening.promise);
+      const start = capture.start(onAudio);
+      capture.discard();
+      await capture.start(onAudio);
+      const newerSource = capture.source();
+
+      opening.resolve(microphone("cancelled microphone"));
+      await start;
+
+      expect(events).toEqual(["cancelled microphone closed"]);
+      expect(capture.source()).toBe(newerSource);
+      expect(contexts[0].state).toBe("running");
+
+      await capture.stop();
+      expect(events).toContain("microphone closed");
+    });
+
+    // The microphone is open, and the audio context is still resuming.
+    async function discardedWhileResuming() {
+      const { capture, onAudio } = setup();
+      await capture.start(onAudio);
+      await capture.stop();
+      events = [];
+      const resuming = deferred<void>();
+      const resume = vi.spyOn(contexts[0], "resume").mockImplementationOnce(async () => {
+        await resuming.promise;
+        contexts[0].state = "running";
+      });
+      getUserMedia.mockResolvedValueOnce(microphone("cancelled microphone"));
+      const start = capture.start(onAudio);
+      await vi.waitFor(() => expect(resume).toHaveBeenCalled());
+      capture.discard();
+      return { capture, onAudio, start, resumed: resuming.resolve };
+    }
+
+    it("suspends the audio context again when it was still resuming", async () => {
+      const { capture, start, resumed } = await discardedWhileResuming();
+
+      resumed();
+      await start;
+
+      expect(events).toEqual(["cancelled microphone closed"]);
+      expect(capture.isActive()).toBe(false);
+      expect(contexts[0].state).toBe("suspended");
+    });
+
+    it("leaves the audio context running for a newer recording", async () => {
+      const { capture, onAudio, start, resumed } = await discardedWhileResuming();
+      await capture.start(onAudio);
+      const newerSource = capture.source();
+
+      resumed();
+      await start;
+
+      expect(events).toEqual(["cancelled microphone closed"]);
+      expect(capture.source()).toBe(newerSource);
+      expect(contexts[0].state).toBe("running");
+    });
   });
 
   it("rebuilds a context the system closed between recordings", async () => {

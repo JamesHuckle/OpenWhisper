@@ -25,7 +25,10 @@ export type DictationSettings = {
 
 /** The microphone, captured as 16-bit PCM (pcm-capture.ts). */
 export type AudioCapture = {
-  /** Opens the microphone and sends its audio to onAudio as it is captured. */
+  /**
+   * Opens the microphone and sends its audio to onAudio as it is captured. A
+   * start discarded while it opens captures nothing and closes its microphone.
+   */
   start: (onAudio: (chunk: ArrayBuffer) => void) => Promise<void>;
   /** True while capture runs. */
   isActive: () => boolean;
@@ -378,15 +381,17 @@ export function createDictationController(deps: DictationDeps) {
       // Capture is deliberately attached before the backup file, the session
       // or any network startup. Its opening chunks wait until those are ready.
       await capture.start((chunk) => queueAudioChunk(audio, chunk));
-      setState("recording");
-      deps.startMeter();
-      log(`capture ready startup_ms=${Math.round(performance.now() - startupStartedAt)}`);
+      // Cancelled while the microphone was opening: the pill and the meter may
+      // now be a newer recording's. Only the backup is left to save, below.
+      if (op === operationId) {
+        setState("recording");
+        deps.startMeter();
+        log(`capture ready startup_ms=${Math.round(performance.now() - startupStartedAt)}`);
 
-      // A hold shortcut may be released, or a toggle shortcut may be pressed
-      // again, while microphone permission/capture is still starting. From
-      // here on the shortcut handlers stop the recording themselves.
-      if (op === operationId && ((holdStart && !pressToTalkHeld) || toggleStart?.stopRequested)) {
-        await stopRecording();
+        // A hold shortcut may be released, or a toggle shortcut may be pressed
+        // again, while microphone permission/capture is still starting. From
+        // here on the shortcut handlers stop the recording themselves.
+        if ((holdStart && !pressToTalkHeld) || toggleStart?.stopRequested) await stopRecording();
       }
 
       // The backup opens while the paste target is still being locked.
@@ -396,9 +401,9 @@ export function createDictationController(deps: DictationDeps) {
       })) as string;
       try {
         if (op !== operationId) {
-          // Cancelled while the file was opening; the cancel already tidied
-          // up, and a new recording may have started since. A cancelled
-          // recording neither waits for nor reports the paste target.
+          // Cancelled while the microphone or the file was opening; the cancel
+          // already tidied up, and a new recording may have started since. A
+          // cancelled recording neither waits for nor reports the paste target.
           await audio.stopAtCancel;
           audio.wav.attach(backupId);
           flushAudioBatch(audio, backupId);
