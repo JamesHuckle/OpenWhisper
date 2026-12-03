@@ -1,5 +1,3 @@
-"use client";
-
 import { GITHUB_URL } from "@/lib/config";
 import { APPS, type AppId } from "@/lib/apps";
 import { GitHubIcon } from "./icons";

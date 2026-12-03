@@ -1,5 +1,3 @@
-"use client";
-
 import { ANDROID_DOWNLOAD_URL, WINDOWS_DOWNLOAD_URL } from "@/lib/config";
 import { AndroidIcon, DownloadIcon, WindowsIcon } from "./icons";
 
