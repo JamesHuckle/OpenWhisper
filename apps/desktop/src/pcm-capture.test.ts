@@ -6,7 +6,6 @@ import {
   PCM_CHUNK_FRAMES,
   PCM_FLUSH_REQUEST,
   PCM_FLUSHED,
-  PCM_OPENING_CHUNK_FRAMES,
   PCM_SAMPLE_RATE,
   PCM_WORKLET_NAME,
   Pcm16Chunker,
@@ -15,11 +14,6 @@ import {
 function int16(buffer: ArrayBuffer): number[] {
   return Array.from(new Int16Array(buffer));
 }
-
-// The first full chunk's worth of sound is sent in smaller chunks.
-const OPENING_CHUNK_BYTES = Array(PCM_CHUNK_FRAMES / PCM_OPENING_CHUNK_FRAMES).fill(
-  PCM_OPENING_CHUNK_FRAMES * 2,
-);
 
 function ramp(length: number, start = 0): Float32Array {
   return Float32Array.from({ length }, (_, i) => Math.sin((start + i) / 7) * 0.8);
@@ -53,7 +47,7 @@ describe("PCM16 chunker", () => {
     const tail = chunker.flush();
 
     expect(chunks.map((chunk) => chunk.byteLength)).toEqual([
-      ...OPENING_CHUNK_BYTES,
+      PCM_CHUNK_FRAMES * 2,
       PCM_CHUNK_FRAMES * 2,
       PCM_CHUNK_FRAMES * 2,
     ]);
@@ -68,7 +62,7 @@ describe("PCM16 chunker", () => {
     const chunks = chunker.push(source);
     const tail = chunker.flush();
 
-    expect(chunks.map((chunk) => chunk.byteLength)).toEqual([4096, 4096, 4096, 4096, 16384, 16384]);
+    expect(chunks.map((chunk) => chunk.byteLength)).toEqual([4096, 4096, 4096]);
     expect(tail?.byteLength).toBe(4);
     expect([...chunks, tail!].flatMap(int16)).toEqual(int16(floatToPcm16(source)));
   });
@@ -113,12 +107,12 @@ describe("PCM capture worklet", () => {
     for (let i = 0; i < source.length; i += 128) {
       expect(processor.process([[source.subarray(i, i + 128)]])).toBe(true);
     }
-    expect(posted).toHaveLength(OPENING_CHUNK_BYTES.length + 1);
+    expect(posted).toHaveLength(2);
 
     port.onmessage!({ data: PCM_FLUSH_REQUEST } as MessageEvent);
 
     expect(posted.map(({ data }) => (data instanceof ArrayBuffer ? data.byteLength : data))).toEqual([
-      ...OPENING_CHUNK_BYTES,
+      PCM_CHUNK_FRAMES * 2,
       PCM_CHUNK_FRAMES * 2,
       256 * 2,
       PCM_FLUSHED,

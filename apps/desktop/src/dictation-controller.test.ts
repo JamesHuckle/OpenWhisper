@@ -7,7 +7,7 @@ import {
   type WorkerSessionEvent,
 } from "./dictation-controller";
 import { DEFAULT_TRANSCRIPTION_MODEL, LIVE_TRANSCRIPTION_MODEL } from "./models";
-import { Pcm16Chunker } from "./pcm-capture";
+import { PCM_CHUNK_FRAMES, Pcm16Chunker } from "./pcm-capture";
 
 type Call = { command: string; args: unknown; headers?: Record<string, string> };
 type Deferred = { resolve: (value: unknown) => void; reject: (error: unknown) => void };
@@ -175,7 +175,7 @@ function fakeCapture() {
 }
 
 // A full chunk from the audio worklet.
-const CHUNK = 16 * 1024;
+const CHUNK = PCM_CHUNK_FRAMES * 2;
 
 // overrides replaces any of the page's parts, such as how settings load.
 function setup(model = DEFAULT_TRANSCRIPTION_MODEL, overrides: Partial<DictationDeps> = {}) {
@@ -480,15 +480,19 @@ describe("dictation controller", () => {
     expect(app.named("worker_append_audio_chunk").map((call) => bytesSent(call).length)).toEqual([4096]);
   });
 
-  it("saves the first 256 ms of a recording cancelled while the audio worklet never answers", async () => {
+  it.each([
+    ["first 256 ms", 6144],
+    // Bug: 341 ms chunks lost the last 256 ms here.
+    ["first 597 ms", 14336],
+  ])("saves the %s of a recording cancelled while the audio worklet never answers", async (_time, frames) => {
     const { app, mic, dictation } = setup();
     await startRecording(dictation);
-    workletCapture(mic)(6144);
+    workletCapture(mic)(frames);
 
     // The fake microphone stops without sending any held-back samples.
     await dictation.cancelTranscription();
 
-    expect(app.named("recording_append_chunk").flatMap(bytesSent)).toHaveLength(6144 * 2);
+    expect(app.named("recording_append_chunk").flatMap(bytesSent)).toHaveLength(frames * 2);
     expect(dictation.state).toBe("idle");
   });
 
