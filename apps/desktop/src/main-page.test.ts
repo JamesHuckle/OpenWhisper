@@ -873,6 +873,55 @@ describe("settings the page shows", () => {
     expect([field("menu-key-input").value, savedKeys()]).toEqual(["sk-...abcd", ["sk-typed", "sk-typed"]]);
   });
 
+  for (const [outcome, load] of [
+    ["finds a stored key", () => savedSettings],
+    ["finds no key", () => withoutKey],
+    ["fails", refuse("Settings file is locked")],
+  ] as const) {
+    it(`keeps a key typed while the settings load and saves it on leaving the box when the load ${outcome}`, async () => {
+      let finishLoad!: () => void;
+      answerWith({ app_get_settings: () => new Promise<void>((resolve) => (finishLoad = resolve)).then(load) });
+      await loadPage();
+      typeKey("sk-typed");
+      finishLoad();
+      await settled();
+      expect([field("menu-key-input").value, savedKeys()]).toEqual(["sk-typed", []]);
+
+      await leaveKeyBox();
+      expect([field("menu-key-input").value, savedKeys()]).toEqual(["sk-...abcd", ["sk-typed"]]);
+    });
+  }
+
+  it("keeps a typed key when another setting saves or fails to, and saves it on leaving the box", async () => {
+    await loadPage();
+    typeKey("sk-typed");
+
+    await switchHoldToTalk();
+    expect(field("menu-key-input").value).toBe("sk-typed");
+    answerWith({ app_save_settings: refuse("Disk is full") });
+    await switchHoldToTalk();
+    expect(field("menu-key-input").value).toBe("sk-typed");
+
+    answerWith({});
+    await leaveKeyBox();
+    expect([field("menu-key-input").value, savedKeys()]).toEqual(["sk-...abcd", ["sk-typed"]]);
+  });
+
+  it("keeps a newer key typed while an earlier one saves", async () => {
+    await loadPage();
+    let finishSave!: (settings: typeof savedSettings) => void;
+    answerWith({ app_save_settings: () => new Promise((resolve) => (finishSave = resolve)) });
+    await saveKey("sk-first");
+    typeKey("sk-second");
+    finishSave(savedSettings);
+    await settled();
+    expect(field("menu-key-input").value).toBe("sk-second");
+
+    answerWith({});
+    await leaveKeyBox();
+    expect([field("menu-key-input").value, savedKeys()]).toEqual(["sk-...abcd", ["sk-first", "sk-second"]]);
+  });
+
   it("sends one layout each time the idle pill is hidden or shown, and none for other settings", async () => {
     await loadPage();
 

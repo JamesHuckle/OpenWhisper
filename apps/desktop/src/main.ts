@@ -872,7 +872,6 @@ btnMic.addEventListener("click", (e) => {
 function applyStoredKeyPreview(preview: string | null) {
   storedKeyPreview = preview ?? "";
   showingStoredKeyPreview = storedKeyPreview.length > 0;
-  keyInputDirty = false;
   menuKeyInput.type = showingStoredKeyPreview ? "text" : "password";
   menuKeyInput.value = storedKeyPreview;
 }
@@ -907,7 +906,7 @@ function syncModelHint() {
 function applySettingsUi(settings: AppSettings, configuredLabel = "Key configured") {
   appSettings = shownSettings = settings;
   syncApiKeyBubble();
-  applyStoredKeyPreview(settings.openaiApiKeyPreview);
+  if (!keyInputDirty) applyStoredKeyPreview(settings.openaiApiKeyPreview);
   menuKeyStatus.textContent = settings.hasOpenaiApiKey ? configuredLabel : "Not configured";
   menuKeyStatus.className = `menu-item ${settings.hasOpenaiApiKey ? "key-ok" : "key-missing"}`;
   menuModelSelect.value = settings.transcriptionModel;
@@ -934,11 +933,13 @@ const { saveSettings, isSaving } = createSettingsSaver<AppSettings>({
 
 async function persistKeyInput() {
   if (!keyInputDirty) return;
-  await saveSettings({ openaiApiKey: menuKeyInput.value.trim() }, {
+  const openaiApiKey = menuKeyInput.value.trim();
+  await saveSettings({ openaiApiKey }, {
     busy: "key",
     label: (updated) => (updated.hasOpenaiApiKey ? "Key saved" : "Key cleared"),
     done: (updated) => (updated.hasOpenaiApiKey ? "API key saved" : "API key cleared"),
-    onError: () => { keyInputDirty = true; },
+    // A newer key typed meanwhile stays in the box and is saved on leaving it.
+    saved: () => { keyInputDirty = menuKeyInput.value.trim() !== openaiApiKey; },
   });
 }
 
