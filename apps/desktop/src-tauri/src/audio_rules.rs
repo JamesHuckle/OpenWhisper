@@ -306,6 +306,58 @@ mod tests {
     }
 
     #[test]
+    fn the_silence_check_counts_either_sign_and_whole_samples_only() {
+        let level = rules().silent_pcm_peak as i16;
+        assert!(!pcm_is_silent(&level.to_le_bytes()));
+        assert!(!pcm_is_silent(&i16::MIN.to_le_bytes()));
+        // An odd last byte is no sample, and hides none before it.
+        assert!(pcm_is_silent(&[0x10, 0x00, 0x7F]));
+        assert!(!pcm_is_silent(&[0x00, 0x7F, 0x00]));
+    }
+
+    /// Gives its audio an odd number of bytes at a time, interrupted before
+    /// each read, then ends or fails.
+    struct UnsteadySource<'a> {
+        pcm: &'a [u8],
+        interrupted: bool,
+        fails: bool,
+    }
+
+    impl Read for UnsteadySource<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.interrupted = !self.interrupted;
+            if self.interrupted {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if self.pcm.is_empty() && self.fails {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let bytes = buffer.len().min(1_001);
+            self.pcm.read(&mut buffer[..bytes])
+        }
+    }
+
+    #[test]
+    fn saved_audio_is_checked_in_whole_samples_however_it_is_read() {
+        // Any sample read one byte off would be far above the silence level.
+        let quiet = (rules().silent_pcm_peak as i16 - 1)
+            .to_le_bytes()
+            .repeat(PCM_SCAN_BYTES / 2 + 5);
+        let check = |fails| {
+            pcm_source_is_silent(&mut UnsteadySource {
+                pcm: &quiet,
+                interrupted: false,
+                fails,
+            })
+        };
+        assert!(check(false).unwrap());
+        assert_eq!(
+            check(true).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
     fn the_next_part_quotes_the_end_of_the_last_part_with_text() {
         let long = "é".repeat(PREVIOUS_PART_CHARS + 5);
         assert_eq!(

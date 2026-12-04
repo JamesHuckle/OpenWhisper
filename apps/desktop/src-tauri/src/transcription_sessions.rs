@@ -1538,6 +1538,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_speech_between_silent_chunks_is_transcribed() {
+        let server = RealtimeServer::start(vec![Script {
+            on_commit: vec![completed("Hello world.")],
+            ..Script::default()
+        }])
+        .await;
+        let h = harness(&server.base_url);
+        let (id, audio) = h.start_live().await;
+
+        for amplitude in [0, 6_000, 0] {
+            audio.send(tone(0.2, amplitude)).unwrap();
+        }
+        drop(audio);
+        h.sessions.finalize(&id, || Ok(None)).await.unwrap();
+
+        assert_eq!(h.last(), ("final".into(), "Hello world.".into(), true));
+    }
+
+    #[tokio::test]
     async fn stop_closes_the_live_connection_and_streams_no_more_audio() {
         let server = RealtimeServer::start(vec![Script::default()]).await;
         let h = harness(&server.base_url);
