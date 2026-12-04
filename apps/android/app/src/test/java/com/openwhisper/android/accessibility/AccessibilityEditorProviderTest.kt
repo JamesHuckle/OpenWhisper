@@ -17,11 +17,12 @@ class AccessibilityEditorProviderTest {
     }
 
     @Test
-    fun picksTheFirstWindowWithAnEditorWhenTheFocusedNodeIsNotOne() {
+    fun fetchesNoWindowAfterTheFirstOneWithAnEditor() {
         val first = TestNode("first", listOf(TestNode("first editor", isEditor = true)))
         val second = TestNode("second", listOf(TestNode("second editor", isEditor = true)))
 
         assertEquals("first editor", findEditor(TestNode("not an editor"), first, second))
+        assertEquals(listOf("first"), fetchedWindows)
     }
 
     @Test
@@ -47,7 +48,7 @@ class AccessibilityEditorProviderTest {
     /** The text of the editor found, fetching each of [windowRoots] as the service does. */
     private fun findEditor(focused: TestNode?, vararg windowRoots: TestNode): String? =
         AccessibilityEditorProvider(
-            windowRoots = { windowRoots.asSequence().onEach { fetchedWindows += it.text }.toList() },
+            windowRoots = { windowRoots.asSequence().onEach { fetchedWindows += it.text } },
         ).focusedEditor(focused)?.snapshot()?.text
 
     private class TestNode(

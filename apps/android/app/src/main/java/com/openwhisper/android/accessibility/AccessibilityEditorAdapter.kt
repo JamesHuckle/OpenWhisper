@@ -9,14 +9,13 @@ import com.openwhisper.android.editor.EditorAvailability
 import com.openwhisper.android.editor.EditorSnapshot
 
 class AccessibilityEditorProvider(
-    private val windowRoots: () -> List<AccessibilityNodeInfo>,
+    private val windowRoots: () -> Sequence<AccessibilityNodeInfo>,
 ) {
-    /** The usable editor at [focused], or the first one found by walking every window. */
+    /** The usable editor at [focused], or the first one found by walking the windows in order. */
     fun focusedEditor(focused: AccessibilityNodeInfo?): EditableNode? {
         val node = focused
             ?.takeIf(::isUsableEditor)
             ?: windowRoots()
-                .asSequence()
                 .mapNotNull(::findFocusedEditor)
                 .firstOrNull()
             ?: return null

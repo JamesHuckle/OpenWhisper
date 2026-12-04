@@ -28,9 +28,9 @@ and also accepts custom editors that expose the platform's set-text action
 without setting the redundant editable flag. Each overlay refresh checks for
 the keyboard first and looks for the focused editor only while a keyboard is
 open, because the control is hidden (or floats during dictation) without one
-whatever has focus. The window traversal visits at most 2,000 nodes and looks
-up each child only when it reaches it, since a lookup Android has not cached
-is a slow call into the other app.
+whatever has focus. The traversal visits at most 2,000 nodes in each window and
+looks up each window's root and each child only when it reaches it, since a
+lookup Android has not cached is a slow call into the other app.
 
 On Android 13 and newer, OpenWhisper also registers as an accessibility input
 method editor. If a rich-text app provides a real keyboard `InputConnection`

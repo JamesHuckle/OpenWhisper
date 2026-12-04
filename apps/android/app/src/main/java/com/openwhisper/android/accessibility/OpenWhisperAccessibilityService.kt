@@ -61,7 +61,6 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
                     .asSequence()
                     .filter { it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }
                     .mapNotNull(AccessibilityWindowInfo::getRoot)
-                    .toList()
             },
         )
         focusedFields = FocusedFieldLookup(
