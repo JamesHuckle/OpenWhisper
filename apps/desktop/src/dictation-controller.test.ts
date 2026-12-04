@@ -1218,6 +1218,37 @@ describe("dictation controller", () => {
     expect(mic.capture.isActive()).toBe(true);
   });
 
+  describe("a failure cancelled as its notice shows", () => {
+    // The cancel alone returns the pill to idle, once its session has stopped.
+    async function failThenCancel(fail: (test: ReturnType<typeof setup>) => Promise<void>) {
+      let cancelled: Promise<void> | undefined;
+      const test = setup(DEFAULT_TRANSCRIPTION_MODEL, {
+        showFailure: () => {
+          test.app.hold("worker_stop_session");
+          cancelled = test.dictation.cancelTranscription();
+        },
+      });
+      await startRecording(test.dictation);
+
+      await fail(test);
+      await settle();
+      expect(cancelled).toBeDefined();
+      expect(test.dictation.state).toBe("transcribing");
+      expect(test.pill.cleared).toBe(0);
+
+      test.app.release("worker_stop_session");
+      await cancelled;
+      expect(test.dictation.state).toBe("idle");
+      expect(test.pill.cleared).toBe(1);
+    }
+
+    it("leaves a failed finalization to the cancel", () =>
+      failThenCancel(async ({ app, dictation }) => {
+        app.fail("worker_finalize_session_audio", new Error("Could not read saved recording"));
+        await dictation.toggleRecording();
+      }));
+  });
+
   it("leaves the next recording alone when a cancelled session's error handling throws late", async () => {
     const { app, mic, dictation, failures } = setup();
     await startRecording(dictation);
