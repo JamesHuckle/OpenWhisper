@@ -550,12 +550,10 @@ export function createDictationController(deps: DictationDeps) {
     // it opens. A microphone that does not stop never holds up the cancel.
     liveAudioQueue = null;
     deps.stopMeter();
-    audio.stopAtCancel =
-      captureStopping ??
-      Promise.race([
-        stopCapture(),
-        new Promise<void>((resolve) => setTimeout(resolve, CANCEL_STOP_LIMIT_MS)),
-      ]);
+    audio.stopAtCancel = Promise.race([
+      captureStopping ?? stopCapture(),
+      new Promise<void>((resolve) => setTimeout(resolve, CANCEL_STOP_LIMIT_MS)),
+    ]);
     const sessionId = currentSessionId;
     // The session stops being this recording's at once, so a result that
     // arrives while it stops is not pasted or copied.
@@ -696,6 +694,8 @@ export function createDictationController(deps: DictationDeps) {
     log(`cleanup state=${state} session=${currentSessionId ?? "none"}`);
     deps.stopMeter();
     capture.discard();
+    // A stop still stuck here is never taken for the next recording's.
+    captureStopping = null;
     currentSessionId = null;
     liveAudioQueue = null;
     captureAudio = newCaptureAudio();

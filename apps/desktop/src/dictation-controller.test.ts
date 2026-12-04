@@ -1806,6 +1806,33 @@ describe("dictation controller", () => {
     ]);
   });
 
+  it("cancels within 500 ms while a stop never ends, and still saves the next recording's last samples", async () => {
+    const { app, mic, dictation } = setup();
+    await startRecording(dictation);
+    mic.hear(100, 3);
+    mic.holdStop();
+    void dictation.stopRecording();
+    await settle();
+
+    await dictation.cancelTranscription();
+
+    expect(mic.capture.isActive()).toBe(false);
+    expect(dictation.state).toBe("idle");
+    expect(app.named("recording_finish").map((call) => call.args)).toEqual([
+      { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" },
+    ]);
+
+    // The first stop is still stuck; the next cancel waits for its own.
+    app.answers.recording_begin = "rec-2";
+    await startRecording(dictation);
+    mic.capture.stop = async () => mic.hear(50, 4);
+    await dictation.cancelTranscription();
+
+    const saved = app.named("recording_append_chunk").at(-1)!;
+    expect(saved.headers).toEqual({ "recording-id": "rec-2" });
+    expect(bytesSent(saved)).toEqual(Array(50).fill(4));
+  });
+
   it("still cancels a recording, and closes its microphone, when the microphone cannot stop", async () => {
     const { app, mic, dictation, failures } = setup();
     await startRecording(dictation);
