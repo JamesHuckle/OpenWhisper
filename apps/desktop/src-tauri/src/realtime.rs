@@ -285,6 +285,8 @@ pub mod test_server {
         pub on_commit: Vec<Value>,
         /// Never answers the commit and keeps the connection open.
         pub hang_on_commit: bool,
+        /// Closes the connection as the first audio arrives.
+        pub close_on_audio: bool,
     }
 
     #[derive(Default)]
@@ -292,6 +294,8 @@ pub mod test_server {
         pub uri: String,
         pub authorization: String,
         pub events: Vec<Value>,
+        /// The app closed the connection.
+        pub closed: bool,
     }
 
     #[derive(Clone)]
@@ -341,6 +345,10 @@ pub mod test_server {
                             let event: Value = serde_json::from_str(text.as_str()).unwrap();
                             let kind = event["type"].as_str().unwrap_or("").to_string();
                             connections.lock().unwrap()[index].events.push(event);
+                            if kind == "input_audio_buffer.append" && script.close_on_audio {
+                                let _ = sink.close().await;
+                                return;
+                            }
                             if kind == "input_audio_buffer.commit" && script.hang_on_commit {
                                 continue;
                             }
@@ -357,6 +365,7 @@ pub mod test_server {
                                 return;
                             }
                         }
+                        connections.lock().unwrap()[index].closed = true;
                     });
                 }
             });

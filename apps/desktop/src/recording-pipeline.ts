@@ -1,6 +1,6 @@
 import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
 
-/** Raw PCM bytes on their way to a WAV file or a Live session. */
+/** Raw PCM bytes on their way to a recording. */
 export type AudioChunk = ArrayBuffer | Uint8Array;
 
 export type AudioChunkUploader = (id: string, chunk: AudioChunk) => Promise<unknown>;
@@ -12,33 +12,24 @@ export type Invoke = (
   options?: InvokeOptions,
 ) => Promise<unknown>;
 
-// Which header names the recording or session an audio chunk belongs to.
-const AUDIO_CHUNK_ID_HEADERS = {
-  recording_append_chunk: "recording-id",
-  worker_append_audio_chunk: "session-id",
-} as const;
-
-export type AudioChunkCommand = keyof typeof AUDIO_CHUNK_ID_HEADERS;
-
 /**
- * Sends audio to the shell as raw bytes, with its recording or session id in
- * a header. The page never turns audio into base64 text: the shell writes the
- * bytes to the WAV file as they are, and sends Live audio on to OpenAI.
+ * Sends a recording's audio to the shell as raw bytes, with its id in a header.
+ * The page never turns audio into base64 text: the shell writes the bytes to
+ * the WAV file as they are, and streams Live audio on to OpenAI.
  */
 export async function sendAudioChunk(
   invoke: Invoke,
-  command: AudioChunkCommand,
-  id: string,
+  recordingId: string,
   chunk: AudioChunk,
 ): Promise<void> {
-  await invoke(command, chunk, { headers: { [AUDIO_CHUNK_ID_HEADERS[command]]: id } });
+  await invoke("recording_append_chunk", chunk, { headers: { "recording-id": recordingId } });
 }
 
 /**
- * Keeps audio captured before its WAV file or Live session exists, then
- * uploads every chunk serially. Serial uploads make the byte order
- * independent of IPC latency. Each WAV file and each Live session gets its
- * own queue, so one's uploads and failures never reach another.
+ * Keeps audio captured before its recording exists, then uploads every chunk
+ * serially. Serial uploads make the byte order independent of IPC latency.
+ * Each recording gets its own queue, so one's uploads and failures never reach
+ * another.
  */
 export class AudioUploadQueue {
   private id: string | null = null;
@@ -57,10 +48,10 @@ export class AudioUploadQueue {
     this.scheduleUpload(this.id, chunk);
   }
 
-  /** Names the recording or session the audio goes to, and sends what waited. */
+  /** Names the recording the audio goes to, and sends what waited. */
   attach(id: string): void {
     if (this.id && this.id !== id) {
-      throw new Error("An audio queue cannot be attached to two recordings or sessions");
+      throw new Error("An audio queue cannot be attached to two recordings");
     }
     this.id = id;
     const openingAudio = this.buffered.splice(0);

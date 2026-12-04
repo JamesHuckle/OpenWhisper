@@ -73,15 +73,14 @@ WhisperFlow is split into two runtime layers, in one process:
    saved at that moment. A Live session opens its Realtime websocket at
    once. If it cannot, the shell opens a Standard session instead and
    answers `live: false`; the page keeps recording and transcribes the saved
-   recording when the user stops. A dictation the page
-   started as Standard, and every import and retry, always starts its session
-   with `standardOnly: true`, so Live saved meanwhile or selected opens no
-   websocket.
+   recording when the user stops. Only a dictation the page started as Live
+   names its recording as its session starts, so for any other, and for every
+   import and retry, Live saved meanwhile or selected opens no websocket.
 3. The shell saves every audio chunk once, to the recording's WAV file
-   (`src-tauri/src/recording_store.rs`). The page sends each chunk as raw
-   bytes, with its recording or session id in a header, never as base64
-   text. The file stays open while recording; its header is brought up to
-   date about once a second. Its `metadata.json` is written only when the
+   (`src-tauri/src/recording_store.rs`). The page sends each chunk once, as raw
+   bytes with its recording's id in a header, never as base64 text. The file
+   stays open while recording; its header is brought up to date about once a
+   second. Its `metadata.json` is written only when the
    recording starts and closes: meanwhile the recordings list reads its size
    from the WAV file. The shell saves "transcribing" as it closes the file to
    transcribe it, or when an import or retry is finalized
@@ -90,23 +89,27 @@ WhisperFlow is split into two runtime layers, in one process:
    earlier run left "recording" (its header repaired) or "transcribing" is
    marked failed with a message to press Transcribe, as Android does
    (`recover_interrupted` in `src-tauri/src/recordings.rs`).
-   Live transcription also sends each chunk to its Realtime websocket
-   (`worker_append_audio_chunk`), because it transcribes while the user
-   speaks. No copy of these chunks is kept: the session only counts their
-   bytes and loudest sample, to tell silence or a quick tap from speech at
-   the end. Only Live sessions accept chunks. A Live session moves to a new
-   connection every 25 minutes of audio and joins the text.
+   Each chunk is queued for the file and, in a Live recording, for its session
+   (`append_audio` in `src-tauri/src/recordings.rs`). A thread per recording
+   writes the file and a task per session streams to the Realtime websocket,
+   so a slow disk never holds up Live text. Audio captured before the
+   websocket opens waits in the queue and is sent first. A recording cancelled
+   before then streams none of it (`recording_stop_live`). The session only
+   counts the bytes it sent and their loudest sample, to tell silence or a
+   quick tap from speech at the end. A Live session moves to a new connection
+   every 25 minutes of audio and joins the text.
 4. The session pushes transcript updates and the final text as events.
 5. The shell finalizes the transcription (`worker_finalize_session_audio`,
-   given the recording's id) as the session's own mode needs. A Live session
-   commits its audio and waits for the text; a connection that closes
-   without it is an error. When the Live text cannot be had (a chunk could not be sent, which the page
-   reports as `liveAudioLost`; the connection is gone; or finalizing fails),
+   given the recording's id) as the session's own mode needs. A recording
+   whose audio could not all be written to its file fails here. A Live session
+   sends the audio still queued, commits it and waits for the text; a
+   connection that closes without it is an error. When the Live text cannot be had (a chunk could not
+   be sent, the connection is gone, or finalizing fails),
    the shell transcribes the saved recording once with the Standard model in
    the same session, and that final text is pasted over the Live draft. A
    Live session whose audio was not all sent checks the file for speech, not
-   the bytes it was sent. The development smoke run saves no recording, so it
-   has no fallback. For standard transcription the shell
+   the bytes it was sent. The development smoke run does not name its recording
+   here, so it has no fallback. For standard transcription the shell
    closes the WAV file and the transcriber reads it from disk in parts, each
    part a fixed byte range that fits one upload as WAV, one request each; a long recording's later parts are
    prompted with the text before them. For a microphone recording each part
@@ -138,15 +141,14 @@ One-way data flow rule:
 
 ## Session commands and events
 
-The window calls four commands; they kept the names they had when a Python
+The window calls three commands; they kept the names they had when a Python
 worker did the work:
 
-- `worker_start_session { standardOnly? }` returns `{ session_id, live }`,
-  using the saved key and model; `standardOnly: true` opens no Live
-  connection, and `live` is false when the session is a Standard one.
-- `worker_append_audio_chunk` (raw bytes, `session-id` header) sends Live
-  audio.
-- `worker_finalize_session_audio { sessionId, recordingId?, liveAudioLost? }`
+- `worker_start_session { recordingId? }` returns `{ session_id, live }`,
+  using the saved key and model. `recordingId` names a Live recording, whose
+  audio the session streams; without it no Live connection opens. `live` is
+  false when the session is a Standard one.
+- `worker_finalize_session_audio { sessionId, recordingId? }`
   finishes a session. A Standard one is transcribed from its saved recording
   and fails without it. A Live one (its audio is always 24 kHz 16-bit mono
   PCM) falls back to the saved recording, when there is one, with Standard.

@@ -79,6 +79,18 @@ impl PcmWavWriter {
         })
     }
 
+    /// A writer whose every write fails, as on a full disk.
+    #[cfg(test)]
+    pub fn unwritable(path: &Path) -> Self {
+        let file = File::open(path).unwrap();
+        Self {
+            file,
+            file_bytes: 0,
+            sample_rate: MICROPHONE_SAMPLE_RATE,
+            last_sync: Instant::now(),
+        }
+    }
+
     /// Adds audio to the end of the file. Returns true when the header was
     /// also brought up to date.
     pub fn append(&mut self, pcm: &[u8], now: Instant) -> io::Result<bool> {

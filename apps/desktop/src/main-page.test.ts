@@ -505,7 +505,7 @@ describe("pill and menu behaviour once guarded by source text checks", () => {
     await vi.waitFor(() => expect(commandCalls("worker_start_session")).toHaveLength(1));
 
     expect(commandCalls("app_get_settings")).toHaveLength(1);
-    expect(commandCalls("worker_start_session")[0][1]).toEqual({});
+    expect(commandCalls("worker_start_session")[0][1]).toEqual({ recordingId: "rec-live" });
 
     // Puts Standard back for the tests after this one.
     finishSave();

@@ -17,7 +17,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::thread::JoinHandle;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use uuid::Uuid;
 
 pub const RECORDING_RETENTION_COUNT: usize = 10;
@@ -35,9 +38,90 @@ pub const TRANSCRIPTION_INTERRUPTED_MESSAGE: &str =
     "Transcription stopped when OpenWhisper closed. \
      Press Transcribe to finish it; parts that finished are not sent again.";
 
+/// A microphone recording in progress. Its WAV file and its Live session each
+/// get every chunk through their own queue, so neither waits for the other.
 pub struct ActiveRecording {
-    pub writer: PcmWavWriter,
-    pub metadata: RecordingMetadata,
+    metadata: RecordingMetadata,
+    /// Dropping it ends `writing` once the queued audio is written.
+    to_file: mpsc::Sender<FileWork>,
+    writing: JoinHandle<PcmWavWriter>,
+    /// None for Standard, and once the audio must no longer be streamed.
+    to_live: Option<UnboundedSender<Vec<u8>>>,
+    /// The other end of `to_live`, until the Live session takes it.
+    live_audio: Option<LiveAudio>,
+}
+
+/// The audio a Live session streams: what was captured before it opened waits
+/// here, and it ends when the recording closes.
+pub type LiveAudio = UnboundedReceiver<Vec<u8>>;
+
+enum FileWork {
+    Append(Vec<u8>),
+    /// Answers with the first failed write, if any, once the audio queued
+    /// before it is written.
+    Report(mpsc::SyncSender<Result<(), String>>),
+}
+
+fn write_queued_audio(mut writer: PcmWavWriter, queue: mpsc::Receiver<FileWork>) -> PcmWavWriter {
+    let mut saved = Ok(());
+    for work in queue {
+        match work {
+            FileWork::Append(chunk) => {
+                let written = writer.append(&chunk, Instant::now());
+                saved = saved.and(written.map(drop).map_err(|e| e.to_string()));
+            }
+            FileWork::Report(reply) => drop(reply.send(saved.clone())),
+        }
+    }
+    writer
+}
+
+/// Queues audio for an open recording's WAV file and its Live session.
+pub fn append_audio(
+    recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
+    id: &str,
+    chunk: Vec<u8>,
+) -> Result<(), String> {
+    let recordings = lock(recordings);
+    let active = recordings.get(id).ok_or("This recording is no longer being saved")?;
+    if let Some(live) = &active.to_live {
+        // Refused once the Live session has ended or could not open.
+        let _ = live.send(chunk.clone());
+    }
+    active.to_file.send(FileWork::Append(chunk)).map_err(|e| e.to_string())
+}
+
+/// Waits until an open recording's audio so far is in its WAV file. Fails if
+/// any of it could not be written.
+pub fn wait_until_saved(
+    recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
+    id: &str,
+) -> Result<(), String> {
+    let (reply, saved) = mpsc::sync_channel(1);
+    match lock(recordings).get(id) {
+        Some(active) => active.to_file.send(FileWork::Report(reply)).map_err(|e| e.to_string())?,
+        None => return Ok(()),
+    }
+    saved.recv().map_err(|e| e.to_string())?
+}
+
+/// Hands a recording's audio to its Live session; None for a Standard one.
+pub fn take_live_audio(
+    recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
+    id: &str,
+) -> Option<LiveAudio> {
+    lock(recordings).get_mut(id)?.live_audio.take()
+}
+
+/// Streams no more of a recording's audio. A Live session still opening then
+/// streams none of it.
+pub fn stop_live_audio(
+    recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
+    id: &str,
+) {
+    if let Some(active) = lock(recordings).get_mut(id) {
+        active.to_live = None;
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -220,8 +304,8 @@ pub fn now_ms() -> u128 {
         .unwrap_or(0)
 }
 
-/// Writes the final header of a recording still being written and closes
-/// its file, returning its details with the final size, not yet saved.
+/// Writes the last audio and final header of a recording still being written
+/// and closes its file, returning its details with the final size, not yet saved.
 /// Returns None for a recording that is not open.
 fn close_recording_file(
     recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
@@ -230,8 +314,10 @@ fn close_recording_file(
     let Some(active) = lock(recordings).remove(recording_id) else {
         return Ok(None);
     };
+    drop(active.to_file);
+    let writer = active.writing.join().map_err(|_| anyhow!("The recording's writer stopped"))?;
     let mut metadata = active.metadata;
-    metadata.bytes = active.writer.finish()?;
+    metadata.bytes = writer.finish()?;
     Ok(Some(metadata))
 }
 
@@ -263,11 +349,13 @@ fn new_metadata(
 /// `recordings`, whose saved details say "recording". One runs at a time, so
 /// any the window left open (for example after a reload) are closed first and
 /// their files are complete. Finishing or importing a recording prunes old
-/// ones, not starting it. Returns the new recording's id.
+/// ones, not starting it. `live` keeps its audio for a Live session too.
+/// Returns the new recording's id.
 pub fn begin_recording(
     recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
     root: &std::path::Path,
     name: String,
+    live: bool,
 ) -> Result<String, String> {
     let left_open: Vec<String> = lock(recordings).keys().cloned().collect();
     for recording_id in left_open {
@@ -289,7 +377,11 @@ pub fn begin_recording(
     let metadata =
         new_metadata(&id, name, "microphone".into(), "audio/wav", "audio.wav", "recording", bytes);
     write_recording_metadata(root, &metadata).map_err(|e| e.to_string())?;
-    lock(recordings).insert(id.clone(), ActiveRecording { writer, metadata });
+    let (to_file, queue) = mpsc::channel();
+    let writing = std::thread::spawn(move || write_queued_audio(writer, queue));
+    let (to_live, live_audio) = live.then(unbounded_channel).unzip();
+    let active = ActiveRecording { metadata, to_file, writing, to_live, live_audio };
+    lock(recordings).insert(id.clone(), active);
     Ok(id)
 }
 
@@ -443,8 +535,7 @@ mod tests {
         recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
         id: &str,
     ) {
-        let mut open = lock(recordings);
-        open.get_mut(id).unwrap().writer.append(&[1, 2, 3, 4], Instant::now()).unwrap();
+        append_audio(recordings, id, vec![1, 2, 3, 4]).unwrap();
     }
 
     /// Starts a recording as the app does and writes four bytes of audio,
@@ -453,7 +544,7 @@ mod tests {
         root: &std::path::Path,
     ) -> (std::sync::Mutex<HashMap<String, ActiveRecording>>, String) {
         let recordings = std::sync::Mutex::new(HashMap::new());
-        let id = begin_recording(&recordings, root, "Active".into()).unwrap();
+        let id = begin_recording(&recordings, root, "Active".into(), false).unwrap();
         append_four_bytes(&recordings, &id);
         (recordings, id)
     }
@@ -463,7 +554,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("openwhisper-begin-test-{}", Uuid::new_v4()));
         let recordings = std::sync::Mutex::new(HashMap::new());
 
-        let first = begin_recording(&recordings, &root, "First".into()).unwrap();
+        let first = begin_recording(&recordings, &root, "First".into(), false).unwrap();
 
         let wav = fs::read(root.join(&first).join("audio.wav")).unwrap();
         assert_eq!(wav, recording_store::wav_header(0, 1, 2, 24_000));
@@ -478,7 +569,7 @@ mod tests {
         append_four_bytes(&recordings, &first);
 
         // The window reloaded and started another without finishing the first.
-        let second = begin_recording(&recordings, &root, "Second".into()).unwrap();
+        let second = begin_recording(&recordings, &root, "Second".into(), false).unwrap();
 
         let wav = fs::read(root.join(&first).join("audio.wav")).unwrap();
         assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 4);
@@ -487,6 +578,48 @@ mod tests {
         let open: Vec<String> = lock(&recordings).keys().cloned().collect();
         assert_eq!(open, [second.clone()]);
         assert_eq!(read_recording_metadata(&root, &second).unwrap().bytes, 44);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_stalled_disk_never_holds_up_live_audio_and_every_chunk_is_still_written() {
+        let root = std::env::temp_dir().join(format!("openwhisper-stall-test-{}", Uuid::new_v4()));
+        let recordings = std::sync::Mutex::new(HashMap::new());
+        let id = begin_recording(&recordings, &root, "Live".into(), true).unwrap();
+        let mut live_audio = take_live_audio(&recordings, &id).unwrap();
+        // The writer waits until this report is read, as it does for a stalled disk.
+        let (reply, report) = mpsc::sync_channel(0);
+        lock(&recordings)[&id].to_file.send(FileWork::Report(reply)).unwrap();
+
+        append_audio(&recordings, &id, vec![1, 2]).unwrap();
+        append_audio(&recordings, &id, vec![3, 4]).unwrap();
+
+        assert_eq!(live_audio.try_recv().unwrap(), [1, 2]);
+        assert_eq!(live_audio.try_recv().unwrap(), [3, 4]);
+        assert_eq!(fs::read(root.join(&id).join("audio.wav")).unwrap().len(), 44);
+        report.recv().unwrap().unwrap();
+        wait_until_saved(&recordings, &id).unwrap();
+        assert_eq!(fs::read(root.join(&id).join("audio.wav")).unwrap()[44..], [1, 2, 3, 4]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn audio_that_could_not_be_written_is_reported_before_the_recording_is_transcribed() {
+        let root = std::env::temp_dir().join(format!("openwhisper-full-test-{}", Uuid::new_v4()));
+        let (recordings, id) = start_open_recording(&root);
+        wait_until_saved(&recordings, &id).unwrap();
+        let unwritable = PcmWavWriter::unwritable(&root.join(&id).join("audio.wav"));
+        let (to_file, queue) = mpsc::channel();
+        lock(&recordings).get_mut(&id).unwrap().to_file = to_file;
+        let writing = std::thread::spawn(move || write_queued_audio(unwritable, queue));
+
+        append_audio(&recordings, &id, vec![5, 6]).unwrap();
+
+        assert!(wait_until_saved(&recordings, &id).is_err());
+        assert!(wait_until_saved(&recordings, &id).is_err(), "the failure is kept");
+        assert!(wait_until_saved(&recordings, "closed").is_ok());
+        drop(recordings);
+        writing.join().unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -1,12 +1,7 @@
 import audioRules from "../../../packages/protocol/audio-rules.json";
 import { errorMessage } from "./error-message";
 import { isLiveTranscription, type TranscriptionModel } from "./models";
-import {
-  AudioUploadQueue,
-  sendAudioChunk,
-  type AudioChunkCommand,
-  type Invoke,
-} from "./recording-pipeline";
+import { AudioUploadQueue, sendAudioChunk, type Invoke } from "./recording-pipeline";
 import { deliverFinalTranscript, type TargetWrite } from "./target-write";
 
 export type TranscriptEvent = { type: "partial" | "final" | "warning" | "error"; text: string };
@@ -78,12 +73,7 @@ const CANCEL_STOP_LIMIT_MS = 500;
 export function createDictationController(deps: DictationDeps) {
   const { invoke, capture, log } = deps;
 
-  // Sends audio, in order, to one WAV file or one Live session.
-  function newAudioQueue(command: AudioChunkCommand) {
-    return new AudioUploadQueue((id, chunk) => sendAudioChunk(invoke, command, id, chunk));
-  }
-
-  // One microphone capture's audio on its way to its WAV file.
+  // One microphone capture's audio on its way to its recording.
   function newCaptureAudio() {
     let markCancelled = () => undefined as void;
     const cancelled = new Promise<void>((resolve) => {
@@ -93,8 +83,8 @@ export function createDictationController(deps: DictationDeps) {
       // Settles once markCancelled is called, as a cancel takes the capture over.
       cancelled,
       markCancelled,
-      // Writes each chunk to the WAV file, once it has opened.
-      wav: newAudioQueue("recording_append_chunk"),
+      // Sends each chunk to the recording, once its WAV file has opened.
+      wav: new AudioUploadQueue((id, chunk) => sendAudioChunk(invoke, id, chunk)),
       // A cancel's microphone stop, waiting for the last samples.
       stopAtCancel: null as Promise<void> | null,
     };
@@ -111,14 +101,6 @@ export function createDictationController(deps: DictationDeps) {
   let sessionEventTail: Promise<void> = Promise.resolve();
   let liveTranscript = "";
   let streamTextToTarget = false;
-  // Live transcription hears audio while it is recorded, so its session gets
-  // every chunk, in order, through the dictation's own queue. Without one
-  // (Standard, or a Live connection that could not open) audio goes only to
-  // the saved backup, and the transcriber reads that file once the recording
-  // stops. Each Live dictation gets a new queue, so a replaced one's late
-  // uploads and failures never reach the next. When Live fails, the app
-  // transcribes the saved backup with Standard instead.
-  let liveAudioQueue: AudioUploadQueue | null = null;
   let targetWriteQueue: Promise<void> = Promise.resolve();
   let currentRecordingId: string | null = null;
   let lastFailedRecordingId: string | null = null;
@@ -213,25 +195,32 @@ export function createDictationController(deps: DictationDeps) {
   // -------------------------------------------------------------------------
   // Transcription sessions
   // -------------------------------------------------------------------------
-  /** Starts a session and returns its ID; standardOnly opens no Live connection. */
-  // `live` is false when the app opened a Standard session: Standard was
-  // saved after this dictation chose Live, or the Live connection could not open.
-  async function openSession(standardOnly = false) {
-    return (await invoke(
-      "worker_start_session",
-      standardOnly ? { standardOnly } : {},
-    )) as { session_id: string; live?: boolean };
-  }
-
-  /** Starts a session that opens no Live connection and returns its ID. */
-  async function startStandardSession(): Promise<string> {
-    return (await openSession(true)).session_id;
+  // Starts a session. Only a Live dictation names its recording: the app then
+  // streams that recording's audio to OpenAI, from its first chunk. `live` is
+  // false when the app opened a Standard session all the same: Standard was
+  // saved since, or the Live connection could not open. The saved recording is
+  // then transcribed once it stops.
+  async function openSession(recordingId?: string) {
+    return (await invoke("worker_start_session", { recordingId })) as {
+      session_id: string;
+      live?: boolean;
+    };
   }
 
   /** Stops a session; a failure (the session may already be gone) is only logged. */
   async function stopSession(sessionId: string) {
     await invoke("worker_stop_session", { sessionId }).catch((error) => {
       log(`stop session failed=${errorMessage(error)}`);
+    });
+  }
+
+  // Keeps a Live session that is still opening from streaming the audio of a
+  // recording that was cancelled or whose microphone failed. One already open
+  // is stopped instead.
+  function stopOpeningLiveAudio() {
+    if (currentSessionId || !currentRecordingId) return;
+    invoke("recording_stop_live", { recordingId: currentRecordingId }).catch((error) => {
+      log(`stop live audio failed=${errorMessage(error)}`);
     });
   }
 
@@ -242,7 +231,6 @@ export function createDictationController(deps: DictationDeps) {
     // Sound that arrives after the capture was cleaned up is not kept.
     if (audio !== captureAudio) return;
     audio.wav.append(buffer);
-    liveAudioQueue?.append(buffer);
   }
 
   // Stops a running capture once its last samples are queued. A microphone
@@ -341,17 +329,12 @@ export function createDictationController(deps: DictationDeps) {
         return;
       }
       const live = isLiveTranscription(settings.transcriptionModel);
-      liveAudioQueue = live ? newAudioQueue("worker_append_audio_chunk") : null;
 
       currentRecordingId = null;
       const audio = newCaptureAudio();
       captureAudio = audio;
       captureStopError = null;
       shouldPasteFinalTranscript = true;
-      // Set from this start's own session; kept only once the start is still
-      // current, so a cancelled start that answers late never marks a newer
-      // recording Live.
-      let liveSession = false;
       const earlierBackupOpened = backupOpened;
       // Settles only after the earlier start's, so a start that fails before
       // opening its file never lets the next one open before an older one.
@@ -391,6 +374,7 @@ export function createDictationController(deps: DictationDeps) {
       await earlierBackupOpened;
       const backupId = (await invoke("recording_begin", {
         name: `Recording ${new Date().toLocaleString()}`,
+        live,
       })) as string;
       try {
         if (op !== operationId) {
@@ -419,30 +403,16 @@ export function createDictationController(deps: DictationDeps) {
       if (op !== operationId) return;
       // The microphone failed to stop while this started: no session opens.
       if (captureStopError) throw captureStopError;
-      let sessionId: string;
-      if (live) {
-        const session = await openSession();
-        if (session.live !== false) liveSession = true;
-        else if (op === operationId) {
-          // Recording goes on, and the saved recording is transcribed on stop.
-          log("session opened as Standard; not streaming audio");
-          liveAudioQueue = null;
-        }
-        sessionId = session.session_id;
-      } else {
-        // Standard was decided above; saying so keeps a Live model saved
-        // since then from opening a Live connection this recording never uses.
-        sessionId = await startStandardSession();
-      }
+      const session = await openSession(live ? backupId : undefined);
+      const sessionId = session.session_id;
       if (op !== operationId) {
         // Cancelled while the session was starting; the cancel already tidied up.
         await stopSession(sessionId);
         return;
       }
       currentSessionId = sessionId;
-      liveAudioQueue?.attach(sessionId);
       liveTranscript = "";
-      streamTextToTarget = liveSession;
+      streamTextToTarget = live && session.live !== false;
       targetWriteQueue = Promise.resolve();
       log(`session ready startup_ms=${Math.round(performance.now() - startupStartedAt)}`);
 
@@ -484,7 +454,7 @@ export function createDictationController(deps: DictationDeps) {
           // and no audio goes to a session this recording never uses. The
           // audio already received is still saved.
           capture.discard();
-          liveAudioQueue = null;
+          stopOpeningLiveAudio();
         }
       }
     })();
@@ -503,31 +473,19 @@ export function createDictationController(deps: DictationDeps) {
   async function finalizeRecording() {
     const sessionId = currentSessionId;
     if (!sessionId) return;
-    const queue = liveAudioQueue;
     const audio = captureAudio;
     // False once a cancel or a newer recording took this recording over while
     // it waited; then that one finishes it.
     const owned = () => currentSessionId === sessionId;
     try {
       if (captureStopError) throw captureStopError;
-      // Live audio that could not all be sent still finalizes: the app then
-      // transcribes the saved backup with Standard instead.
-      const liveAudioLost = await queue?.drain().then(
-        () => false,
-        (error) => {
-          log(`live audio upload failed=${errorMessage(error)}`);
-          return true;
-        },
-      );
       await audio.wav.drain();
       if (!owned()) return;
-      // A Standard session's audio is read from the saved backup on disk, so
-      // it crosses to the transcriber once instead of a second time while
-      // recording.
+      // The app fails this when the backup could not all be written, and
+      // transcribes the backup with Standard when the Live text cannot be had.
       await invoke("worker_finalize_session_audio", {
         sessionId,
         recordingId: currentRecordingId,
-        liveAudioLost,
       });
       log(`stopRecording finalized session=${sessionId}`);
     } catch (err) {
@@ -562,7 +520,7 @@ export function createDictationController(deps: DictationDeps) {
     // The microphone's last samples are saved with the recording, and none of
     // them go to the stopping session. A backup still opening saves them once
     // it opens. A microphone that does not stop never holds up the cancel.
-    liveAudioQueue = null;
+    stopOpeningLiveAudio();
     deps.stopMeter();
     audio.stopAtCancel = Promise.race([
       captureStopping ?? stopCapture(),
@@ -685,7 +643,7 @@ export function createDictationController(deps: DictationDeps) {
 
     // Saved audio is always transcribed with Standard, so no Live
     // connection is opened even when Live is selected.
-    const sessionId = await startStandardSession();
+    const { session_id: sessionId } = await openSession();
     if (op !== operationId) {
       // Cancelled while the session was starting; the cancel already tidied up.
       await stopSession(sessionId);
@@ -712,7 +670,6 @@ export function createDictationController(deps: DictationDeps) {
     // A stop still stuck here is never taken for the next recording's.
     captureStopping = null;
     currentSessionId = null;
-    liveAudioQueue = null;
     captureAudio = newCaptureAudio();
     liveTranscript = "";
     deps.clearTranscript();
@@ -860,16 +817,20 @@ export function createDictationController(deps: DictationDeps) {
   // microphone recording; only the PCM source is deterministic test audio.
   async function runRealtimeSmoke(chunks: string[], intervalMs = 100) {
     if (state !== "idle") throw new Error(`Cannot start smoke test while state=${state}`);
-    // Only a Live session takes audio chunks; Standard reads the saved file.
     const settings = await deps.settings();
     if (!isLiveTranscription(settings.transcriptionModel)) {
       throw new Error("Choose Live transcription before the realtime smoke test");
     }
     await invoke("capture_paste_target");
-    const session = await openSession();
+    const recordingId = (await invoke("recording_begin", {
+      name: "Realtime smoke test",
+      live: true,
+    })) as string;
+    const session = await openSession(recordingId);
     const sessionId = session.session_id;
     if (session.live === false) {
       await stopSession(sessionId);
+      await finishRecording(recordingId, "saved", "", "");
       throw new Error("The Live connection could not open; see the debug log");
     }
     currentSessionId = sessionId;
@@ -880,10 +841,13 @@ export function createDictationController(deps: DictationDeps) {
     for (const chunkBase64 of chunks) {
       // The test audio arrives as base64 text; the app sends raw bytes.
       const chunk = Uint8Array.from(atob(chunkBase64), (char) => char.charCodeAt(0));
-      await sendAudioChunk(invoke, "worker_append_audio_chunk", sessionId, chunk);
+      await sendAudioChunk(invoke, recordingId, chunk);
       await new Promise((resolve) => setTimeout(resolve, intervalMs));
     }
     setState("transcribing");
+    // Closing the recording ends the session's audio. The finalize does not
+    // name it, so a Live failure fails the run instead of falling back to Standard.
+    await finishRecording(recordingId, "saved", "", "");
     await invoke("worker_finalize_session_audio", { sessionId });
   }
 

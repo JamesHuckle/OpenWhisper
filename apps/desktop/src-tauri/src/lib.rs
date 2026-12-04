@@ -16,9 +16,9 @@ use overlay_geometry::{
 };
 use paste_target::WriteOutcome;
 use recordings::{
-    begin_recording, begin_transcription, finish_recording, import_recording, list_menu_recordings,
-    read_recording_metadata, recording_parts_path, recover_interrupted, ActiveRecording,
-    RecordingMetadata,
+    append_audio, begin_recording, begin_transcription, finish_recording, import_recording,
+    list_menu_recordings, read_recording_metadata, recording_parts_path, recover_interrupted,
+    stop_live_audio, take_live_audio, wait_until_saved, ActiveRecording, RecordingMetadata,
 };
 use serde::Deserialize;
 use settings::{frontend_settings_from, AppSettings, FrontendSettings, SettingsChange};
@@ -26,8 +26,6 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
-use std::borrow::Cow;
 use sync::lock;
 use tauri::{
     ipc::{InvokeBody, Request},
@@ -186,51 +184,45 @@ fn recording_begin(
     app_handle: AppHandle,
     state: State<'_, Arc<AppState>>,
     name: String,
+    live: bool,
 ) -> Result<String, String> {
-    begin_recording(&state.recordings, &recordings_root(&app_handle)?, name)
+    begin_recording(&state.recordings, &recordings_root(&app_handle)?, name, live)
 }
 
-/// Reads an audio chunk the page sends as raw bytes, with the id of its
-/// recording or session in a header. Raw bytes skip the base64 text a JSON
-/// argument needs, so a chunk is never encoded on the page's main thread.
-/// If the webview blocks Tauri's IPC protocol, Tauri sends the same bytes as
-/// a JSON list of numbers instead, which is read here too.
-fn audio_chunk_request<'a>(
-    request: &'a Request<'_>,
-    id_header: &str,
-) -> Result<(&'a str, Cow<'a, [u8]>), String> {
-    let id = request
-        .headers()
-        .get(id_header)
-        .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| format!("The audio chunk has no {id_header} header"))?;
-    let chunk = match request.body() {
-        InvokeBody::Raw(bytes) => Cow::Borrowed(bytes.as_slice()),
-        InvokeBody::Json(value) => Cow::Owned(
-            Vec::<u8>::deserialize(value).map_err(|e| format!("Invalid audio chunk: {e}"))?,
-        ),
-    };
-    Ok((id, chunk))
-}
-
-/// Appends audio to an open recording's WAV file. Its `metadata.json` is not
-/// rewritten while it records: the recordings list reads the size of an open
-/// recording from its file, and closing the recording saves the final size.
+/// Takes an open recording's next audio, for its WAV file and, when it is
+/// Live, its session (src/recordings.rs). The page sends raw bytes, with the
+/// recording's id in a header: they skip the base64 text a JSON argument
+/// needs, so a chunk is never encoded on the page's main thread. If the
+/// webview blocks Tauri's IPC protocol, Tauri sends the same bytes as a JSON
+/// list of numbers instead, which is read here too.
+///
+/// The recording's `metadata.json` is not rewritten while it records: the
+/// recordings list reads the size of an open recording from its file, and
+/// closing the recording saves the final size.
 #[tauri::command(async)]
 fn recording_append_chunk(
     request: Request<'_>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    let (recording_id, chunk) = audio_chunk_request(&request, "recording-id")?;
-    let mut recordings = lock(&state.recordings);
-    let active = recordings
-        .get_mut(recording_id)
-        .ok_or_else(|| "This recording is no longer being saved".to_string())?;
-    active
-        .writer
-        .append(&chunk, Instant::now())
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    let recording_id = request
+        .headers()
+        .get("recording-id")
+        .and_then(|value| value.to_str().ok())
+        .ok_or("The audio chunk has no recording-id header")?;
+    let chunk = match request.body() {
+        InvokeBody::Raw(bytes) => bytes.clone(),
+        InvokeBody::Json(value) => {
+            Vec::<u8>::deserialize(value).map_err(|e| format!("Invalid audio chunk: {e}"))?
+        }
+    };
+    append_audio(&state.recordings, recording_id, chunk)
+}
+
+/// Streams no more of a recording that was cancelled or failed while its Live
+/// session was still opening.
+#[tauri::command(async)]
+fn recording_stop_live(state: State<'_, Arc<AppState>>, recording_id: String) {
+    stop_live_audio(&state.recordings, &recording_id);
 }
 
 /// Lets the user choose an audio file and copies it into the saved
@@ -381,19 +373,19 @@ async fn app_save_settings(
 // The session commands keep their worker_ names so the window's calls stay
 // the same; the work is done here, in the app.
 
+/// Starts a session. Only a Live dictation names its recording, whose audio
+/// the session then streams; every other one opens no Live connection.
 #[tauri::command]
 async fn worker_start_session(
     state: State<'_, Arc<AppState>>,
-    standard_only: Option<bool>,
+    recording_id: Option<String>,
 ) -> Result<SessionStart, String> {
     // The session keeps the settings saved at this moment, so a saved change
     // applies to the next dictation. The lock is released here, before the
     // Live connection is awaited.
     let settings = lock(&state.settings).clone();
-    // Saved audio is transcribed from its file; no Live connection is opened.
-    transcription(&state)?
-        .start(settings, standard_only.unwrap_or(false))
-        .await
+    let live_audio = recording_id.and_then(|id| take_live_audio(&state.recordings, &id));
+    transcription(&state)?.start(settings, live_audio).await
 }
 
 /// Stops a session at once, even while it is being transcribed.
@@ -405,33 +397,28 @@ async fn worker_stop_session(
     transcription(&state)?.stop(&session_id)
 }
 
-/// Streams a Live recording's audio chunk, sent by the page as raw bytes, to
-/// the session's Realtime connection.
-#[tauri::command]
-async fn worker_append_audio_chunk(
-    state: State<'_, Arc<AppState>>,
-    request: Request<'_>,
-) -> Result<(), String> {
-    let (session_id, chunk) = audio_chunk_request(&request, "session-id")?;
-    transcription(&state)?.append(&session_id, &chunk).await
-}
-
 /// Finishes a session; the result arrives as its final or error event. A
 /// Standard session transcribes its saved recording. A Live one does so only
-/// when the Live text cannot be had, such as when `live_audio_lost` says the
-/// window could not send every chunk. The development smoke run saves no
-/// recording, so it sends no `recording_id`.
+/// when the Live text cannot be had. The development smoke run sends no
+/// `recording_id`, so a Live failure is reported instead.
 #[tauri::command]
 async fn worker_finalize_session_audio(
     app_handle: AppHandle,
     state: State<'_, Arc<AppState>>,
     session_id: String,
     recording_id: Option<String>,
-    live_audio_lost: Option<bool>,
 ) -> Result<(), String> {
+    if let Some(id) = recording_id.clone() {
+        // A recording whose audio could not all be saved fails here, and its
+        // session is never asked for text. A slow disk waits on a blocking thread.
+        let state = state.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || wait_until_saved(&state.recordings, &id))
+            .await
+            .map_err(|e| e.to_string())??;
+    }
     let sessions = transcription(&state)?;
     sessions
-        .finalize(&session_id, live_audio_lost.unwrap_or(false), || {
+        .finalize(&session_id, || {
             recording_id
                 .map(|id| saved_recording(&state, &app_handle, &id))
                 .transpose()
@@ -933,10 +920,10 @@ pub fn run() {
             app_save_settings,
             worker_start_session,
             worker_stop_session,
-            worker_append_audio_chunk,
             worker_finalize_session_audio,
             recording_begin,
             recording_append_chunk,
+            recording_stop_live,
             recording_import,
             recording_finish,
             recording_list,

@@ -241,10 +241,11 @@ function workletCapture(mic: ReturnType<typeof setup>["mic"]) {
   };
 }
 
-function liveAudioSent(app: ReturnType<typeof setup>["app"]) {
+/** The first byte of every chunk sent to the app, with its recording. */
+function audioSent(app: ReturnType<typeof setup>["app"]) {
   return app
-    .named("worker_append_audio_chunk")
-    .map((call) => `${call.headers!["session-id"]}:${new Uint8Array(call.args as ArrayBuffer)[0]}`);
+    .named("recording_append_chunk")
+    .map((call) => `${call.headers!["recording-id"]}:${bytesSent(call)[0]}`);
 }
 
 describe("dictation controller", () => {
@@ -269,6 +270,7 @@ describe("dictation controller", () => {
     // The app itself saves the source as the microphone.
     expect(app.named("recording_begin")[0].args).toEqual({
       name: expect.stringMatching(/^Recording ./),
+      live: false,
     });
     app.release("recording_begin");
     await settle();
@@ -385,18 +387,16 @@ describe("dictation controller", () => {
     app.release("recording_begin");
     await settle();
 
-    expect(app.named("worker_start_session").map((call) => call.args)).toEqual([
-      { standardOnly: true },
-    ]);
+    expect(app.named("worker_start_session").map((call) => call.args)).toEqual([{}]);
     await dictation.toggleRecording();
     await settle();
     expect(app.named("worker_finalize_session_audio").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", sessionId: "s-1" },
     ]);
-    expect(app.named("worker_append_audio_chunk")).toEqual([]);
+    expect(app.named("recording_begin")[0].args).toMatchObject({ live: false });
   });
 
-  it("streams no audio when the app opens a Standard session for a Live recording", async () => {
+  it("transcribes the saved recording when the app opens a Standard session for a Live one", async () => {
     // Standard was saved after this dictation chose Live, or its Live
     // connection could not open, so the app opened Standard.
     const { app, mic, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
@@ -404,10 +404,12 @@ describe("dictation controller", () => {
     await startRecording(dictation);
 
     mic.hear(CHUNK, 1);
+    // No text is typed into the field before the recording is transcribed.
+    await dictation.receiveSessionEvent(sessionEvent({ type: "partial", text: "Hi" }));
     await dictation.toggleRecording();
     await settle();
 
-    expect(app.named("worker_append_audio_chunk")).toEqual([]);
+    expect(app.commands()).not.toContain("type_to_target");
     expect(app.named("worker_finalize_session_audio").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", sessionId: "s-1" },
     ]);
@@ -425,7 +427,6 @@ describe("dictation controller", () => {
     expect(app.named("worker_finalize_session_audio")).toEqual([
       { command: "worker_finalize_session_audio", args: { recordingId: "rec-1", sessionId: "s-1" } },
     ]);
-    expect(app.named("worker_append_audio_chunk")).toEqual([]);
     // Audio goes as raw bytes, with the recording named in a header.
     const backup = app.named("recording_append_chunk");
     expect(backup.map((call) => call.headers)).toEqual([
@@ -436,7 +437,7 @@ describe("dictation controller", () => {
     expect(states.at(-1)).toBe("transcribing");
   });
 
-  it("sends every Live chunk to the session as it is recorded, then finalizes as PCM", async () => {
+  it("sends every Live chunk to the app once, as it is recorded, then finalizes", async () => {
     const { app, mic, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
     await startRecording(dictation);
 
@@ -444,25 +445,25 @@ describe("dictation controller", () => {
     mic.hear(CHUNK, 2);
     await settle();
 
-    const live = app.named("worker_append_audio_chunk");
-    expect(live.map((call) => call.headers)).toEqual([
-      { "session-id": "s-1" },
-      { "session-id": "s-1" },
+    // The app streams this recording's audio to its session.
+    expect(app.named("recording_begin")[0].args).toMatchObject({ live: true });
+    expect(app.named("worker_start_session").map((call) => call.args)).toEqual([
+      { recordingId: "rec-1" },
     ]);
-    expect(live.map((call) => new Uint8Array(call.args as ArrayBuffer)[0])).toEqual([1, 2]);
-    expect(app.named("recording_append_chunk")).toHaveLength(2);
+    expect(app.calls.filter((call) => call.args instanceof ArrayBuffer)).toHaveLength(2);
+    expect(audioSent(app)).toEqual(["rec-1:1", "rec-1:2"]);
 
     await dictation.toggleRecording();
     await settle();
     expect(app.named("worker_finalize_session_audio")).toEqual([
       {
         command: "worker_finalize_session_audio",
-        args: { sessionId: "s-1", recordingId: "rec-1", liveAudioLost: false },
+        args: { sessionId: "s-1", recordingId: "rec-1" },
       },
     ]);
   });
 
-  it("sends a Live session its first audio as soon as it opens, 128 ms after capture began", async () => {
+  it("sends a Live recording's first audio while its session still opens, 128 ms after capture began", async () => {
     const { app, mic, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
     const capture = workletCapture(mic);
     app.hold("recording_begin");
@@ -474,10 +475,9 @@ describe("dictation controller", () => {
     app.release("recording_begin");
     await settle();
     capture(1024);
-    app.release("worker_start_session");
     await settle();
 
-    expect(app.named("worker_append_audio_chunk").map((call) => bytesSent(call).length)).toEqual([4096]);
+    expect(app.named("recording_append_chunk").map((call) => bytesSent(call).length)).toEqual([4096]);
   });
 
   it.each([
@@ -496,17 +496,31 @@ describe("dictation controller", () => {
     expect(dictation.state).toBe("idle");
   });
 
-  it("finalizes the development smoke run, which saves no recording, with only its session", async () => {
+  it("finalizes the development smoke run with only its session, so a Live failure fails it", async () => {
     const { app, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
     app.answers.worker_start_session = { session_id: "s-1", live: true };
 
     await dictation.runRealtimeSmoke([btoa("\x01"), btoa("\x02")], 0);
 
-    expect(liveAudioSent(app)).toEqual(["s-1:1", "s-1:2"]);
+    expect(app.named("recording_begin")[0].args).toMatchObject({ live: true });
+    expect(app.named("worker_start_session")[0].args).toEqual({ recordingId: "rec-1" });
+    expect(audioSent(app)).toEqual(["rec-1:1", "rec-1:2"]);
     expect(app.named("worker_finalize_session_audio").map((call) => call.args)).toEqual([
       { sessionId: "s-1" },
     ]);
+    // Closing the recording first ends the audio its session waits for.
+    expect(app.commands().slice(-2)).toEqual(["recording_finish", "worker_finalize_session_audio"]);
     expect(dictation.state).toBe("transcribing");
+  });
+
+  it("fails the development smoke run when its Live connection cannot open", async () => {
+    const { app, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
+    app.answers.worker_start_session = { session_id: "s-1", live: false };
+
+    await expect(dictation.runRealtimeSmoke([btoa("\x01")], 0)).rejects.toThrow("could not open");
+
+    expect(app.commands().slice(-2)).toEqual(["worker_stop_session", "recording_finish"]);
+    expect(dictation.state).toBe("idle");
   });
 
   it("types Live pieces into the field until the app stops typing", async () => {
@@ -860,11 +874,9 @@ describe("dictation controller", () => {
         ["rec-2", 9],
       ]);
       expect(app.refusedChunks).toEqual([]);
-      expect(
-        app
-          .named("worker_append_audio_chunk")
-          .map((call) => [call.headers!["session-id"], ...new Set(new Uint8Array(call.args as ArrayBuffer))]),
-      ).toEqual([["s-2", 9]]);
+      expect(app.named("worker_start_session").map((call) => call.args)).toEqual([
+        { recordingId: "rec-2" },
+      ]);
     });
 
     it("is saved without waiting for the next recording's microphone to stop", async () => {
@@ -1271,9 +1283,7 @@ describe("dictation controller", () => {
     const { app, dictation } = setup();
 
     await dictation.transcribeImportedFile();
-    expect(app.named("worker_start_session").map((call) => call.args)).toEqual([
-      { standardOnly: true },
-    ]);
+    expect(app.named("worker_start_session").map((call) => call.args)).toEqual([{}]);
     expect(app.named("worker_finalize_session_audio").map((call) => call.args)).toEqual([
       { recordingId: "imported-1", sessionId: "s-1" },
     ]);
@@ -1291,9 +1301,7 @@ describe("dictation controller", () => {
     await dictation.retranscribeRecording("rec-9");
     // worker_finalize_session_audio itself saves "transcribing" before it reads the audio.
     expect(app.commands()).not.toContain("recording_finish");
-    expect(app.named("worker_start_session").map((call) => call.args)).toEqual([
-      { standardOnly: true },
-    ]);
+    expect(app.named("worker_start_session").map((call) => call.args)).toEqual([{}]);
     expect(app.named("worker_finalize_session_audio").map((call) => call.args)).toEqual([
       { recordingId: "rec-9", sessionId: "s-1" },
     ]);
@@ -1460,11 +1468,14 @@ describe("dictation controller", () => {
       run.mic.failStop(new Error("Microphone stop failed"));
       await stopping;
       expect(run.mic.capture.isActive()).toBe(false);
+      // Told before the session opens, so the app streams none of the audio.
+      expect(run.app.named("recording_stop_live").map((call) => call.args)).toEqual([
+        { recordingId: "rec-1" },
+      ]);
       run.app.release("worker_start_session");
       await settle();
 
       expectMicrophoneStopFailure(run, Array(CHUNK).fill(7));
-      expect(run.app.commands()).not.toContain("worker_append_audio_chunk");
       expect(run.app.named("worker_stop_session").map((call) => call.args)).toEqual([
         { sessionId: "s-1" },
       ]);
@@ -1774,11 +1785,14 @@ describe("dictation controller", () => {
     const { app, mic, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
     await startRecording(dictation);
     mic.hear(100, 3);
+    await settle();
 
     mic.holdStop();
     const cancelling = dictation.cancelTranscription();
     await settle();
     expect(app.commands()).not.toContain("recording_finish");
+    // The session is stopped before the last samples reach the app.
+    expect(app.commands().at(-1)).toBe("worker_stop_session");
     mic.hear(50, 4);
     mic.finishStop();
     await cancelling;
@@ -1787,7 +1801,6 @@ describe("dictation controller", () => {
       ...Array(100).fill(3),
       ...Array(50).fill(4),
     ]);
-    expect(liveAudioSent(app)).toEqual(["s-1:3"]);
     expect(app.commands().at(-1)).toBe("recording_finish");
     expect(mic.capture.isActive()).toBe(false);
     expect(dictation.state).toBe("idle");
@@ -1878,85 +1891,46 @@ describe("dictation controller", () => {
     expect(dictation.state).toBe("idle");
   });
 
-  describe("two Live recordings in a row", () => {
-    it("never sends audio held for a cancelled recording's session to the next one", async () => {
-      const { app, mic, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
-      app.hold("worker_start_session");
-      void dictation.toggleRecording();
-      await settle();
-      mic.hear(CHUNK, 4);
-      await dictation.cancelTranscription();
-      app.release("worker_start_session");
-      await settle();
+  it("streams none of a Live recording cancelled while its session opens, and gives the next its own", async () => {
+    const { app, mic, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
+    app.hold("worker_start_session");
+    void dictation.toggleRecording();
+    await settle();
+    mic.hear(CHUNK, 4);
+    await dictation.cancelTranscription();
 
-      app.stopHolding("worker_start_session");
-      app.answers.recording_begin = "rec-2";
-      app.answers.worker_start_session = { session_id: "s-2" };
-      await startRecording(dictation);
-      mic.hear(CHUNK, 5);
-      await settle();
-
-      expect(liveAudioSent(app)).toEqual(["s-2:5"]);
-    });
-
-    it("never fails the next recording with a cancelled recording's late upload failure", async () => {
-      const { app, mic, dictation, failures } = setup(LIVE_TRANSCRIPTION_MODEL);
-      app.hold("worker_append_audio_chunk");
-      await startRecording(dictation);
-      mic.hear(CHUNK, 4);
-      await settle();
-      await dictation.cancelTranscription();
-
-      app.stopHolding("worker_append_audio_chunk");
-      app.answers.recording_begin = "rec-2";
-      app.answers.worker_start_session = { session_id: "s-2" };
-      await startRecording(dictation);
-      mic.hear(CHUNK, 5);
-      await settle();
-      app.reject("worker_append_audio_chunk", new Error("old session closed"));
-      await dictation.toggleRecording();
-      await settle();
-
-      expect(liveAudioSent(app)).toEqual(["s-1:4", "s-2:5"]);
-      expect(app.named("worker_finalize_session_audio").map((call) => call.args)).toEqual([
-        { sessionId: "s-2", recordingId: "rec-2", liveAudioLost: false },
-      ]);
-      expect(failures).toEqual([]);
-      expect(dictation.state).toBe("transcribing");
-    });
-  });
-
-  it("still finalizes a Live dictation whose audio could not be sent, so the app transcribes its recording with Standard", async () => {
-    const { app, mic, dictation, failures, logs } = setup(LIVE_TRANSCRIPTION_MODEL);
-    app.fail("worker_append_audio_chunk", new Error("Connection lost"));
-    await startRecording(dictation);
-    mic.hear(CHUNK);
-
-    await dictation.toggleRecording();
+    // Told before the session opens, and before the recording's last samples.
+    expect(app.named("recording_stop_live").map((call) => call.args)).toEqual([
+      { recordingId: "rec-1" },
+    ]);
+    app.release("worker_start_session");
     await settle();
 
-    expect(app.named("worker_finalize_session_audio").map((call) => call.args)).toEqual([
-      { sessionId: "s-1", recordingId: "rec-1", liveAudioLost: true },
+    app.stopHolding("worker_start_session");
+    app.answers.recording_begin = "rec-2";
+    app.answers.worker_start_session = { session_id: "s-2" };
+    await startRecording(dictation);
+    mic.hear(CHUNK, 5);
+    await settle();
+
+    expect(app.named("worker_start_session").map((call) => call.args)).toEqual([
+      { recordingId: "rec-1" },
+      { recordingId: "rec-2" },
     ]);
-    expect(logs).toContain("live audio upload failed=Connection lost");
-    expect(app.commands()).not.toContain("worker_stop_session");
-    expect(app.named("worker_start_session")).toHaveLength(1);
-    expect(failures).toEqual([]);
-    expect(dictation.state).toBe("transcribing");
+    expect(audioSent(app)).toEqual(["rec-1:4", "rec-2:5"]);
+    expect(app.named("recording_stop_live")).toHaveLength(1);
   });
 
-  // The microphone's last samples go to the session and to the backup file;
-  // the session refuses them while the file write is still pending.
-  async function liveUploadFailsWhileLastSamplesAreSaved() {
+  // A Live dictation stopped while its last samples are still being sent.
+  async function liveDictationSendingItsLastSamples() {
     const env = setup(LIVE_TRANSCRIPTION_MODEL);
     const { app, mic, dictation } = env;
     await startRecording(dictation);
     mic.hear(CHUNK);
     await settle();
     app.hold("recording_append_chunk");
-    app.fail("worker_append_audio_chunk", new Error("Connection lost"));
     mic.holdStop();
-    // The stop now waits for the held write, so it is not awaited here.
+    // The stop now waits for the held chunk, so it is not awaited here.
     void dictation.toggleRecording();
     await settle();
     mic.hear(640, 2);
@@ -1965,25 +1939,21 @@ describe("dictation controller", () => {
     return env;
   }
 
-  it("finalizes a Live dictation whose upload failed only after its last samples are written", async () => {
-    const { app, failures } = await liveUploadFailsWhileLastSamplesAreSaved();
+  it("finalizes a Live dictation only after its last samples have reached the app", async () => {
+    const { app, failures } = await liveDictationSendingItsLastSamples();
     expect(app.commands()).not.toContain("worker_finalize_session_audio");
 
     app.release("recording_append_chunk");
     await settle();
 
-    const commands = app.commands();
-    expect(commands.lastIndexOf("recording_append_chunk")).toBeLessThan(
-      commands.indexOf("worker_finalize_session_audio"),
-    );
     expect(app.named("worker_finalize_session_audio").map((call) => call.args)).toEqual([
-      { sessionId: "s-1", recordingId: "rec-1", liveAudioLost: true },
+      { sessionId: "s-1", recordingId: "rec-1" },
     ]);
     expect(failures).toEqual([]);
   });
 
   it("reports a failed Live dictation whose last samples could not be saved instead of finalizing it", async () => {
-    const { app, dictation, failures } = await liveUploadFailsWhileLastSamplesAreSaved();
+    const { app, dictation, failures } = await liveDictationSendingItsLastSamples();
 
     app.reject("recording_append_chunk", new Error("Disk full"));
     await settle();
@@ -2081,9 +2051,7 @@ describe("dictation controller", () => {
     await dictation.retranscribeRecording("rec-9");
 
     expect(failures).toEqual([]);
-    expect(app.named("worker_start_session").map((call) => call.args)).toEqual([
-      { standardOnly: true },
-    ]);
+    expect(app.named("worker_start_session").map((call) => call.args)).toEqual([{}]);
     expect(app.named("worker_finalize_session_audio").map((call) => call.args)).toEqual([
       { recordingId: "rec-9", sessionId: "s-1" },
     ]);

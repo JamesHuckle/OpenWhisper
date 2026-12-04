@@ -116,35 +116,20 @@ describe("recording startup latency contracts", () => {
       calls.push({ command, bytes, headers: options?.headers });
     };
 
-    // The backup gets each captured chunk, in order, through its own queue.
-    const backupQueue = new AudioUploadQueue((recordingId, chunk) =>
-      sendAudioChunk(invoke, "recording_append_chunk", recordingId, chunk),
+    const queue = new AudioUploadQueue((recordingId, chunk) =>
+      sendAudioChunk(invoke, recordingId, chunk),
     );
-    backupQueue.attach("recording-1");
-    backupQueue.append(Uint8Array.of(1, 2, 3).buffer);
-    backupQueue.append(Uint8Array.of(4, 255).buffer);
-    // A Live session gets its chunks through its own queue.
-    const queue = new AudioUploadQueue((sessionId, buffer) =>
-      sendAudioChunk(invoke, "worker_append_audio_chunk", sessionId, buffer),
-    );
-    queue.append(Uint8Array.of(5, 6).buffer);
-    queue.attach("session-1");
-    queue.append(Uint8Array.of(7).buffer);
+    queue.append(Uint8Array.of(1, 2, 3).buffer);
+    queue.attach("recording-1");
+    queue.append(Uint8Array.of(4, 255).buffer);
 
     await settle();
     releaseFirst();
-    await backupQueue.drain();
     await queue.drain();
 
-    const backup = calls.filter((call) => call.command === "recording_append_chunk");
-    const live = calls.filter((call) => call.command === "worker_append_audio_chunk");
-    expect(backup).toEqual([
+    expect(calls).toEqual([
       { command: "recording_append_chunk", bytes: [1, 2, 3], headers: { "recording-id": "recording-1" } },
       { command: "recording_append_chunk", bytes: [4, 255], headers: { "recording-id": "recording-1" } },
-    ]);
-    expect(live).toEqual([
-      { command: "worker_append_audio_chunk", bytes: [5, 6], headers: { "session-id": "session-1" } },
-      { command: "worker_append_audio_chunk", bytes: [7], headers: { "session-id": "session-1" } },
     ]);
   });
 });
