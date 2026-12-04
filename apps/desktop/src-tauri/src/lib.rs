@@ -631,8 +631,20 @@ impl settings::SecretStore for CredentialStore {
         }
     }
 
+    fn read_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        match Self::entry()?.get_secret() {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     fn write(&self, key: &str) -> Result<(), String> {
         Self::entry()?.set_password(key).map_err(|e| e.to_string())
+    }
+
+    fn write_bytes(&self, bytes: &[u8]) -> Result<(), String> {
+        Self::entry()?.set_secret(bytes).map_err(|e| e.to_string())
     }
 
     fn delete(&self) -> Result<(), String> {

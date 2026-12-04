@@ -19,8 +19,12 @@ use std::path::Path;
 pub trait SecretStore {
     /// Returns the stored key, or `None` when nothing is stored.
     fn read(&self) -> Result<Option<String>, String>;
+    /// Returns what is stored as the store keeps it, even when it is not text.
+    fn read_bytes(&self) -> Result<Option<Vec<u8>>, String>;
     /// Stores `key`, replacing any earlier key.
     fn write(&self, key: &str) -> Result<(), String>;
+    /// Puts back what `read_bytes` returned.
+    fn write_bytes(&self, bytes: &[u8]) -> Result<(), String>;
     /// Removes the stored key. Succeeds when nothing is stored.
     fn delete(&self) -> Result<(), String>;
 }
@@ -138,18 +142,23 @@ pub fn save_change(
         // What the store holds may differ from the key in use (a key that
         // could not be read at start is still stored), so a failed save puts
         // back what the store held, and a store that cannot say is left alone.
+        // It is kept as bytes, so a stored key that is not text can be replaced.
         let stored = store
-            .read()
+            .read_bytes()
             .map_err(|e| format!("Could not save the API key securely: {e}"))?;
         settings.openai_api_key = replace_stored_key(store, &key)
             .map_err(|e| format!("Could not save the API key securely: {e}"))?;
-        previous_key = Some(stored.unwrap_or_default());
+        previous_key = Some(stored);
         settings.plain_openai_api_key.clear();
     }
     if let Err(err) = save_settings_file(path, &settings) {
         // The settings stay as they were, so the stored key must too.
         if let Some(previous) = previous_key {
-            if let Err(restore) = replace_stored_key(store, &previous) {
+            let restored = match previous {
+                Some(bytes) => store.write_bytes(&bytes),
+                None => store.delete(),
+            };
+            if let Err(restore) = restored {
                 return Err(format!(
                     "{err}; the previous API key could not be put back: {restore}"
                 ));
@@ -278,7 +287,7 @@ mod tests {
     /// A credential store in memory.
     #[derive(Default)]
     struct FakeStore {
-        key: RefCell<Option<String>>,
+        key: RefCell<Option<Vec<u8>>>,
         fail_reads: Cell<bool>,
         fail_writes: Cell<bool>,
         fail_deletes: Cell<bool>,
@@ -287,28 +296,39 @@ mod tests {
     impl FakeStore {
         fn holding(key: &str) -> Self {
             let store = Self::default();
-            *store.key.borrow_mut() = Some(key.to_string());
+            *store.key.borrow_mut() = Some(key.into());
             store
         }
 
         fn stored(&self) -> Option<String> {
-            self.key.borrow().clone()
+            let key = self.key.borrow().clone();
+            key.map(|bytes| String::from_utf8(bytes).unwrap())
         }
     }
 
     impl SecretStore for FakeStore {
         fn read(&self) -> Result<Option<String>, String> {
+            self.read_bytes()?
+                .map(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()))
+                .transpose()
+        }
+
+        fn read_bytes(&self) -> Result<Option<Vec<u8>>, String> {
             if self.fail_reads.get() {
                 return Err("store locked".into());
             }
-            Ok(self.stored())
+            Ok(self.key.borrow().clone())
         }
 
         fn write(&self, key: &str) -> Result<(), String> {
+            self.write_bytes(key.as_bytes())
+        }
+
+        fn write_bytes(&self, bytes: &[u8]) -> Result<(), String> {
             if self.fail_writes.get() {
                 return Err("store unavailable".into());
             }
-            *self.key.borrow_mut() = Some(key.to_string());
+            *self.key.borrow_mut() = Some(bytes.to_vec());
             Ok(())
         }
 
@@ -486,6 +506,36 @@ mod tests {
         assert!(save_change(&path, current, change, &store).is_err());
 
         assert_eq!(store.stored().as_deref(), Some("sk-old"));
+    }
+
+    #[test]
+    fn a_stored_key_that_is_not_text_can_be_replaced_or_deleted() {
+        for (new_key, stored) in [("sk-new", Some("sk-new")), ("", None)] {
+            let store = FakeStore::default();
+            *store.key.borrow_mut() = Some(vec![0xff]);
+            assert!(store.read().is_err());
+
+            assert_eq!(save_api_key(&store, new_key).as_deref(), Ok(new_key));
+
+            assert_eq!(store.stored().as_deref(), stored);
+        }
+    }
+
+    #[test]
+    fn a_failed_settings_write_puts_back_a_stored_key_that_is_not_text() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("blocked"), b"").unwrap();
+        let path = dir.path().join("blocked").join("settings.json");
+        let store = FakeStore::default();
+        *store.key.borrow_mut() = Some(vec![0xff]);
+        let change = SettingsChange {
+            openai_api_key: Some("sk-new".into()),
+            ..SettingsChange::default()
+        };
+
+        assert!(save_change(&path, AppSettings::default(), change, &store).is_err());
+
+        assert_eq!(*store.key.borrow(), Some(vec![0xff]));
     }
 
     #[test]
