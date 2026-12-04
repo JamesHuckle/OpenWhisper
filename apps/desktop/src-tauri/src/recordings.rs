@@ -465,6 +465,37 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// Saves the details of a recording made at `created_at_ms`.
+    fn save_details(root: &std::path::Path, id: &str, created_at_ms: u128) {
+        let (name, source, status) = (id.to_string(), "microphone".into(), "saved");
+        let metadata = new_metadata(id, name, source, "audio/wav", "audio.wav", status, 44);
+        write_recording_metadata(root, &RecordingMetadata { created_at_ms, ..metadata }).unwrap();
+    }
+
+    #[test]
+    fn pruning_counts_only_readable_recordings_and_reads_damaged_details_from_their_backup() {
+        let root = std::env::temp_dir().join(format!("openwhisper-prune-test-{}", Uuid::new_v4()));
+        for index in 1..=RECORDING_RETENTION_COUNT {
+            save_details(&root, &format!("recording-{index}"), index as u128);
+        }
+        fs::create_dir_all(root.join("unreadable")).unwrap();
+
+        prune_recordings(&root, RECORDING_RETENTION_COUNT).unwrap();
+
+        assert_eq!(fs::read_dir(&root).unwrap().count(), RECORDING_RETENTION_COUNT + 1);
+
+        save_details(&root, "oldest", 0);
+        save_details(&root, "oldest", 0);
+        fs::write(recording_metadata_path(&root, "oldest"), b"{\"id\": \"old").unwrap();
+
+        prune_recordings(&root, RECORDING_RETENTION_COUNT).unwrap();
+
+        assert!(!root.join("oldest").exists());
+        assert!(root.join("unreadable").exists());
+        assert_eq!(list_recording_metadata(&root).unwrap().len(), RECORDING_RETENTION_COUNT);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn the_menu_gets_only_the_newest_recordings_with_their_full_transcripts() {
         let root = std::env::temp_dir().join(format!("openwhisper-store-test-{}", Uuid::new_v4()));
