@@ -150,6 +150,8 @@ pub fn recording_parts_path(root: &std::path::Path, id: &str) -> PathBuf {
 
 pub fn read_recording_metadata(root: &std::path::Path, id: &str) -> Result<RecordingMetadata> {
     let path = recording_metadata_path(root, id);
+    #[cfg(test)]
+    lock(&tests::DETAILS_READS).push(path.clone());
     json_file::read_json_file(&path)?.ok_or_else(|| anyhow!("{} is missing", path.display()))
 }
 
@@ -157,20 +159,27 @@ pub fn write_recording_metadata(root: &std::path::Path, metadata: &RecordingMeta
     json_file::write_json_atomic(&recording_metadata_path(root, &metadata.id), metadata)
 }
 
-/// Lists the saved recordings, newest first. A recording still being written
-/// shows the size of its audio file so far.
-pub fn list_recording_metadata(root: &std::path::Path) -> Result<Vec<RecordingMetadata>> {
+/// The ids of the recording folders, in no order, without reading their details.
+fn recording_folder_ids(root: &std::path::Path) -> Result<Vec<String>> {
     if !root.exists() {
         return Ok(Vec::new());
     }
-    let mut recordings = Vec::new();
+    let mut ids = Vec::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
+        if entry.file_type()?.is_dir() {
+            ids.push(entry.file_name().to_string_lossy().into_owned());
         }
-        let Ok(mut metadata) = read_recording_metadata(root, &entry.file_name().to_string_lossy())
-        else {
+    }
+    Ok(ids)
+}
+
+/// Lists the saved recordings, newest first. A recording still being written
+/// shows the size of its audio file so far.
+pub fn list_recording_metadata(root: &std::path::Path) -> Result<Vec<RecordingMetadata>> {
+    let mut recordings = Vec::new();
+    for id in recording_folder_ids(root)? {
+        let Ok(mut metadata) = read_recording_metadata(root, &id) else {
             continue;
         };
         if metadata.status == "recording" {
@@ -287,7 +296,12 @@ pub fn recover_interrupted(root: &std::path::Path) -> Result<()> {
     first_error.map_or(Ok(()), Err)
 }
 
+/// Deletes every recording past the newest `keep`. Each has its own folder, so
+/// with at most `keep` folders there is nothing to delete and no details are read.
 pub fn prune_recordings(root: &std::path::Path, keep: usize) -> Result<()> {
+    if recording_folder_ids(root)?.len() <= keep {
+        return Ok(());
+    }
     for recording in list_recording_metadata(root)?.into_iter().skip(keep) {
         let path = root.join(recording.id);
         if path.starts_with(root) {
@@ -426,6 +440,9 @@ pub fn import_recording(
 mod tests {
     use super::*;
 
+    /// The path of every `metadata.json` the tests had read.
+    pub static DETAILS_READS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
     #[test]
     fn recording_store_keeps_ten_readable_wavs() {
         let root = std::env::temp_dir().join(format!("openwhisper-store-test-{}", Uuid::new_v4()));
@@ -470,6 +487,29 @@ mod tests {
         let (name, source, status) = (id.to_string(), "microphone".into(), "saved");
         let metadata = new_metadata(id, name, source, "audio/wav", "audio.wav", status, 44);
         write_recording_metadata(root, &RecordingMetadata { created_at_ms, ..metadata }).unwrap();
+    }
+
+    #[test]
+    fn pruning_reads_no_details_until_there_are_more_folders_than_it_keeps() {
+        let root = std::env::temp_dir().join(format!("openwhisper-prune-test-{}", Uuid::new_v4()));
+        let details_reads =
+            || lock(&DETAILS_READS).iter().filter(|path| path.starts_with(&root)).count();
+        for index in 1..=RECORDING_RETENTION_COUNT {
+            save_details(&root, &format!("recording-{index}"), index as u128);
+        }
+
+        prune_recordings(&root, RECORDING_RETENTION_COUNT).unwrap();
+
+        assert_eq!(details_reads(), 0);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), RECORDING_RETENTION_COUNT);
+
+        save_details(&root, "newest", 11);
+        prune_recordings(&root, RECORDING_RETENTION_COUNT).unwrap();
+
+        assert_eq!(details_reads(), RECORDING_RETENTION_COUNT + 1);
+        assert!(!root.join("recording-1").exists());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), RECORDING_RETENTION_COUNT);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

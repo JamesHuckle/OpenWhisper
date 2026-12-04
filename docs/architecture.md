@@ -31,7 +31,8 @@ WhisperFlow is split into two runtime layers, in one process:
      transcribed (`RecordingStore.reserve`), which goes at the next cleanup
      once done. Cleanup runs when an import or a status change is saved,
      never when a capture begins, so the microphone starts without reading
-     every recording's details; at ten folders or fewer it reads none.
+     every recording's details; at ten folders or fewer, on either platform,
+     it reads none.
    - debug log: `src-tauri/src/debug_log.rs` hands each line to Tauri's log
      plugin (`start_log` in `lib.rs`), which writes it to stderr and to
      `openwhisper.log` in the app log folder (release builds on Windows have
