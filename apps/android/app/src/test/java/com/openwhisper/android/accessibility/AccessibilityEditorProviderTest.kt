@@ -1,0 +1,65 @@
+package com.openwhisper.android.accessibility
+
+import android.view.accessibility.AccessibilityNodeInfo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class AccessibilityEditorProviderTest {
+    private val fetchedWindows = mutableListOf<String>()
+
+    @Test
+    fun usesTheFocusedFieldWithoutFetchingAnyWindow() {
+        val focused = TestNode("focused", isEditor = true)
+
+        assertEquals("focused", findEditor(focused, TestNode("window", isEditor = true)))
+        assertEquals(emptyList<String>(), fetchedWindows)
+    }
+
+    @Test
+    fun picksTheFirstWindowWithAnEditorWhenTheFocusedNodeIsNotOne() {
+        val first = TestNode("first", listOf(TestNode("first editor", isEditor = true)))
+        val second = TestNode("second", listOf(TestNode("second editor", isEditor = true)))
+
+        assertEquals("first editor", findEditor(TestNode("not an editor"), first, second))
+    }
+
+    @Test
+    fun findsAnEditorInALaterWindow() {
+        val first = TestNode("first", listOf(TestNode("toolbar")))
+        val second = TestNode("second", listOf(TestNode("second editor", isEditor = true)))
+
+        assertEquals("second editor", findEditor(null, first, second))
+        assertEquals(listOf("first", "second"), fetchedWindows)
+    }
+
+    @Test
+    fun limitsTheSearchOfEachWindowSeparately() {
+        val editor = TestNode("editor", isEditor = true)
+        val rows = List(1_998) { TestNode("row") }
+        val editorIsNode2000 = TestNode("window", rows + editor)
+        val editorIsNode2001 = TestNode("window", rows + TestNode("row") + editor)
+
+        assertNull(findEditor(null, editorIsNode2001))
+        assertEquals("editor", findEditor(null, editorIsNode2001, editorIsNode2000))
+    }
+
+    /** The text of the editor found, fetching each of [windowRoots] as the service does. */
+    private fun findEditor(focused: TestNode?, vararg windowRoots: TestNode): String? =
+        AccessibilityEditorProvider(
+            windowRoots = { windowRoots.asSequence().onEach { fetchedWindows += it.text }.toList() },
+        ).focusedEditor(focused)?.snapshot()?.text
+
+    private class TestNode(
+        private val name: String,
+        private val children: List<TestNode> = emptyList(),
+        private val isEditor: Boolean = false,
+    ) : AccessibilityNodeInfo() {
+        override fun isEnabled() = true
+        override fun isFocused() = isEditor
+        override fun isEditable() = isEditor
+        override fun getText() = name
+        override fun getChildCount() = children.size
+        override fun getChild(index: Int) = children[index]
+    }
+}
