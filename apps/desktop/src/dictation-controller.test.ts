@@ -1169,6 +1169,65 @@ describe("dictation controller", () => {
     expect(mic.capture.isActive()).toBe(true);
   });
 
+  describe("a session error still being handled when its dictation is cancelled", () => {
+    // The next dictation is delivered while the old error's handling is stuck,
+    // and neither that handling nor a late event of the old session changes it.
+    async function deliversTheNextDictation(
+      { app, mic, dictation, states, failures, pill }: ReturnType<typeof setup>,
+      unstick: () => void,
+    ) {
+      const failing = dictation.receiveSessionEvent(sessionEvent({ type: "error", text: "OpenAI is unreachable" }));
+      await settle();
+      await dictation.cancelTranscription();
+      // Only the first dictation's save or microphone stop stays stuck.
+      app.stopHolding("recording_finish");
+      mic.capture.stop = async () => undefined;
+      app.answers.recording_begin = "rec-2";
+      app.answers.worker_start_session = { session_id: "s-2" };
+      await startRecording(dictation);
+      await dictation.toggleRecording();
+
+      void dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Old words" }));
+      void dictation.receiveSessionEvent({ session_id: "s-2", event: { type: "final", text: "New words" } });
+      await settle();
+
+      const delivered = () => {
+        expect(app.named("recording_finish").map((call) => call.args)).toContainEqual(
+          { recordingId: "rec-2", status: "complete", transcript: "New words", error: "" },
+        );
+        expect(app.named("recording_finish")).toHaveLength(2);
+        expect(app.named("insert_final_text").map((call) => call.args)).toEqual([{ text: "New words" }]);
+        expect(pill.shown).toEqual([{ text: "New words", final: true }]);
+        expect(dictation.state).toBe("idle");
+        expect(failures).toEqual([]);
+      };
+      delivered();
+      const statesBefore = [...states];
+      unstick();
+      await failing;
+      await settle();
+      delivered();
+      expect(states).toEqual(statesBefore);
+    }
+
+    it("delivers the next dictation while the failure is still being saved", async () => {
+      const test = setup();
+      await startRecording(test.dictation);
+      await test.dictation.toggleRecording();
+      test.app.hold("recording_finish");
+
+      await deliversTheNextDictation(test, () => test.app.release("recording_finish"));
+    });
+
+    it("delivers the next dictation while the microphone's stop never ends", async () => {
+      const test = setup();
+      await startRecording(test.dictation);
+      test.mic.holdStop();
+
+      await deliversTheNextDictation(test, test.mic.finishStop);
+    });
+  });
+
   it("leaves the next recording alone when cancelled while a failed startup's failure is saved", async () => {
     const { app, mic, dictation, failures } = setup();
     app.hold("worker_start_session");

@@ -98,6 +98,7 @@ export function createDictationController(deps: DictationDeps) {
   // late failure is only logged; it never stops, fails or resets the
   // recording that is current now.
   let operationId = 0;
+  // Settles once the current session's events so far are handled.
   let sessionEventTail: Promise<void> = Promise.resolve();
   let liveTranscript = "";
   let streamTextToTarget = false;
@@ -661,6 +662,9 @@ export function createDictationController(deps: DictationDeps) {
     // A stop still stuck here is never taken for the next recording's.
     captureStopping = null;
     currentSessionId = null;
+    // The next session's events never wait for one of this session's, such as
+    // a cancelled dictation's failure still being saved.
+    sessionEventTail = Promise.resolve();
     captureAudio = newCaptureAudio();
     liveTranscript = "";
     deps.clearTranscript();
@@ -670,7 +674,8 @@ export function createDictationController(deps: DictationDeps) {
 
   // -------------------------------------------------------------------------
   // Session events: the app pushes live text, warnings and the result as
-  // they happen. They are handled one at a time, in the order they arrive.
+  // they happen. A session's events are handled one at a time, in the order
+  // they arrive.
   // -------------------------------------------------------------------------
   function queueSessionWork(work: () => Promise<void>): Promise<void> {
     sessionEventTail = sessionEventTail.then(work).catch((error) => {
