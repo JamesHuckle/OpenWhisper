@@ -730,13 +730,29 @@ describe("settings the page shows", () => {
     return settled();
   }
 
-  function saveKey(key: string) {
+  function typeKey(key: string) {
     field("menu-key-input").dispatchEvent(new Event("beforeinput"));
     field("menu-key-input").value = key;
     field("menu-key-input").dispatchEvent(new Event("input"));
+  }
+
+  function leaveKeyBox() {
     field("menu-key-input").dispatchEvent(new Event("blur"));
     return settled();
   }
+
+  function saveKey(key: string) {
+    typeKey(key);
+    return leaveKeyBox();
+  }
+
+  function switchHoldToTalk() {
+    field("menu-hold-to-talk-toggle").dispatchEvent(new Event("change"));
+    return settled();
+  }
+
+  const savedKeys = () =>
+    commandCalls("app_save_settings").flatMap(([, { change }]) => ("openaiApiKey" in change ? [change.openaiApiKey] : []));
 
   beforeEach(() => {
     holdTranscription = false;
@@ -834,6 +850,29 @@ describe("settings the page shows", () => {
     expect([bubbleShown(), layouts()]).toEqual([true, [PILL_WITH_BUBBLE, PILL, PILL_WITH_BUBBLE]]);
   });
 
+  it("shows the stored key's preview in an untouched key box after another setting saves or fails to", async () => {
+    await loadPage();
+
+    await switchHoldToTalk();
+    expect(field("menu-key-input").value).toBe("sk-...abcd");
+    answerWith({ app_save_settings: refuse("Disk is full") });
+    await switchHoldToTalk();
+    await leaveKeyBox();
+    expect([field("menu-key-input").value, savedKeys()]).toEqual(["sk-...abcd", []]);
+  });
+
+  it("keeps a typed key whose save fails, saves it on leaving the box again, then shows its preview", async () => {
+    await loadPage();
+    answerWith({ app_save_settings: refuse("Credential store is locked") });
+    await saveKey("sk-typed");
+    expect(field("menu-key-input").value).toBe("sk-typed");
+
+    answerWith({});
+    await leaveKeyBox();
+    await leaveKeyBox();
+    expect([field("menu-key-input").value, savedKeys()]).toEqual(["sk-...abcd", ["sk-typed", "sk-typed"]]);
+  });
+
   it("sends one layout each time the idle pill is hidden or shown, and none for other settings", async () => {
     await loadPage();
 
@@ -842,8 +881,7 @@ describe("settings the page shows", () => {
     await switchIdlePill(true);
     expect(layouts()).toEqual([PILL, { ...PILL, visible: false }, PILL]);
 
-    field("menu-hold-to-talk-toggle").dispatchEvent(new Event("change"));
-    await settled();
+    await switchHoldToTalk();
     expect([commandCalls("app_save_settings").length, layouts().length]).toEqual([3, 3]);
   });
 
@@ -856,8 +894,7 @@ describe("settings the page shows", () => {
     answerWith({});
     invoke.mockClear();
 
-    field("menu-hold-to-talk-toggle").dispatchEvent(new Event("change"));
-    await settled();
+    await switchHoldToTalk();
     expect(layouts()).toEqual([PILL]);
   });
 
