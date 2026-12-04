@@ -17,7 +17,7 @@
 //! This file needs no Tauri, so its tests run in the `core` crate.
 
 use crate::audio_rules::{
-    echoes_prompt, no_speech_reason, no_speech_reason_from_counters, pcm_peak, rules,
+    echoes_prompt, no_speech_reason, no_speech_reason_from_counters, pcm_is_silent, rules,
 };
 use crate::log_line;
 use crate::models::{default_transcription_model, live_transcription_model, refine_model};
@@ -127,10 +127,11 @@ struct LiveStream {
     connection_bytes: u64,
     /// The text of earlier connections, in order.
     segments: Vec<String>,
-    /// Counters over all the audio, for the no-speech check at the end. The
-    /// recording saves the audio, so no copy is kept here.
+    /// The size of all the audio, and whether it is silent so far, for the
+    /// no-speech check at the end. The recording saves the audio, so no copy
+    /// is kept here.
     audio_bytes: u64,
-    peak: i32,
+    silent: bool,
 }
 
 impl LiveStream {
@@ -157,7 +158,7 @@ impl LiveStream {
             .map_err(|_| "Realtime audio send timed out")??;
         self.connection_bytes += bytes;
         self.audio_bytes += bytes;
-        self.peak = self.peak.max(pcm_peak(chunk));
+        self.silent = self.silent && pcm_is_silent(chunk);
         Ok(())
     }
 
@@ -365,7 +366,7 @@ impl Sessions {
             connection_bytes: 0,
             segments: Vec::new(),
             audio_bytes: 0,
-            peak: 0,
+            silent: true,
         };
         let cancel = session.cancel.clone();
         Some(tokio::spawn(async move {
@@ -575,7 +576,7 @@ impl Sessions {
         if stream.segments.is_empty() {
             if let Some(reason) = no_speech_reason_from_counters(
                 stream.audio_bytes,
-                stream.peak,
+                stream.silent,
                 MICROPHONE_SAMPLE_RATE,
             ) {
                 return Err(NoTranscript::NoAudio(reason));

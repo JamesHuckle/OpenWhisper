@@ -137,20 +137,6 @@ pub fn wav_bytes(pcm: &[u8], channels: u16, sample_width: u16, sample_rate: u32)
     wav
 }
 
-/// Reads until `buffer` is full or the source ends; returns the bytes read.
-pub fn read_up_to(source: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
-    let mut filled = 0;
-    while filled < buffer.len() {
-        match source.read(&mut buffer[filled..]) {
-            Ok(0) => break,
-            Ok(count) => filled += count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(filled)
-}
-
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }

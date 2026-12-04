@@ -95,9 +95,9 @@ WhisperFlow is split into two runtime layers, in one process:
    so a slow disk never holds up Live text. Audio captured before the
    websocket opens waits in the queue and is sent first. A recording cancelled
    before then streams none of it (`recording_stop_live`). The session only
-   counts the bytes it sent and their loudest sample, to tell silence or a
-   quick tap from speech at the end. A Live session moves to a new connection
-   every 25 minutes of audio and joins the text.
+   counts the bytes it sent and notes whether they are all silent, to tell
+   silence or a quick tap from speech at the end. A Live session moves to a
+   new connection every 25 minutes of audio and joins the text.
 4. The session pushes transcript updates and the final text as events.
 5. The shell finalizes the transcription (`worker_finalize_session_audio`,
    given the recording's id) as the session's own mode needs. A recording

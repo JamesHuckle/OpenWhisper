@@ -5,7 +5,7 @@
 //!
 //! This file needs no Tauri, so its tests run in the `core` crate.
 
-use crate::wav_file::{read_up_to, read_wav_format};
+use crate::wav_file::read_wav_format;
 use serde::Deserialize;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
@@ -15,7 +15,8 @@ use std::sync::OnceLock;
 const SHARED_AUDIO_RULES_JSON: &str =
     include_str!("../../../../packages/protocol/audio-rules.json");
 
-/// How much PCM the silence check scans at a time.
+/// How much of a saved recording the silence check reads at a time: whole
+/// 16-bit samples.
 const PCM_SCAN_BYTES: usize = 1024 * 1024;
 /// How much of the text before it a long recording's next part is prompted with.
 pub const PREVIOUS_PART_CHARS: usize = 1200;
@@ -52,34 +53,28 @@ pub fn max_upload_bytes() -> u64 {
     rules().max_upload_bytes
 }
 
-/// The loudest 16-bit little-endian sample in `block` (0 when it has none).
-pub fn pcm_peak(block: &[u8]) -> i32 {
-    block
-        .chunks_exact(2)
-        .map(|sample| i32::from(i16::from_le_bytes([sample[0], sample[1]])).abs())
-        .max()
-        .unwrap_or(0)
-}
-
-/// True when the 16-bit samples in `pcm` never reach the silence level. The
-/// scan stops at the first block that does.
+/// True when the 16-bit little-endian samples in `pcm` never reach the
+/// silence level. The scan stops at the first sample that does.
 ///
 /// The same check decides whether a whole recording is a muted microphone
 /// and whether one part of a long recording is worth uploading.
 pub fn pcm_is_silent(pcm: &[u8]) -> bool {
-    pcm.chunks(PCM_SCAN_BYTES)
-        .all(|block| pcm_peak(block) < rules().silent_pcm_peak)
+    let level = rules().silent_pcm_peak;
+    pcm.chunks_exact(2)
+        .all(|sample| i32::from(i16::from_le_bytes([sample[0], sample[1]])).abs() < level)
 }
 
 /// [`pcm_is_silent`] for audio read from `source`, one block at a time.
 fn pcm_source_is_silent(source: &mut impl Read) -> io::Result<bool> {
-    let mut block = vec![0_u8; PCM_SCAN_BYTES];
+    let mut block = Vec::with_capacity(PCM_SCAN_BYTES);
     loop {
-        let filled = read_up_to(source, &mut block)?;
-        if !pcm_is_silent(&block[..filled]) {
+        block.clear();
+        let mut next_block = source.by_ref().take(PCM_SCAN_BYTES as u64);
+        next_block.read_to_end(&mut block)?;
+        if !pcm_is_silent(&block) {
             return Ok(false);
         }
-        if filled < block.len() {
+        if block.len() < PCM_SCAN_BYTES {
             return Ok(true);
         }
     }
@@ -140,12 +135,12 @@ fn too_short(seconds: f64) -> Option<String> {
     (seconds < rules().min_speech_seconds).then(|| format!("too_short={seconds:.2}s"))
 }
 
-/// Why raw 16-bit mono PCM of `size` bytes at `rate` Hz, whose loudest sample
-/// is `peak`, holds no speech, or None. Live sessions count their appended
-/// chunks this way instead of keeping them.
-pub fn no_speech_reason_from_counters(size: u64, peak: i32, rate: u32) -> Option<String> {
+/// Why raw 16-bit mono PCM of `size` bytes at `rate` Hz, `silent` when
+/// [`pcm_is_silent`] for all of it, holds no speech, or None. Live sessions
+/// check their chunks this way instead of keeping them.
+pub fn no_speech_reason_from_counters(size: u64, silent: bool, rate: u32) -> Option<String> {
     let seconds = size as f64 / (f64::from(rate) * 2.0);
-    too_short(seconds).or_else(|| (peak < rules().silent_pcm_peak).then(|| "silent".to_string()))
+    too_short(seconds).or_else(|| silent.then(|| "silent".to_string()))
 }
 
 /// Why a saved 16-bit PCM WAV holds no speech, or None.
@@ -240,9 +235,10 @@ mod tests {
             file.seek(SeekFrom::Start(format.data_offset)).unwrap();
             let mut pcm = vec![0; format.data_bytes as usize];
             file.read_exact(&mut pcm).unwrap();
-            // A Live session counts its chunks instead of keeping them.
-            let peak = pcm.chunks(4_800).map(pcm_peak).max().unwrap_or(0);
-            let reason = no_speech_reason_from_counters(pcm.len() as u64, peak, format.sample_rate);
+            // A Live session checks its chunks instead of keeping them.
+            let silent = pcm.chunks(4_800).all(pcm_is_silent);
+            let reason =
+                no_speech_reason_from_counters(pcm.len() as u64, silent, format.sample_rate);
             assert_eq!(
                 expected_answer(reason),
                 case["expected"],
@@ -276,13 +272,6 @@ mod tests {
             no_speech_reason(Path::new("missing.wav"), "audio/wav"),
             None
         );
-    }
-
-    #[test]
-    fn the_loudest_sample_counts_either_sign() {
-        assert_eq!(pcm_peak(&[]), 0);
-        assert_eq!(pcm_peak(&(-32768_i16).to_le_bytes()), 32768);
-        assert_eq!(pcm_peak(&[0x10, 0x00, 0x05]), 16);
     }
 
     #[test]
