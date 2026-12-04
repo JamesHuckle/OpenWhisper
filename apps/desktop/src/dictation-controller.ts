@@ -85,7 +85,14 @@ export function createDictationController(deps: DictationDeps) {
 
   // One microphone capture's audio on its way to its WAV file.
   function newCaptureAudio() {
+    let markCancelled = () => undefined as void;
+    const cancelled = new Promise<void>((resolve) => {
+      markCancelled = resolve;
+    });
     return {
+      // Settles once markCancelled is called, as a cancel takes the capture over.
+      cancelled,
+      markCancelled,
       // Writes each chunk to the WAV file, once it has opened.
       wav: newAudioQueue("recording_append_chunk"),
       // A cancel's microphone stop, waiting for the last samples.
@@ -359,7 +366,12 @@ export function createDictationController(deps: DictationDeps) {
       pasteTarget.catch(() => undefined);
       // Capture is deliberately attached before the backup file, the session
       // or any network startup. Its opening chunks wait until those are ready.
-      await capture.start((chunk) => queueAudioChunk(audio, chunk));
+      // A cancel ends the wait, so a microphone that never opens or stops holds
+      // up neither the next recording's backup file nor runOnceIdle's task.
+      await Promise.race([
+        capture.start((chunk) => queueAudioChunk(audio, chunk)),
+        audio.cancelled,
+      ]);
       // Cancelled while the microphone was opening: the pill and the meter may
       // now be a newer recording's. Only the backup is left to save, below.
       if (op === operationId) {
@@ -370,7 +382,9 @@ export function createDictationController(deps: DictationDeps) {
         // A hold shortcut may be released, or a toggle shortcut may be pressed
         // again, while microphone permission/capture is still starting. From
         // here on the shortcut handlers stop the recording themselves.
-        if ((holdStart && !pressToTalkHeld) || toggleStart?.stopRequested) await stopRecording();
+        if ((holdStart && !pressToTalkHeld) || toggleStart?.stopRequested) {
+          await Promise.race([stopRecording(), audio.cancelled]);
+        }
       }
 
       // The backup opens while the paste target is still being locked.
@@ -554,6 +568,7 @@ export function createDictationController(deps: DictationDeps) {
       captureStopping ?? stopCapture(),
       new Promise<void>((resolve) => setTimeout(resolve, CANCEL_STOP_LIMIT_MS)),
     ]);
+    audio.markCancelled();
     const sessionId = currentSessionId;
     // The session stops being this recording's at once, so a result that
     // arrives while it stops is not pasted or copied.

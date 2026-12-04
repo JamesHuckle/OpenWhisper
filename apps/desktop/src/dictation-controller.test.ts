@@ -680,15 +680,27 @@ describe("dictation controller", () => {
       expect(app.commands()).not.toContain("worker_start_session");
     });
 
+    it("runs an idle task and opens the next recording while the microphone still never opens", async () => {
+      const { app, dictation } = await cancelledWhileOpening();
+      await dictation.runOnceIdle(async () => undefined);
+
+      app.answers.recording_begin = "rec-2";
+      await startRecording(dictation);
+
+      expect(dictation.currentRecordingId).toBe("rec-2");
+      expect(app.named("worker_start_session")).toHaveLength(1);
+      expect(app.named("recording_finish").map((call) => call.args)).toEqual([CANCELLED]);
+    });
+
     it("leaves a newer recording running", async () => {
       const { app, mic, dictation, states, meter, micOpens, start } = await cancelledWhileOpening();
+      app.answers.recording_begin = "rec-2";
       const newer = dictation.toggleRecording();
       await settle();
       mic.hear(CHUNK, 9);
 
       micOpens();
       await start;
-      app.answers.recording_begin = "rec-2";
       await newer;
       await settle();
 
@@ -1831,6 +1843,24 @@ describe("dictation controller", () => {
     const saved = app.named("recording_append_chunk").at(-1)!;
     expect(saved.headers).toEqual({ "recording-id": "rec-2" });
     expect(bytesSent(saved)).toEqual(Array(50).fill(4));
+  });
+
+  it("opens the next recording after cancelling a hold released while the microphone opened, whose stop never ends", async () => {
+    const { app, mic, dictation } = setup();
+    const micOpens = mic.holdNextStart();
+    void dictation.pressToTalkStart();
+    await settle();
+    await dictation.pressToTalkStop();
+    mic.holdStop();
+    micOpens();
+    await settle();
+    expect(dictation.state).toBe("transcribing");
+    await dictation.cancelTranscription();
+
+    app.answers.recording_begin = "rec-2";
+    await startRecording(dictation);
+
+    expect(dictation.currentRecordingId).toBe("rec-2");
   });
 
   it("still cancels a recording, and closes its microphone, when the microphone cannot stop", async () => {
