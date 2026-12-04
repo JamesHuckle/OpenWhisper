@@ -87,6 +87,11 @@ export function createDictationController(deps: DictationDeps) {
       wav: new AudioUploadQueue((id, chunk) => sendAudioChunk(invoke, id, chunk)),
       // A cancel's microphone stop, waiting for the last samples.
       stopAtCancel: null as Promise<void> | null,
+      // True until the WAV file has opened and, if the start was cancelled
+      // meanwhile, its audio is saved; or until the start fails.
+      backupOpening: false,
+      // Set when the WAV file could not open or take all of the audio.
+      saveFailed: false,
     };
   }
 
@@ -243,6 +248,20 @@ export function createDictationController(deps: DictationDeps) {
     });
   }
 
+  // Waits until a capture's audio so far is in its recording's WAV file. A
+  // failure is logged and noted for a cancel's message; the caller carries on.
+  async function saveAudio(audio: typeof captureAudio, recordingId: string | null) {
+    try {
+      await audio.wav.drain();
+      // The app answers each chunk as it queues it for the file, so only this
+      // reports a failed write.
+      if (recordingId) await invoke("recording_wait_until_saved", { recordingId });
+    } catch (error) {
+      audio.saveFailed = true;
+      log(`recording append failed=${errorMessage(error)}`);
+    }
+  }
+
   // Writes a recording's final metadata; true once it is written. A failure
   // is only logged, and the recordings list is refreshed either way.
   async function finishRecording(recordingId: string, status: string, transcript: string, error: string) {
@@ -279,7 +298,7 @@ export function createDictationController(deps: DictationDeps) {
     await stopCapture();
     if (!current()) return;
     // A failed write never replaces the failure being reported.
-    await captureAudio.wav.drain().catch(() => undefined);
+    await saveAudio(captureAudio, currentRecordingId);
     if (!current()) return;
     const message = errorMessage(error);
     const recordingId = currentRecordingId;
@@ -332,8 +351,12 @@ export function createDictationController(deps: DictationDeps) {
       // Settles only after the earlier start's, so a start that fails before
       // opening its file never lets the next one open before an older one.
       backupOpened = new Promise((resolve) => {
-        markBackupOpened = () => resolve(earlierBackupOpened);
+        markBackupOpened = () => {
+          audio.backupOpening = false;
+          resolve(earlierBackupOpened);
+        };
       });
+      audio.backupOpening = true;
 
       // The microphone starts first, so words said right after the shortcut
       // are kept. The paste target is locked at once, alongside it; its
@@ -368,6 +391,9 @@ export function createDictationController(deps: DictationDeps) {
       const backupId = (await invoke("recording_begin", {
         name: `Recording ${new Date().toLocaleString()}`,
         live,
+      }).catch((error) => {
+        audio.saveFailed = true;
+        throw error;
       })) as string;
       try {
         if (op !== operationId) {
@@ -376,9 +402,7 @@ export function createDictationController(deps: DictationDeps) {
           // cancelled recording neither waits for nor reports the paste target.
           await audio.stopAtCancel;
           audio.wav.attach(backupId);
-          await audio.wav.drain().catch((error) => {
-            log(`recording append failed=${errorMessage(error)}`);
-          });
+          await saveAudio(audio, backupId);
           await finishRecording(backupId, "cancelled", "", "Cancelled by user");
           return;
         }
@@ -528,10 +552,28 @@ export function createDictationController(deps: DictationDeps) {
     await audio.stopAtCancel;
     // Capture has stopped; let its last pieces reach the backup before closing
     // it. A failed write still lets the cancel finish.
-    await audio.wav.drain().catch(() => undefined);
+    await saveAudio(audio, currentRecordingId);
     await finishCurrentRecording("cancelled", "", "Cancelled by user");
     endSession();
-    deps.showToast("Transcription cancelled. Raw audio is still saved.", 4000);
+    if (audio.backupOpening) {
+      deps.showToast("Transcription cancelled. Its audio is still being saved.", 4000);
+      // A newer dictation may run by then, so this names the cancelled one.
+      void backupOpened.then(() => {
+        deps.showToast(
+          audio.saveFailed
+            ? "The cancelled dictation's audio could not all be saved."
+            : "The cancelled dictation's audio is saved.",
+          4000,
+        );
+      });
+      return;
+    }
+    deps.showToast(
+      audio.saveFailed
+        ? "Transcription cancelled. Its audio could not all be saved."
+        : "Transcription cancelled. Raw audio is still saved.",
+      4000,
+    );
   }
 
   // -------------------------------------------------------------------------

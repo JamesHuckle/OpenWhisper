@@ -93,7 +93,9 @@ WhisperFlow is split into two runtime layers, in one process:
    Each chunk is queued for the file and, in a Live recording, for its session
    (`append_audio` in `src-tauri/src/recordings.rs`). A thread per recording
    writes the file and a task per session streams to the Realtime websocket,
-   so a slow disk never holds up Live text. Audio captured before the
+   so a slow disk never holds up Live text. A failed write is reported when
+   the recording is finalized, or by `recording_wait_until_saved`, which a
+   cancel asks before it says whether the audio is saved. Audio captured before the
    websocket opens waits in the queue and is sent first. A recording cancelled
    before then streams none of it (`recording_stop_live`). The session only
    counts the bytes it sent and notes whether they are all silent, to tell

@@ -544,10 +544,11 @@ describe("dictation controller", () => {
 
     await dictation.cancelTranscription();
     expect(dictation.state).toBe("idle");
-    expect(toasts).toContain("Transcription cancelled. Raw audio is still saved.");
+    expect(toasts).toEqual(["Transcription cancelled. Its audio is still being saved."]);
 
     app.release("recording_begin");
     await settle();
+    expect(toasts.slice(1)).toEqual(["The cancelled dictation's audio is saved."]);
     const saved = app.named("recording_append_chunk");
     expect(saved).toHaveLength(1);
     expect(saved[0].headers).toEqual({ "recording-id": "rec-1" });
@@ -556,6 +557,32 @@ describe("dictation controller", () => {
       { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" },
     ]);
     expect(app.commands()).not.toContain("worker_start_session");
+  });
+
+  it.each([
+    ["opened", "recording_begin"],
+    ["sent its audio", "recording_append_chunk"],
+    ["written", "recording_wait_until_saved"],
+  ])("warns when a backup still opening at the cancel could not be %s", async (_step, command) => {
+    const { app, mic, dictation, failures, toasts } = setup();
+    app.hold("recording_begin");
+    void dictation.toggleRecording();
+    await settle();
+    mic.hear(100, 7);
+    await dictation.cancelTranscription();
+    expect(toasts).toEqual(["Transcription cancelled. Its audio is still being saved."]);
+
+    if (command === "recording_begin") {
+      app.reject(command, new Error("Disk full"));
+    } else {
+      app.fail(command, new Error("Disk full"));
+      app.release("recording_begin");
+    }
+    await settle();
+
+    expect(toasts.slice(1)).toEqual(["The cancelled dictation's audio could not all be saved."]);
+    expect(failures).toEqual([]);
+    expect(dictation.state).toBe("idle");
   });
 
   it("runs an idle task only once a cancelled start's backup has saved its audio and closed", async () => {
@@ -1432,9 +1459,13 @@ describe("dictation controller", () => {
     expect(dictation.state).toBe("idle");
   });
 
-  it("still cancels a recording whose backup could not be written", async () => {
+  // The app queues each chunk and reports a failed write only when asked.
+  it.each([
+    "recording_append_chunk",
+    "recording_wait_until_saved",
+  ])("still cancels a recording whose backup could not be written (%s fails)", async (command) => {
     const { app, mic, dictation, failures, toasts } = setup();
-    app.fail("recording_append_chunk", new Error("Disk full"));
+    app.fail(command, new Error("Disk full"));
     await startRecording(dictation);
     mic.hear(CHUNK);
 
@@ -1445,8 +1476,42 @@ describe("dictation controller", () => {
       { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" },
     ]);
     expect(failures).toEqual([]);
-    expect(toasts).toEqual(["Transcription cancelled. Raw audio is still saved."]);
+    expect(toasts).toEqual(["Transcription cancelled. Its audio could not all be saved."]);
     expect(dictation.state).toBe("idle");
+  });
+
+  it("says the audio is saved when a cancelled recording's backup was written", async () => {
+    const { app, mic, dictation, toasts } = setup();
+    await startRecording(dictation);
+    mic.hear(CHUNK);
+
+    await dictation.cancelTranscription();
+
+    expect(toasts).toEqual(["Transcription cancelled. Raw audio is still saved."]);
+    // Asked while the file is open: the app has no failure to report once it is closed.
+    const commands = app.commands();
+    expect(commands.indexOf("recording_wait_until_saved")).toBeGreaterThan(
+      commands.indexOf("recording_append_chunk"),
+    );
+    expect(commands.indexOf("recording_wait_until_saved")).toBeLessThan(
+      commands.indexOf("recording_finish"),
+    );
+  });
+
+  it("warns when cancelled while a dictation whose backup could not be written is failing", async () => {
+    const { app, mic, dictation, toasts } = setup();
+    app.fail("recording_wait_until_saved", new Error("Disk full"));
+    app.fail("worker_finalize_session_audio", new Error("Disk full"));
+    app.hold("recording_finish");
+    await startRecording(dictation);
+    mic.hear(CHUNK);
+    void dictation.toggleRecording();
+    await settle();
+    expect(app.named("recording_finish")).toHaveLength(1);
+
+    await dictation.cancelTranscription();
+
+    expect(toasts).toEqual(["Transcription cancelled. Its audio could not all be saved."]);
   });
 
   it("reports the session error, not the failed backup write, when a failed dictation's last audio cannot be saved", async () => {

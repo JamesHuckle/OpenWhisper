@@ -218,6 +218,16 @@ fn recording_append_chunk(
     append_audio(&state.recordings, recording_id, chunk)
 }
 
+/// Waits until an open recording's audio so far is in its file. Fails if any
+/// of it could not be written.
+#[tauri::command(async)]
+fn recording_wait_until_saved(
+    state: State<'_, Arc<AppState>>,
+    recording_id: String,
+) -> Result<(), String> {
+    wait_until_saved(&state.recordings, &recording_id)
+}
+
 /// Streams no more of a recording that was cancelled or failed while its Live
 /// session was still opening.
 #[tauri::command(async)]
@@ -923,6 +933,7 @@ pub fn run() {
             worker_finalize_session_audio,
             recording_begin,
             recording_append_chunk,
+            recording_wait_until_saved,
             recording_stop_live,
             recording_import,
             recording_finish,
