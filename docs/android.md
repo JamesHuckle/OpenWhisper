@@ -247,8 +247,9 @@ permitted by the platform.
 Updates use the same `com.openwhisper.android` package and persistent signing
 key, so Android performs an in-place upgrade. Shared preferences, the Android
 Keystore entry, and the encrypted OpenAI API key remain untouched. Never change
-the application ID or release key. The release workflow sets `versionCode`
-from the version (0.2.28 is 2028), so it grows with every release.
+the application ID or release key. Gradle takes `versionName`
+from `apps/desktop/src-tauri/tauri.conf.json` and works out `versionCode` from it
+(0.2.28 is 2028), so it grows with every release.
 
 The original 0.1.0 build predates this updater and cannot be made to display a
 remote prompt retroactively. Those users need to install 0.2.0 manually once;

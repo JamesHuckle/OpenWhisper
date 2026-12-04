@@ -24,13 +24,11 @@ if (-not (Test-Path -LiteralPath $env:OPENWHISPER_ANDROID_KEYSTORE)) {
 # Gradle would resolve a relative path from apps\android\app, not from here.
 $env:OPENWHISPER_ANDROID_KEYSTORE = (Resolve-Path -LiteralPath $env:OPENWHISPER_ANDROID_KEYSTORE).Path
 
-$gradleFile = Join-Path $androidProject "app\build.gradle.kts"
-$gradleText = Get-Content -LiteralPath $gradleFile -Raw
-$versionMatch = [regex]::Match($gradleText, 'versionName\s*=\s*"([^"]+)"')
-if (-not $versionMatch.Success) {
-  throw "Unable to read Android versionName from $gradleFile"
-}
-$version = $versionMatch.Groups[1].Value
+$tauriConfig = Get-Content (Join-Path $repoRoot "apps/desktop/src-tauri/tauri.conf.json") -Raw | ConvertFrom-Json
+$version = [string]$tauriConfig.version
+# The number androidVersionCode in scripts/release.mjs puts in the update feed.
+$major, $minor, $patch = [int[]]$version.Split(".")
+$versionCode = $major * 1000000 + $minor * 1000 + $patch
 
 Write-Host "==> Building and linting Android release"
 & "$PSScriptRoot/android.ps1" --stop | Out-Null
@@ -108,7 +106,7 @@ $packageLine = $badging | Where-Object { $_ -like "package: name=*" } | Select-O
 if ($packageLine -notmatch "name='com\.openwhisper\.android'") {
   throw "Unexpected Android package identity: $packageLine"
 }
-if ($packageLine -notmatch "versionName='$([regex]::Escape($version))'") {
+if ($packageLine -notmatch " versionCode='$versionCode' versionName='$([regex]::Escape($version))'") {
   throw "Unexpected Android version: $packageLine"
 }
 if ($badging -contains "application-debuggable") {

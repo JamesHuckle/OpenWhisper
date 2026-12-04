@@ -22,10 +22,11 @@ Windows PC, a Linux VM and an agent's worktree all release the same way.
    commit, so users only ever get code that is on `main`.
 
 The workflow sets the version (the last release tag + 1) in its own copy of the
-code, so commits never change the version files. To start a new minor or major
-version, raise the version once in a normal commit:
-`node scripts/release.mjs set-version 0.3.0` writes it into every desktop and
-Android version file.
+code, so commits never change it. To start a new minor or major version, raise
+the version once in a normal commit: `node scripts/release.mjs set-version 0.3.0`
+writes it into `apps/desktop/src-tauri/tauri.conf.json`, the only place it is
+set. The Windows and Android builds both read it from there; the versions in
+`Cargo.toml` and `package.json` are not used and stay as they are.
 
 Vercel deploys `apps/web` from `main`. Users receive updates as follows:
 
@@ -238,8 +239,8 @@ base64 -w0 openwhisper-release.jks | gh secret set OPENWHISPER_ANDROID_KEYSTORE_
    the Tauri NSIS installer and updater signature
    (`scripts/build-windows-installer.ps1`) and, in parallel, test, lint, build,
    sign and verify the Android APK (`scripts/bootstrap-android.ps1`, then
-   `scripts/build-android-release.ps1`). The Android `versionCode` comes from
-   the version (0.2.28 is 2028), so it grows with every release.
+   `scripts/build-android-release.ps1`). Gradle works out the Android
+   `versionCode` from the version (0.2.28 is 2028), so it grows with every release.
 4. Copy the fixed-name `OpenWhisper_x64-setup.exe` and `OpenWhisper-Android.apk`
    from the versioned builds, then upload the installers, APKs, checksum and
    both update feeds (`latest.json` and `OpenWhisper-Android-update.json`) to a

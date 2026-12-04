@@ -12,6 +12,10 @@ val audioRules = groovy.json.JsonSlurper()
 val models = groovy.json.JsonSlurper()
     .parse(rootProject.file("../../packages/protocol/models.json")) as Map<*, *>
 
+// The app version, shared with the desktop app and set only in its config.
+val appVersion = (groovy.json.JsonSlurper()
+    .parse(rootProject.file("../desktop/src-tauri/tauri.conf.json")) as Map<*, *>)["version"] as String
+
 android {
     namespace = "com.openwhisper.android"
     compileSdk = 36
@@ -20,8 +24,10 @@ android {
         applicationId = "com.openwhisper.android"
         minSdk = 28
         targetSdk = 36
-        versionCode = 29
-        versionName = "0.2.27"
+        // The number androidVersionCode in scripts/release.mjs puts in the update feed.
+        versionCode = appVersion.split(".").map(String::toInt)
+            .let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch }
+        versionName = appVersion
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

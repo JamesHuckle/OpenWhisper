@@ -1,5 +1,6 @@
 [package]
 name = "openwhisper_desktop"
+# Never changes: the app version is in tauri.conf.json.
 version = "0.2.27"
 edition = "2021"
 
@@ -14,7 +15,9 @@ name = "openwhisper_desktop_lib"
 crate-type = ["cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.0.0", features = [] }
+# 2.6 is the first that writes the version in tauri.conf.json, not the one
+# above, into the Windows executable's file details.
+tauri-build = { version = "2.6.0", features = [] }
 
 [dependencies]
 anyhow = "1.0"

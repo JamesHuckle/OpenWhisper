@@ -12,8 +12,9 @@
 //     someone raised it by hand (for a minor or major release).
 //
 //   node scripts/release.mjs set-version <version>
-//     Writes the version into every desktop and Android version file. The
-//     build jobs run it on their own copy; versions are never committed.
+//     Writes the version into tauri.conf.json, which the Windows and Android
+//     builds both read. The build jobs run it on their own copy; their versions
+//     are never committed.
 //
 //   node scripts/release.mjs publish --version <version> --assets <dir> --target <sha>
 //     Copies the fixed-name installer and APK from the versioned builds in
@@ -63,7 +64,7 @@ export function latestTag(tags) {
 }
 
 // The next release is the last tag + 1. A committed version above the last
-// tag wins, so a minor or major release is one hand edit of the version files.
+// tag wins, so a minor or major release is one hand edit of tauri.conf.json.
 export function nextVersion(lastTag, committedVersion) {
   const committed = parseVersion(committedVersion);
   if (!committed) throw new Error(`Unreadable committed version: ${committedVersion}`);
@@ -112,54 +113,21 @@ export function needsRelease(lastTag, changedPaths) {
   return !lastTag || changedPaths.some(isAppChange);
 }
 
-// ── Version files ─────────────────────────────────────────────────────────────
+// ── The app version ───────────────────────────────────────────────────────────
 
-export const versionFiles = {
-  tauriConfig: "apps/desktop/src-tauri/tauri.conf.json",
-  cargoToml: "apps/desktop/src-tauri/Cargo.toml",
-  cargoLock: "apps/desktop/src-tauri/Cargo.lock",
-  packageJson: "apps/desktop/package.json",
-  packageLock: "apps/desktop/package-lock.json",
-  androidGradle: "apps/android/app/build.gradle.kts",
-};
+// The only place the app version is set. Gradle reads it from here too.
+export const versionFile = "apps/desktop/src-tauri/tauri.conf.json";
 
-// Each file's version lines: [pattern, how many matches to replace, "code"
-// for the Android versionCode]. Only the first matches are replaced, and a
-// file with fewer fails. The lock file names the app's version twice, at the
-// top and for "", before any dependency's.
-const versionPatterns = {
-  tauriConfig: [[/("version"\s*:\s*")[^"]+(")/g, 1]],
-  cargoToml: [[/^(version\s*=\s*")[^"]+(")/gm, 1]],
-  cargoLock: [[/(\[\[package\]\]\s+name\s*=\s*"openwhisper_desktop"\s+version\s*=\s*")[^"]+(")/g, 1]],
-  packageJson: [[/("version"\s*:\s*")[^"]+(")/g, 1]],
-  packageLock: [[/^(\s*"version"\s*:\s*")[^"]+(")/gm, 2]],
-  androidGradle: [[/(versionCode\s*=\s*)\d+()/g, 1, "code"], [/(versionName\s*=\s*")[^"]+(")/g, 1]],
-};
-
-export function applyVersion(name, text, version) {
-  const values = { version, code: androidVersionCode(version) };
-  return versionPatterns[name].reduce((result, [pattern, count, value = "version"]) => {
-    let replaced = 0;
-    const updated = result.replace(pattern, (line, before, after) => {
-      if (replaced >= count) return line;
-      replaced += 1;
-      return `${before}${values[value]}${after}`;
-    });
-    if (replaced !== count) throw new Error(`Unable to set the version in ${versionFiles[name]}.`);
-    return updated;
-  }, text);
+export function committedVersion(root) {
+  return JSON.parse(readFileSync(join(root, versionFile), "utf8")).version;
 }
 
 export function setVersion(root, version) {
-  if (!parseVersion(version)) throw new Error(`Unreadable version: ${version}`);
-  for (const [name, path] of Object.entries(versionFiles)) {
-    const fullPath = join(root, path);
-    writeFileSync(fullPath, applyVersion(name, readFileSync(fullPath, "utf8"), version));
-  }
-}
-
-export function committedVersion(root) {
-  return JSON.parse(readFileSync(join(root, versionFiles.tauriConfig), "utf8")).version;
+  androidVersionCode(version); // Throws for a version Android cannot use.
+  const path = join(root, versionFile);
+  const updated = readFileSync(path, "utf8").replace(/(?<="version"\s*:\s*")[^"]+/, version);
+  if (JSON.parse(updated).version !== version) throw new Error(`Unable to set the version in ${versionFile}.`);
+  writeFileSync(path, updated);
 }
 
 // ── Release files and update feeds ────────────────────────────────────────────
@@ -554,7 +522,7 @@ async function main([command, ...args]) {
   if (command === "plan") return plan();
   if (command === "set-version" && args.length === 1) {
     setVersion(repositoryRoot, args[0]);
-    console.log(`Version files set to ${args[0]} (Android versionCode ${androidVersionCode(args[0])}).`);
+    console.log(`Version set to ${args[0]} (Android versionCode ${androidVersionCode(args[0])}).`);
     return;
   }
   if (command === "publish") return publish(parseOptions(args));

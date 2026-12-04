@@ -9,13 +9,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { androidVersionCode, committedVersion, versionFile } from "../release.mjs";
 import { noPowerShell, unwrapped } from "./powershell.mjs";
 
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
-const gradleFile = "apps/android/app/build.gradle.kts";
-const version = readFileSync(join(repositoryRoot, gradleFile), "utf8").match(/versionName\s*=\s*"([^"]+)"/)[1];
+const version = committedVersion(repositoryRoot);
 const apkName = `OpenWhisper-Android-v${version}.apk`;
 
 const certificate = "release certificate";
@@ -23,7 +23,8 @@ const v2 = "Verified using v2 scheme (APK Signature Scheme v2): true";
 const v3 = "Verified using v3 scheme (APK Signature Scheme v3): true";
 const signer = (number, digest) => `Signer #${number} certificate SHA-256 digest: ${digest}`;
 const goodSignature = [v2, signer(1, sha256(certificate))];
-const packageLine = (name, versionName) => `package: name='${name}' versionCode='1' versionName='${versionName}'`;
+const packageLine = (name, versionName, versionCode = androidVersionCode(version)) =>
+  `package: name='${name}' versionCode='${versionCode}' versionName='${versionName}'`;
 const goodManifest = [packageLine("com.openwhisper.android", version), "sdkVersion:'26'"];
 
 function runBuild(t, { gradleFailures = 0, signature = goodSignature, manifest = goodManifest, failing = [] } = {}) {
@@ -45,7 +46,7 @@ function runBuild(t, { gradleFailures = 0, signature = goodSignature, manifest =
   for (const script of readdirSync(join(repositoryRoot, "scripts")).filter((name) => name.endsWith(".ps1"))) {
     cpSync(join(repositoryRoot, "scripts", script), path(`scripts/${script}`));
   }
-  cpSync(join(repositoryRoot, gradleFile), path(gradleFile));
+  cpSync(join(repositoryRoot, versionFile), path(versionFile));
   writeFileSync(path("release.jks"), "");
   writeFileSync(path("temp/.keep"), "");
 
@@ -134,6 +135,7 @@ describe("build-android-release.ps1", { skip: noPowerShell }, () => {
     ["an unreadable manifest", { failing: ["aapt"] }, /Unable to inspect APK manifest:/],
     ["another package", { manifest: [packageLine("com.example", version)] }, /Unexpected Android package identity:/],
     ["another version", { manifest: [packageLine("com.openwhisper.android", "0.0.1")] }, /Unexpected Android version:/],
+    ["another versionCode", { manifest: [packageLine("com.openwhisper.android", version, 1)] }, /Unexpected Android version:/],
     ["a debuggable APK", { manifest: [...goodManifest, "application-debuggable"] }, /Public APK must not be debuggable\./],
   ]) {
     it(`refuses ${name} before copying anything`, (t) => {

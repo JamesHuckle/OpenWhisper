@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -8,7 +8,6 @@ import { describe, it } from "node:test";
 import {
   androidFeed,
   androidVersionCode,
-  applyVersion,
   checkFeeds,
   checkPublish,
   checkReleaseAssets,
@@ -24,7 +23,7 @@ import {
   repositoryRoot,
   setVersion,
   stageRelease,
-  versionFiles,
+  versionFile,
   windowsFeed,
 } from "../release.mjs";
 
@@ -248,46 +247,32 @@ describe("release order", () => {
   });
 });
 
-describe("version files", () => {
-  it("sets one version in every desktop and Android file without other changes", () => {
+describe("set-version", () => {
+  const original = readFileSync(join(repositoryRoot, versionFile), "utf8");
+
+  // Sets the version in a throwaway copy of the config and returns the new text.
+  function setIn(t, config, version) {
     const root = mkdtempSync(join(tmpdir(), "openwhisper-version-"));
-    try {
-      for (const path of Object.values(versionFiles)) {
-        mkdirSync(dirname(join(root, path)), { recursive: true });
-        cpSync(join(repositoryRoot, path), join(root, path));
-      }
-      const before = committedVersion(root);
-      setVersion(root, "7.8.9");
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(dirname(join(root, versionFile)), { recursive: true });
+    writeFileSync(join(root, versionFile), config);
+    setVersion(root, version);
+    assert.equal(committedVersion(root), version);
+    return readFileSync(join(root, versionFile), "utf8");
+  }
 
-      const read = (name) => readFileSync(join(root, versionFiles[name]), "utf8");
-      assert.equal(JSON.parse(read("tauriConfig")).version, "7.8.9");
-      assert.equal(JSON.parse(read("packageJson")).version, "7.8.9");
-      const lock = JSON.parse(read("packageLock"));
-      assert.equal(lock.version, "7.8.9");
-      assert.equal(lock.packages[""].version, "7.8.9");
-      assert.match(read("cargoToml"), /^version = "7\.8\.9"$/m);
-      assert.match(read("cargoLock"), /name = "openwhisper_desktop"\nversion = "7\.8\.9"/);
-      assert.match(read("androidGradle"), /versionCode = 7008009\n/);
-      assert.match(read("androidGradle"), /versionName = "7\.8\.9"\n/);
-
-      // Only the app's own version lines change, never a dependency's.
-      for (const [name, path] of Object.entries(versionFiles)) {
-        const original = readFileSync(join(repositoryRoot, path), "utf8").split("\n");
-        const updated = read(name).split("\n");
-        assert.equal(updated.length, original.length, path);
-        const changed = updated.filter((line, index) => line !== original[index]);
-        assert.ok(changed.length >= 1 && changed.length <= 2, `${path}: ${changed.join(" | ")}`);
-        assert.ok(changed.every((line) => /7\.8\.9|7008009/.test(line)), path);
-        assert.ok(original.some((line) => line.includes(before)), path);
-      }
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+  it("changes only the version line of tauri.conf.json", (t) => {
+    const updated = setIn(t, original, "7.8.9").split("\n");
+    const lines = original.split("\n");
+    assert.equal(updated.length, lines.length);
+    assert.deepEqual(updated.filter((line, index) => line !== lines[index]), ['  "version": "7.8.9",']);
   });
 
-  it("fails rather than building with a version it could not write", () => {
-    assert.throws(() => applyVersion("androidGradle", "versionName = \"1.0.0\"", "1.0.1"), /versionCode|version/);
-    assert.throws(() => applyVersion("cargoLock", "[[package]]\nname = \"other\"\nversion = \"1\"", "1.0.1"));
+  it("fails rather than building with a version it could not write", (t) => {
+    assert.throws(() => setIn(t, '{ "productName": "OpenWhisper" }', "1.0.1"), /Unable to set the version/);
+    assert.throws(() => setIn(t, '{ "plugins": { "version": "1" }, "version": "1.0.0" }', "1.0.1"), /Unable to set the version/);
+    assert.throws(() => setIn(t, original, "1.0"), /Unreadable version/);
+    assert.throws(() => setIn(t, original, "0.2.1000"), /does not fit the Android versionCode scheme/);
   });
 });
 
