@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_TRANSCRIPTION_MODEL, LIVE_TRANSCRIPTION_MODEL } from "./models";
 import { PCM_FLUSHED } from "./pcm-capture";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -197,7 +197,10 @@ beforeAll(async () => {
   vi.stubGlobal("AudioContext", FakeAudioContext);
   vi.stubGlobal("AudioWorkletNode", FakeAudioWorkletNode);
   Object.defineProperty(navigator, "mediaDevices", {
-    value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [] })), enumerateDevices: vi.fn(async () => []) },
+    value: Object.assign(new EventTarget(), {
+      getUserMedia: vi.fn(async () => ({ getTracks: () => [] })),
+      enumerateDevices: vi.fn(async () => []),
+    }),
   });
   invoke.mockImplementation(answerLikeTheApp);
   await loadPage();
@@ -886,6 +889,8 @@ describe("settings the page shows", () => {
 });
 
 describe("microphone choices", () => {
+  const microphone = (deviceId: string, label: string) =>
+    ({ kind: "audioinput", deviceId, label }) as MediaDeviceInfo;
   const choices = () => [...document.getElementById("mic-list")!.children] as HTMLElement[];
   const shown = () =>
     choices().map((choice) => [
@@ -897,7 +902,7 @@ describe("microphone choices", () => {
   for (const [name, key] of [["Enter", "Enter"], ["Space", " "]]) {
     it(`records from the microphone chosen with ${name}`, async () => {
       vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValueOnce([
-        { kind: "audioinput", deviceId: "usb-mic", label: "USB microphone" } as MediaDeviceInfo,
+        microphone("usb-mic", "USB microphone"),
       ]);
       await loadPage();
       await page().openMenu();
@@ -927,4 +932,58 @@ describe("microphone choices", () => {
       await returnToIdle();
     });
   }
+
+  describe("listing", () => {
+    const names = () => choices().map((choice) => choice.textContent);
+
+    beforeEach(() => {
+      vi.mocked(navigator.mediaDevices.getUserMedia).mockReset();
+    });
+
+    afterEach(() => {
+      vi.mocked(navigator.mediaDevices.getUserMedia).mockReset();
+      vi.mocked(navigator.mediaDevices.enumerateDevices).mockReset();
+    });
+
+    it("opens no microphone at startup or on a device change while the names are visible", async () => {
+      const { enumerateDevices, getUserMedia } = navigator.mediaDevices;
+      vi.mocked(enumerateDevices).mockResolvedValue([microphone("usb-mic", "USB microphone")]);
+      await loadPage();
+      expect(names()).toEqual(["System default", "USB microphone"]);
+
+      vi.mocked(enumerateDevices).mockResolvedValue([
+        microphone("usb-mic", "USB microphone"),
+        microphone("headset", "Headset"),
+      ]);
+      navigator.mediaDevices.dispatchEvent(new Event("devicechange"));
+      await settled();
+
+      expect(names()).toEqual(["System default", "USB microphone", "Headset"]);
+      expect(getUserMedia).not.toHaveBeenCalled();
+    });
+
+    it("opens and closes one microphone when a name is hidden, then shows the real names", async () => {
+      const { enumerateDevices, getUserMedia } = navigator.mediaDevices;
+      const stop = vi.fn();
+      vi.mocked(enumerateDevices)
+        .mockResolvedValueOnce([microphone("", "")])
+        .mockResolvedValueOnce([microphone("usb-mic", "USB microphone"), microphone("headset", "Headset")]);
+      vi.mocked(getUserMedia).mockResolvedValue({ getTracks: () => [{ stop }] } as unknown as MediaStream);
+      await loadPage();
+
+      expect(names()).toEqual(["System default", "USB microphone", "Headset"]);
+      expect(vi.mocked(getUserMedia).mock.calls).toEqual([[{ audio: true }]]);
+      expect(stop).toHaveBeenCalledTimes(1);
+    });
+
+    it("numbers the microphones when permission is refused", async () => {
+      const { enumerateDevices, getUserMedia } = navigator.mediaDevices;
+      vi.mocked(enumerateDevices).mockResolvedValue([microphone("", "")]);
+      vi.mocked(getUserMedia).mockRejectedValue(new DOMException("refused", "NotAllowedError"));
+      await loadPage();
+
+      expect(names()).toEqual(["System default", "Microphone 1"]);
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+    });
+  });
 });

@@ -454,17 +454,24 @@ async function applyOverlayLayout(force = false) {
 // ---------------------------------------------------------------------------
 // Mic devices
 // ---------------------------------------------------------------------------
-async function refreshMicDevices() {
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    stream.getTracks().forEach((t) => t.stop());
-  } catch {
-    // permission denied — will show empty list
-  }
+async function listMicrophones() {
   const devices = await navigator.mediaDevices.enumerateDevices();
-  micDevices = devices
-    .filter((d) => d.kind === "audioinput")
-    .map((d, i) => ({ id: d.deviceId, label: d.label || `Microphone ${i + 1}` }));
+  return devices.filter((d) => d.kind === "audioinput");
+}
+
+async function refreshMicDevices() {
+  let microphones = await listMicrophones();
+  // Names stay hidden until the microphone is allowed; opening one asks for that.
+  if (microphones.some((d) => !d.label)) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((t) => t.stop());
+    } catch {
+      // permission denied — unnamed microphones are numbered
+    }
+    microphones = await listMicrophones();
+  }
+  micDevices = microphones.map((d, i) => ({ id: d.deviceId, label: d.label || `Microphone ${i + 1}` }));
   renderMicList();
 }
 
