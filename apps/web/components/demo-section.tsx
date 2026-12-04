@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, type RefObject } from "react";
 import { MicIcon } from "./icons";
 import { PillWave } from "./pill-wave";
 import { SectionHeading } from "./section-heading";
@@ -36,54 +36,59 @@ const DEMO_APPS = [
 
 type Phase = "idle" | "recording" | "done";
 
+/** Whether the visitor can see any of the element: it is in the viewport, and the tab is showing. */
+function useCanBeSeen(element: RefObject<HTMLElement | null>) {
+  const [canBeSeen, setCanBeSeen] = useState(false);
+
+  useEffect(() => {
+    let inViewport = false;
+    const update = () => setCanBeSeen(inViewport && document.visibilityState === "visible");
+    const observer = new IntersectionObserver((entries) => {
+      inViewport = entries[entries.length - 1].isIntersecting;
+      update();
+    });
+    observer.observe(element.current!);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [element]);
+
+  return canBeSeen;
+}
+
 export function DemoSection() {
   const [activeApp, setActiveApp] = useState(0);
   // The first sample is there in full from the server's HTML, and the loop below goes on from it.
   const [phase, setPhase] = useState<Phase>("done");
-  const [typed, setTyped] = useState(DEMO_APPS[0].text);
+  const [typedLength, setTypedLength] = useState(DEMO_APPS[0].text.length);
   const [audioStream, handleMicClick] = useMicStream();
-  const typingRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const demoWindow = useRef<HTMLDivElement>(null);
+  const canBeSeen = useCanBeSeen(demoWindow);
+  const { text } = DEMO_APPS[activeApp];
+  const allTyped = typedLength >= text.length;
 
-  const runDemo = useCallback((appIndex: number) => {
-    if (typingRef.current) clearInterval(typingRef.current);
-    if (timeoutRef.current) clearTimeout(timeoutRef.current);
-
+  const runDemo = (appIndex: number) => {
     setActiveApp(appIndex);
     setPhase("idle");
-    setTyped("");
+    setTypedLength(0);
+  };
 
-    timeoutRef.current = setTimeout(() => {
-      setPhase("recording");
-      const text = DEMO_APPS[appIndex].text;
-      let i = 0;
-      typingRef.current = setInterval(() => {
-        i++;
-        setTyped(text.slice(0, i));
-        if (i >= text.length) {
-          clearInterval(typingRef.current!);
-          timeoutRef.current = setTimeout(() => setPhase("done"), 300);
-        }
-      }, 15);
-    }, 1200);
-  }, []);
-
+  // Each phase leads to the next, and the last one to the next app. Out of sight
+  // no timer runs, and the demo goes on from the same character when seen again.
   useEffect(() => {
-    return () => {
-      if (typingRef.current) clearInterval(typingRef.current);
-      if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    };
-  }, []);
-
-  // Loop to next app when demo completes
-  useEffect(() => {
-    if (phase !== "done") return;
-    const t = setTimeout(
-      () => runDemo((activeApp + 1) % DEMO_APPS.length),
-      2500
-    );
-    return () => clearTimeout(t);
-  }, [phase, activeApp, runDemo]);
+    if (!canBeSeen) return;
+    if (phase === "recording" && !allTyped) {
+      const typing = setInterval(() => setTypedLength((length) => length + 1), 15);
+      return () => clearInterval(typing);
+    }
+    const next =
+      phase === "idle" ? setTimeout(() => setPhase("recording"), 1200)
+      : phase === "recording" ? setTimeout(() => setPhase("done"), 300)
+      : setTimeout(() => runDemo((activeApp + 1) % DEMO_APPS.length), 2500);
+    return () => clearTimeout(next);
+  }, [canBeSeen, phase, allTyped, activeApp]);
 
   return (
     <section id="demo" className="relative px-6 py-32">
@@ -112,7 +117,7 @@ export function DemoSection() {
         </div>
 
         {/* Demo window */}
-        <div className="relative mx-auto max-w-2xl">
+        <div ref={demoWindow} className="relative mx-auto max-w-2xl">
           <div className="overflow-hidden rounded-2xl border border-border bg-bg-elevated shadow-2xl shadow-black/40">
             {/* Title bar */}
             <div className="flex items-center gap-2 border-b border-border px-4 py-3">
@@ -130,7 +135,7 @@ export function DemoSection() {
             {/* Content area */}
             <div className="relative min-h-[160px] p-6">
               <div className="text-sm leading-relaxed text-text-muted">
-                {typed}
+                {text.slice(0, typedLength)}
                 {phase === "recording" && (
                   <span className="ml-0.5 inline-block h-4 w-0.5 animate-pulse bg-accent" />
                 )}

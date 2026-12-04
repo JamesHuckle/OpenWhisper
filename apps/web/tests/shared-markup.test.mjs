@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import "./load-components.mjs";
 import { mount } from "./fake-react.mjs";
+import { fakeViewport } from "./fake-viewport.mjs";
 
 // Dynamic imports, so load-components.mjs is in place first.
 const config = await import("../lib/config.ts");
@@ -128,7 +129,9 @@ test("the hero pill animates 3 px bars when active, and shows the live wave whil
 test("the demo pill animates 2 px bars while it types, and shows the live wave while the mic is on", async () => {
   mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   grantMicrophone();
+  const viewport = fakeViewport();
   const demo = mount(DemoSection);
+  viewport.scroll(true);
   const pill = () => normalize(renderToStaticMarkup(pillOf(demo)));
   try {
     assert.match(pill(), /<\/svg><span class="[^"]*">OpenWhisper<\/span><\/div>$/);
@@ -143,6 +146,7 @@ test("the demo pill animates 2 px bars while it types, and shows the live wave w
     assert.doesNotMatch(live, /animate-wave-bar/);
   } finally {
     demo.unmount();
+    viewport.restore();
     mock.timers.reset();
   }
 });

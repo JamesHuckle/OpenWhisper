@@ -1,8 +1,8 @@
 // The website's components get this module in place of "react" (see
 // load-components.mjs). While mount() renders a component its hooks run here,
 // as in one mounted component: state, refs, callbacks and effects keep their
-// slots across renders, a state change re-renders, and unmount runs every
-// effect cleanup. While holdStateUpdates is set, a state change is dropped, as
+// slots across renders, refs get their elements, a state change re-renders, and
+// unmount runs every effect cleanup. While holdStateUpdates is set, a state change is dropped, as
 // React drops an update still queued when the component unmounts. Outside
 // mount(), as when react-dom/server renders a page, the hooks are React's own.
 import * as React from "react";
@@ -25,7 +25,7 @@ export function useState(initial) {
   const s = slot(() => ({ value: initial }));
   return [s.value, (value) => {
     if (component.holdStateUpdates) return;
-    s.value = value;
+    s.value = typeof value === "function" ? value(s.value) : value;
     component.render();
   }];
 }
@@ -49,6 +49,14 @@ export function useEffect(effect, deps) {
   current.pendingEffects.push(() => { s.cleanup?.(); s.cleanup = effect(); });
 }
 
+/** Point each ref in the rendered elements at its element, which stands in for the DOM node. */
+function attachRefs(rendered) {
+  if (Array.isArray(rendered)) return rendered.forEach(attachRefs);
+  if (!rendered?.props) return;
+  if (rendered.props.ref) rendered.props.ref.current = rendered;
+  attachRefs(rendered.props.children);
+}
+
 /** Mount a component or hook; `result` is what it last returned. */
 export function mount(renderOnce) {
   const component = {
@@ -63,6 +71,7 @@ export function mount(renderOnce) {
       } finally {
         current = null;
       }
+      attachRefs(component.result);
       component.pendingEffects.forEach((run) => run());
     },
     unmount() {

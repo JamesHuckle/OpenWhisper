@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import "./load-components.mjs";
 import { mount } from "./fake-react.mjs";
+import { fakeViewport } from "./fake-viewport.mjs";
 
 // A dynamic import, so load-components.mjs is in place first.
 const { DemoSection } = await import("../components/demo-section.tsx");
@@ -25,14 +26,17 @@ function advance(ms) {
   for (let passed = 0; passed < ms; passed += 5) mock.timers.tick(5);
 }
 
-/** Run `check` on a mounted demo whose timers are under the test's control. */
+/** Run `check` on a mounted demo in view, whose timers and viewport are under the test's control. */
 function withDemo(check) {
   mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const viewport = fakeViewport();
   const demo = mount(DemoSection);
+  viewport.scroll(true);
   try {
-    check(demo);
+    check(demo, viewport);
   } finally {
     demo.unmount();
+    viewport.restore();
     mock.timers.reset();
   }
 }
@@ -83,10 +87,58 @@ test("choosing an app before the loop starts types that app's sample, and only t
   });
 });
 
-test("unmounting stops the loop", () => {
+test("a demo not yet scrolled to keeps the Gmail sample and does not start", () => {
+  withDemo((demo, viewport) => {
+    const [observed] = viewport.observers.values();
+    assert.match(renderToStaticMarkup(observed), /^<div class="relative mx-auto max-w-2xl">/, "the demo window is watched");
+    viewport.scroll(false);
+    const last = demo.result;
+    advance(20_000);
+    assert.equal(demo.result, last, "no update");
+    assert.deepEqual(shown(demo), ["Gmail", GMAIL]);
+    viewport.scroll(true);
+    advance(NEXT_APP_DELAY);
+    assert.deepEqual(shown(demo), ["Slack", ""]);
+  });
+});
+
+for (const [unseen, hide, show] of [
+  ["out of view", (viewport) => viewport.scroll(false), (viewport) => viewport.scroll(true)],
+  ["scrolled through and out in one go", (viewport) => viewport.scroll(true, false), (viewport) => viewport.scroll(false, true)],
+  ["in a hidden tab", (viewport) => viewport.showTab(false), (viewport) => viewport.showTab(true)],
+]) {
+  test(`typing stops while the demo is ${unseen}, and carries on from the same character`, () => {
+    withDemo((demo, viewport) => {
+      advance(NEXT_APP_DELAY + TYPING_DELAY + 15 * 8);
+      assert.match(shown(demo)[1], /^Hey team<span/);
+      hide(viewport);
+      const last = demo.result;
+      advance(20_000);
+      assert.equal(demo.result, last, "no update");
+      show(viewport);
+      assert.match(shown(demo)[1], /^Hey team<span/);
+      advance(15 * 6);
+      assert.match(shown(demo)[1], /^Hey team, just<span/);
+    });
+  });
+}
+
+test("one interval types a whole sample", () => {
   withDemo((demo) => {
+    const setInterval = mock.method(globalThis, "setInterval");
+    advance(NEXT_APP_DELAY + TYPING_DELAY + 15 * 140);
+    assert.deepEqual(shown(demo), ["Slack", SLACK]);
+    assert.equal(setInterval.mock.callCount(), 1);
+    setInterval.mock.restore();
+  });
+});
+
+test("unmounting stops the loop and stops watching the viewport and the tab", () => {
+  withDemo((demo, viewport) => {
     advance(NEXT_APP_DELAY + TYPING_DELAY + 15);
+    assert.deepEqual([viewport.observers.size, viewport.listeners.size], [1, 1]);
     demo.unmount();
+    assert.deepEqual([viewport.observers.size, viewport.listeners.size], [0, 0]);
     const last = demo.result;
     advance(20_000);
     assert.equal(demo.result, last);
