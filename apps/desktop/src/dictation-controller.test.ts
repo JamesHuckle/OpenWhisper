@@ -1247,6 +1247,17 @@ describe("dictation controller", () => {
         app.fail("worker_finalize_session_audio", new Error("Could not read saved recording"));
         await dictation.toggleRecording();
       }));
+
+    for (const event of [
+      { type: "error", text: "OpenAI is unreachable" },
+      { type: "final", text: "  " },
+    ] as const) {
+      it(`leaves a session's ${event.type === "error" ? "error" : "blank final text"} to the cancel`, () =>
+        failThenCancel(async ({ dictation }) => {
+          await dictation.toggleRecording();
+          await dictation.receiveSessionEvent(sessionEvent(event));
+        }));
+    }
   });
 
   it("leaves the next recording alone when a cancelled session's error handling throws late", async () => {

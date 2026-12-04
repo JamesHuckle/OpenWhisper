@@ -234,7 +234,7 @@ export function createDictationController(deps: DictationDeps) {
   }
 
   // Stops a running capture once its last samples are queued. A microphone
-  // that cannot stop cleanly is closed by cleanup.
+  // that cannot stop cleanly is closed by endSession.
   async function stopCapture() {
     if (!capture.isActive()) return;
     await capture.stop().catch((error) => {
@@ -270,35 +270,27 @@ export function createDictationController(deps: DictationDeps) {
     return finishRecording(recordingId, status, transcript, error);
   }
 
-  // False once `current` says a cancel or a newer recording took over, before
-  // or while this waited; then it stops, leaving the microphone, the backup
-  // and the pill to that one.
-  async function handleTranscriptionFailure(error: unknown, current: () => boolean) {
-    if (!current()) return false;
+  // Reports a failure and returns the pill to idle. It stops once `current`
+  // says a cancel or a newer recording took over, before or while this waited,
+  // leaving the microphone, the backup and the pill to that one.
+  async function failAndReset(error: unknown, current: () => boolean) {
+    if (!current()) return;
     await stopCapture();
-    if (!current()) return false;
+    if (!current()) return;
     // A failed write never replaces the failure being reported.
     await captureAudio.wav.drain().catch(() => undefined);
-    if (!current()) return false;
+    if (!current()) return;
     const message = errorMessage(error);
     const recordingId = currentRecordingId;
     if (recordingId) {
       lastFailedRecordingId = recordingId;
       await finishCurrentRecording("failed", "", message);
-      if (!current()) return false;
+      if (!current()) return;
     }
     // Failures never open the menu or steal the flow: the pill briefly shows
     // a short notice in place, and the raw audio stays one click away.
     deps.showFailure(message, recordingId !== null);
-    return true;
-  }
-
-  // Reports a failure and returns the pill to idle, unless `current` says a
-  // cancel or a newer recording took over meanwhile.
-  async function failAndReset(error: unknown, current: () => boolean) {
-    if (!(await handleTranscriptionFailure(error, current)) || !current()) return;
-    cleanup();
-    setState("idle");
+    if (current()) endSession();
   }
 
   // -------------------------------------------------------------------------
@@ -537,8 +529,7 @@ export function createDictationController(deps: DictationDeps) {
     // it. A failed write still lets the cancel finish.
     await audio.wav.drain().catch(() => undefined);
     await finishCurrentRecording("cancelled", "", "Cancelled by user");
-    cleanup();
-    setState("idle");
+    endSession();
     deps.showToast("Transcription cancelled. Raw audio is still saved.", 4000);
   }
 
@@ -663,8 +654,8 @@ export function createDictationController(deps: DictationDeps) {
     }
   }
 
-  function cleanup() {
-    log(`cleanup state=${state} session=${currentSessionId ?? "none"}`);
+  function endSession() {
+    log(`endSession state=${state} session=${currentSessionId ?? "none"}`);
     deps.stopMeter();
     capture.discard();
     // A stop still stuck here is never taken for the next recording's.
@@ -674,6 +665,7 @@ export function createDictationController(deps: DictationDeps) {
     liveTranscript = "";
     deps.clearTranscript();
     streamTextToTarget = false;
+    setState("idle");
   }
 
   // -------------------------------------------------------------------------
@@ -691,12 +683,13 @@ export function createDictationController(deps: DictationDeps) {
   async function handleSessionEvent(message: WorkerSessionEvent) {
     const { session_id: sessionId, event } = message;
     if (!currentSessionId || sessionId !== currentSessionId) return;
+    const owned = () => currentSessionId === sessionId;
     try {
       if (event.type === "final") {
         deps.showTranscript(event.text, true);
         await completeSession(sessionId, event.text.trim());
       } else if (event.type === "error") {
-        await failSession(sessionId, event.text || "Transcription failed");
+        await failAndReset(event.text, owned);
       } else if (event.type === "warning") {
         deps.showToast(event.text, 8000);
       } else {
@@ -707,7 +700,7 @@ export function createDictationController(deps: DictationDeps) {
       log(`session event failed=${text}`);
       const last = event.type === "final" || event.type === "error";
       if (last && (state === "recording" || state === "transcribing")) {
-        await failAndReset(text, () => currentSessionId === sessionId);
+        await failAndReset(text, owned);
       }
     }
   }
@@ -742,7 +735,7 @@ export function createDictationController(deps: DictationDeps) {
     // The app ends an empty transcript as no audio, but text it keeps (a lone
     // U+FEFF) can still trim to nothing here; it ends the same way, so the
     // recording is marked failed and Transcribe can retry it.
-    if (!transcript) return failSession(sessionId, audioRules.no_audio_message);
+    if (!transcript) return failAndReset(audioRules.no_audio_message, owned);
     // Saved before it is copied or pasted, so a delivery error never turns a
     // paid transcription into a failed recording.
     await deliverFinalTranscript({
@@ -756,15 +749,6 @@ export function createDictationController(deps: DictationDeps) {
       log,
     });
     if (owned()) endSession();
-  }
-
-  async function failSession(sessionId: string, failure: string) {
-    if (await handleTranscriptionFailure(failure, () => currentSessionId === sessionId)) endSession();
-  }
-
-  function endSession() {
-    cleanup();
-    setState("idle");
   }
 
   // -------------------------------------------------------------------------
