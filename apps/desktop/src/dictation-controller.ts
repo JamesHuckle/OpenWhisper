@@ -290,27 +290,42 @@ export function createDictationController(deps: DictationDeps) {
     return finishRecording(recordingId, status, transcript, error);
   }
 
+  // The `current` check of the failure being reported now, if any.
+  let failureBeingReported: (() => boolean) | null = null;
+
   // Reports a failure and returns the pill to idle. It stops once `current`
   // says a cancel or a newer recording took over, before or while this waited,
   // leaving the microphone, the backup and the pill to that one.
   async function failAndReset(error: unknown, current: () => boolean) {
     if (!current()) return;
-    await stopCapture();
-    if (!current()) return;
-    // A failed write never replaces the failure being reported.
-    await saveAudio(captureAudio, currentRecordingId);
-    if (!current()) return;
-    const message = errorMessage(error);
-    const recordingId = currentRecordingId;
-    if (recordingId) {
-      lastFailedRecordingId = recordingId;
-      await finishCurrentRecording("failed", "", message);
-      if (!current()) return;
+    // A recording fails once: a second failure while the first is reported (a
+    // command failing as its session reports an error) is only logged, so it
+    // never replaces the first notice, which keeps the raw audio one click away.
+    if (failureBeingReported?.()) {
+      log(`failure already reported, also=${errorMessage(error)}`);
+      return;
     }
-    // Failures never open the menu or steal the flow: the pill briefly shows
-    // a short notice in place, and the raw audio stays one click away.
-    deps.showFailure(message, recordingId !== null);
-    if (current()) endSession();
+    failureBeingReported = current;
+    try {
+      await stopCapture();
+      if (!current()) return;
+      // A failed write never replaces the failure being reported.
+      await saveAudio(captureAudio, currentRecordingId);
+      if (!current()) return;
+      const message = errorMessage(error);
+      const recordingId = currentRecordingId;
+      if (recordingId) {
+        lastFailedRecordingId = recordingId;
+        await finishCurrentRecording("failed", "", message);
+        if (!current()) return;
+      }
+      // Failures never open the menu or steal the flow: the pill briefly shows
+      // a short notice in place, and the raw audio stays one click away.
+      deps.showFailure(message, recordingId !== null);
+      if (current()) endSession();
+    } finally {
+      if (failureBeingReported === current) failureBeingReported = null;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -444,7 +459,7 @@ export function createDictationController(deps: DictationDeps) {
         // A stop still waiting for the microphone finalizes once it has its
         // last samples.
         if (captureStopping) return;
-        await finalizeRecording();
+        await finalizeRecording(sessionId);
         return;
       }
       log(`startRecording ready session=${currentSessionId ?? "none"} held=${pressToTalkHeld}`);
@@ -491,19 +506,28 @@ export function createDictationController(deps: DictationDeps) {
 
     // A cancel meanwhile already tidied up; the session may now be a newer one.
     if (op !== operationId) return;
-    if (currentSessionId) await finalizeRecording();
+    if (currentSessionId) await finalizeRecording(currentSessionId);
   }
 
-  async function finalizeRecording() {
-    const sessionId = currentSessionId;
-    if (!sessionId) return;
+  // Finalizes a microphone recording once its microphone has stopped cleanly
+  // and its audio so far is all sent.
+  function finalizeRecording(sessionId: string) {
     const audio = captureAudio;
-    // False once a cancel or a newer recording took this recording over while
-    // it waited; then that one finishes it.
-    const owned = () => currentSessionId === sessionId;
-    try {
+    return finalizeSessionAudio(sessionId, async () => {
       if (captureStopError) throw captureStopError;
       await audio.wav.drain();
+    });
+  }
+
+  // Asks the app to transcribe the current recording with its session, after
+  // `prepare`; the result arrives as the session's last event. A failure stops
+  // the session and fails the recording, unless a cancel, a newer recording
+  // or the session's own end took it over meanwhile; then that one finishes it.
+  async function finalizeSessionAudio(sessionId: string, prepare?: () => Promise<void>) {
+    const op = operationId;
+    const owned = () => op === operationId && currentSessionId === sessionId;
+    try {
+      await prepare?.();
       if (!owned()) return;
       // The app fails this when the backup could not all be written, and
       // transcribes the backup with Standard when the Live text cannot be had.
@@ -511,14 +535,14 @@ export function createDictationController(deps: DictationDeps) {
         sessionId,
         recordingId: currentRecordingId,
       });
-      log(`stopRecording finalized session=${sessionId}`);
+      log(`finalized session=${sessionId}`);
     } catch (err) {
-      log(`stopRecording error=${errorMessage(err)}`);
+      log(`finalize error=${errorMessage(err)}`);
       // Cancel answers at once, so a cancelled session's last request can
       // still fail here; the cancel handles it.
       if (!owned()) return;
       // The app keeps the session, and a Live session its connection, until
-      // it is stopped.
+      // it is stopped. failAndReset checks again that this still owns it.
       await stopSession(sessionId);
       await failAndReset(err, owned);
     }
@@ -692,16 +716,7 @@ export function createDictationController(deps: DictationDeps) {
     }
     currentSessionId = sessionId;
     liveTranscript = "";
-    try {
-      await invoke("worker_finalize_session_audio", { recordingId, sessionId });
-    } catch (error) {
-      // Its failure is expected once the session is no longer this operation's:
-      // a cancel or the session's own end already tidied up.
-      if (op !== operationId || currentSessionId !== sessionId) return;
-      // The app keeps the session until it is stopped when this fails before using it.
-      await stopSession(sessionId);
-      throw error;
-    }
+    await finalizeSessionAudio(sessionId);
   }
 
   function endSession() {

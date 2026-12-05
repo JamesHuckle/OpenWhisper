@@ -2437,6 +2437,67 @@ describe("dictation controller", () => {
     expect(dictation.state).toBe("idle");
   });
 
+  describe("a session error that arrives while a failed finalize stops its session", () => {
+    // Starts a dictation, an import or a retry whose finalize is held.
+    const begin = {
+      dictation: async (env: ReturnType<typeof setup>) => {
+        await startRecording(env.dictation);
+        env.mic.hear(100);
+        return { recordingId: "rec-1", running: env.dictation.toggleRecording() };
+      },
+      import: async (env: ReturnType<typeof setup>) => ({
+        recordingId: "imported-1",
+        running: env.dictation.transcribeImportedFile(),
+      }),
+      retry: async (env: ReturnType<typeof setup>) => ({
+        recordingId: "rec-9",
+        running: env.dictation.retranscribeRecording("rec-9"),
+      }),
+    };
+
+    for (const kind of ["dictation", "import", "retry"] as const) {
+      for (const errorSaved of [false, true]) {
+        const when = errorSaved ? "after" : "while";
+        it(`reports the ${kind} once, keeping its raw audio, when the stop ends ${when} the error is saved`, async () => {
+          const env = setup();
+          const { app, dictation, failures } = env;
+          app.hold("worker_finalize_session_audio");
+          app.hold("worker_stop_session");
+          app.hold("recording_finish");
+          const { recordingId, running } = await begin[kind](env);
+          await settle();
+
+          app.reject("worker_finalize_session_audio", new Error("Could not read saved recording"));
+          await settle();
+          expect(app.named("worker_stop_session")).toHaveLength(1);
+          const handled = dictation.receiveSessionEvent(
+            sessionEvent({ type: "error", text: "OpenAI is unreachable" }),
+          );
+          await settle();
+          if (errorSaved) {
+            app.release("recording_finish");
+            await handled;
+            app.release("worker_stop_session");
+          } else {
+            app.release("worker_stop_session");
+            await settle();
+            app.release("recording_finish");
+            await handled;
+          }
+          await running;
+          await settle();
+
+          expect(failures).toEqual([{ message: "OpenAI is unreachable", recordingSaved: true }]);
+          expect(app.named("recording_finish").map((call) => call.args)).toEqual([
+            { recordingId, status: "failed", transcript: "", error: "OpenAI is unreachable" },
+          ]);
+          expect(dictation.lastFailedRecordingId).toBe(recordingId);
+          expect(dictation.state).toBe("idle");
+        });
+      }
+    }
+  });
+
   it("leaves a retry alone when a dictation started before it gets its settings late", async () => {
     // With the key known missing the pill stays idle while the start reads
     // its settings, so a retry can take over without any cancel.
