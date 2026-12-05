@@ -154,10 +154,10 @@ worker did the work:
   using the saved key and model. `recordingId` names a Live recording, whose
   audio the session streams; without it no Live connection opens. `live` is
   false when the session is a Standard one.
-- `worker_finalize_session_audio { sessionId, recordingId? }`
+- `worker_finalize_session_audio { sessionId, recordingId }`
   finishes a session. A Standard one is transcribed from its saved recording
   and fails without it. A Live one (its audio is always 24 kHz 16-bit mono
-  PCM) falls back to the saved recording, when there is one, with Standard.
+  PCM) falls back to the saved recording with Standard, when it can be read.
 - `worker_stop_session { sessionId }` cancels the session's token: a running
   upload or tidy request is dropped at once, and the session sends no more
   events.

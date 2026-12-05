@@ -415,23 +415,18 @@ async fn worker_finalize_session_audio(
     app_handle: AppHandle,
     state: State<'_, Arc<AppState>>,
     session_id: String,
-    recording_id: Option<String>,
+    recording_id: String,
 ) -> Result<(), String> {
-    if let Some(id) = recording_id.clone() {
-        // A recording whose audio could not all be saved fails here, and its
-        // session is never asked for text. A slow disk waits on a blocking thread.
-        let state = state.inner().clone();
-        tauri::async_runtime::spawn_blocking(move || wait_until_saved(&state.recordings, &id))
-            .await
-            .map_err(|e| e.to_string())??;
-    }
+    // A recording whose audio could not all be saved fails here, and its
+    // session is never asked for text. A slow disk waits on a blocking thread.
+    let app_state = state.inner().clone();
+    let id = recording_id.clone();
+    tauri::async_runtime::spawn_blocking(move || wait_until_saved(&app_state.recordings, &id))
+        .await
+        .map_err(|e| e.to_string())??;
     let sessions = transcription(&state)?;
     sessions
-        .finalize(&session_id, || {
-            recording_id
-                .map(|id| saved_recording(&state, &app_handle, &id))
-                .transpose()
-        })
+        .finalize(&session_id, || saved_recording(&state, &app_handle, &recording_id))
         .await
 }
 
