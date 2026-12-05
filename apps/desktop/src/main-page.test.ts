@@ -922,6 +922,33 @@ describe("settings the page shows", () => {
     expect([field("menu-key-input").value, savedKeys()]).toEqual(["sk-...abcd", ["sk-first", "sk-second"]]);
   });
 
+  for (const [box, setting] of [
+    ["menu-prompt-input", "transcriptionPrompt"],
+    ["menu-refine-prompt-input", "refinePrompt"],
+  ] as const) {
+    it(`keeps a newer ${setting} typed while an earlier one saves`, async () => {
+      await loadPage();
+      let finishSave!: () => void;
+      answerWith({ app_save_settings: () => new Promise<void>((resolve) => (finishSave = resolve)).then(() => savedSettings) });
+      const type = (text: string) => {
+        field(box).value = text;
+        field(box).dispatchEvent(new Event("input"));
+      };
+      type("Alpha");
+      field(box).dispatchEvent(new Event("blur"));
+      type("Beta");
+      finishSave();
+      await settled();
+      expect(field(box).value).toBe("Beta");
+
+      answerWith({});
+      field(box).dispatchEvent(new Event("blur"));
+      await settled();
+      const saved = commandCalls("app_save_settings").map(([, { change }]) => change[setting]);
+      expect([field(box).value, saved]).toEqual(["Beta", ["Alpha", "Beta"]]);
+    });
+  }
+
   it("sends one layout each time the idle pill is hidden or shown, and none for other settings", async () => {
     await loadPage();
 

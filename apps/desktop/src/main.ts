@@ -1077,10 +1077,12 @@ menuKeyLink.addEventListener("click", (event) => {
 // ---------------------------------------------------------------------------
 async function persistPromptInput() {
   if (!promptDirty) return;
-  await saveSettings({ transcriptionPrompt: menuPromptInput.value }, {
+  const transcriptionPrompt = menuPromptInput.value;
+  await saveSettings({ transcriptionPrompt }, {
     busy: "prompt",
     done: () => "Transcription prompt saved",
-    saved: () => { promptDirty = false; },
+    // A newer prompt typed meanwhile stays in the box and is saved on leaving it.
+    saved: () => { promptDirty = menuPromptInput.value !== transcriptionPrompt; },
     onError: () => { promptDirty = true; },
   });
 }
@@ -1096,9 +1098,14 @@ menuPromptInput.addEventListener("blur", () => void persistPromptInput());
 // ---------------------------------------------------------------------------
 async function persistRefineInput() {
   if (!refineDirty) return;
-  await saveSettings({ refineEnabled: menuRefineToggle.checked, refinePrompt: menuRefinePromptInput.value }, {
+  const refineEnabled = menuRefineToggle.checked;
+  const refinePrompt = menuRefinePromptInput.value;
+  await saveSettings({ refineEnabled, refinePrompt }, {
     busy: "refine",
-    saved: () => { refineDirty = false; },
+    // A newer switch or prompt changed meanwhile stays shown and is saved next.
+    saved: () => {
+      refineDirty = menuRefineToggle.checked !== refineEnabled || menuRefinePromptInput.value !== refinePrompt;
+    },
     onError: () => { refineDirty = true; },
   });
 }
