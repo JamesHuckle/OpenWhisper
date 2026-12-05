@@ -1134,6 +1134,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_a_rate_limit_sets_the_wait() {
+        let server = TestServer::start(vec![
+            server_error(503).retry_after(5),
+            Reply::response("Tidied."),
+        ])
+        .await;
+        let started = std::time::Instant::now();
+
+        let text = api(&server, "sk-test")
+            .respond("gpt-5-nano", "Rules", "text", "minimal")
+            .await
+            .unwrap();
+
+        assert_eq!(text, "Tidied.");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
     async fn a_cancel_during_the_wait_sends_nothing_more() {
         let server =
             TestServer::start(vec![server_error(503), Reply::transcript("Too late.")]).await;
