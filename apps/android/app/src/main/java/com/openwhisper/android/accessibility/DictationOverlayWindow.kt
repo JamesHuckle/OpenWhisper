@@ -35,6 +35,8 @@ class DictationOverlayWindow(
     val controlHeightPx = context.dp(OverlayKeyGeometry.HEIGHT_DP)
     private var attached = false
     private var movementBounds: OverlayMovementBounds? = null
+    // Where WindowManager last placed the key; null after hiding or a failed layout.
+    private var laidOutPosition: ScreenPoint? = null
     // Home is where the key sits while the keyboard is open; it survives restarts.
     private var customPosition = loadCustomPosition()
     // While dictation continues with the keyboard closed the key floats; moving it
@@ -102,6 +104,8 @@ class DictationOverlayWindow(
     }
 
     private fun place(position: ScreenPoint, bounds: OverlayMovementBounds): Boolean {
+        // Each selection change refreshes the key; skip WindowManager when nothing moved.
+        if (attached && position == laidOutPosition && bounds == movementBounds) return true
         movementBounds = bounds
         layout.x = position.x
         layout.y = position.y
@@ -112,10 +116,12 @@ class DictationOverlayWindow(
                 windowManager.addView(control, layout)
                 attached = true
             }
+            laidOutPosition = position
             true
         }.getOrElse { error ->
             Log.e("OpenWhisperOverlay", "Unable to show accessibility overlay", error)
             attached = false
+            laidOutPosition = null
             false
         }
     }
@@ -127,6 +133,7 @@ class DictationOverlayWindow(
         cancelTouch()
         runCatching { windowManager.removeView(control) }
         attached = false
+        laidOutPosition = null
     }
 
     fun render(state: DictationState) {
@@ -302,9 +309,13 @@ class DictationOverlayWindow(
         layout.y = clamped.y
         val normalized = NormalizedOverlayPosition.from(clamped, bounds)
         if (floating) floatingPosition = normalized else customPosition = normalized
-        if (attached) {
+        if (attached && clamped != laidOutPosition) {
             runCatching { windowManager.updateViewLayout(control, layout) }
-                .onFailure { Log.e("OpenWhisperOverlay", "Unable to move accessibility overlay", it) }
+                .onSuccess { laidOutPosition = clamped }
+                .onFailure {
+                    laidOutPosition = null
+                    Log.e("OpenWhisperOverlay", "Unable to move accessibility overlay", it)
+                }
         }
     }
 
