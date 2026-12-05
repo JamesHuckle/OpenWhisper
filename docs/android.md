@@ -52,11 +52,14 @@ during dictation still cancel insertion.
   the WAV header is brought up to date about once a second, without waiting
   for storage on the microphone thread, so a killed app still leaves a
   playable file; the file is forced to disk once, when the recording
-  finishes. The recording's `metadata.json` is written only when it starts
-  and closes, and meanwhile `RecordingStore` reads its size from the WAV
-  file, as the desktop does. Each recording gets its own handle: a stop
-  queued for one recording never ends the next, stop or cancel cleans it up
-  once, and the microphone stays taken until that clean-up finishes.
+  finishes. Transcribing a microphone recording no capture still holds first
+  rewrites a header left behind its audio, as the desktop does, so all the
+  audio a killed app saved is sent. The recording's `metadata.json` is
+  written only when it starts and closes, and meanwhile `RecordingStore`
+  reads its size from the WAV file, as the desktop does. Each recording gets
+  its own handle: a stop queued for one recording never ends the next, stop
+  or cancel cleans it up once, and the microphone stays taken until that
+  clean-up finishes.
 - `FlacFileEncoder` turns each upload part into lossless FLAC with the phone's
   own `MediaCodec` encoder, about half the bytes of WAV for speech, reading
   the part from the saved file in blocks and keeping the encoder's output

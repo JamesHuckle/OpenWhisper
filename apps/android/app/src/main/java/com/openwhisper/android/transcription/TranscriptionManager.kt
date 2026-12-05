@@ -86,18 +86,20 @@ class TranscriptionManager(
             }
             TranscriptionJob(recordingId, origin, newClient, callbacks).also { job ->
                 job.showResultInApp = showResultInApp
-                jobs[recordingId] = job
                 // Reserved before the status change, whose cleanup could
                 // otherwise delete an old recording just as its retry starts.
-                store.reserve(recordingId)
+                // A capture a crash left unfinished has its audio header
+                // repaired first, so all its saved audio is sent.
+                store.reserveForTranscription(recordingId)
                 try {
                     store.finish(recordingId, "transcribing")
                 } catch (error: Exception) {
-                    // Never run, so never left registered or reserved.
-                    jobs.remove(recordingId, job)
+                    // Never run, so never left reserved.
                     store.release(recordingId)
                     throw error
                 }
+                // Registered only once it will run.
+                jobs[recordingId] = job
             }
         }
         callbacks.execute { listeners.forEach { it.onStarted(job) } }

@@ -361,6 +361,43 @@ class TranscriptionManagerTest {
     }
 
     @Test
+    fun aCaptureACrashLeftBeforeItsFirstSecondSendsAllItsAudio() {
+        // Half a second reached the file, then the app died before the first
+        // checkpoint: the header still counts no audio at all.
+        val writer = RecordingStore.forDirectory(root).beginPcm("Cut short", 16_000)
+        writer.write(ByteArray(16_000) { 7 }, 16_000)
+        val left = store.list().single()
+        val sent = CopyOnWriteArrayList<TranscriptionAudio>()
+        val client = object : TranscriptionClient {
+            override fun transcribe(audio: TranscriptionAudio): String {
+                sent += audio
+                return "Half a second"
+            }
+
+            override fun cancel() = Unit
+        }
+        val manager = manager(newClient = { client }, background = Direct)
+
+        // A header that cannot be repaired stops the job before it starts.
+        val audioFile = store.file(left)
+        assertTrue(audioFile.setWritable(false))
+        val refused = try {
+            runCatching { manager.submit(left, TranscriptionOrigin.BULK) }
+        } finally {
+            audioFile.setWritable(true)
+        }
+        assertTrue(refused.isFailure)
+        assertFalse(left.id in manager.runningIds())
+        assertEquals("recording", store.get(left.id)?.status)
+
+        manager.submit(left, TranscriptionOrigin.BULK)
+
+        assertEquals(16_000L, sent.single().pcmDataLength)
+        assertEquals("complete", store.get(left.id)?.status)
+        assertEquals("Half a second", store.get(left.id)?.transcript)
+    }
+
+    @Test
     fun runningIdsNamesEveryUnfinishedJobAtOneMoment() {
         val uploads = QueuedRunner()
         val client = BlockingClient("text").also { it.release.countDown() }

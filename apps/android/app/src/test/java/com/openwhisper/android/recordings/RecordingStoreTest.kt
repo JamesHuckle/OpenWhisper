@@ -1,5 +1,8 @@
 package com.openwhisper.android.recordings
 
+import com.openwhisper.android.audio.PcmWavInfo
+import com.openwhisper.android.audio.WavEncoder
+import com.openwhisper.android.audio.pcm16MonoWav
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
@@ -282,6 +285,67 @@ class RecordingStoreTest {
             assertEquals(64_000, littleEndianInt(wav, 40))
             assertArrayEquals(oneSecond, wav.copyOfRange(44, 44 + 32_000))
             writer.finish("cancelled")
+        }
+    }
+
+    @Test
+    fun aCaptureACrashCutShortCountsAllItsWholeSamplesWhenTranscribedAgain() {
+        withRoot { root ->
+            // 2.5 s and one odd byte reach the file, then the app dies: the
+            // header still counts the 2 s of the last checkpoint.
+            val writer = RecordingStore.forDirectory(root).beginPcm("Cut short", 16_000)
+            val audio = ByteArray(80_001) { (it % 97).toByte() }
+            listOf(0..<32_000, 32_000..<64_000, 64_000..<80_001).forEach { piece ->
+                writer.write(audio.sliceArray(piece), piece.count())
+            }
+            // The next process tried it once with that header, and it failed.
+            val store = RecordingStore.forDirectory(root)
+            val id = store.list().single().id
+            store.finish(id, "failed", error = "Network down")
+            val file = store.file(store.get(id)!!)
+            assertEquals(64_000L, WavEncoder.inspectPcm16Mono(file)?.dataLength)
+
+            store.reserveForTranscription(id)
+
+            val wav = file.readBytes()
+            assertEquals(36 + 80_000, littleEndianInt(wav, 4))
+            assertEquals(80_000, littleEndianInt(wav, 40))
+            assertEquals(PcmWavInfo(16_000, 44, 80_000), WavEncoder.inspectPcm16Mono(file))
+            assertArrayEquals(audio, wav.copyOfRange(44, wav.size))
+        }
+    }
+
+    @Test
+    fun transcribingLeavesALiveCaptureAnImportAndAnUpToDateHeaderAsTheyAre() {
+        withStore { store ->
+            val live = store.beginPcm("Live", 16_000)
+            val oneSecond = ByteArray(32_000)
+            live.write(oneSecond, oneSecond.size)
+            live.write(oneSecond, 16_000)
+            val liveId = store.list().single().id
+            // An imported WAV whose header counts less than the file holds.
+            val imported = store.import(
+                name = "short-header.wav",
+                mimeType = "audio/wav",
+                extension = "wav",
+                input = ByteArrayInputStream(pcm16MonoWav(ByteArray(0), 16_000) + oneSecond),
+            )
+            val finished = store.beginPcm("Finished", 16_000).run {
+                write(oneSecond, oneSecond.size)
+                finish("saved")
+            }
+            val files = listOf(liveId, imported.id, finished.id).map { store.file(store.get(it)!!) }
+            files.forEach { assertTrue(it.setLastModified(1_000_000)) }
+            val before = files.map(File::readBytes)
+
+            listOf(liveId, imported.id, finished.id).forEach(store::reserveForTranscription)
+
+            files.zip(before).forEach { (file, bytes) ->
+                assertArrayEquals(bytes, file.readBytes())
+                // Untouched, so a retry still matches its saved parts.
+                assertEquals(1_000_000L, file.lastModified())
+            }
+            live.finish("saved")
         }
     }
 

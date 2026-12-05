@@ -73,6 +73,25 @@ class RecordingStore private constructor(
         }
     }
 
+    /**
+     * [reserve]s [id] for a transcription. A microphone recording that nothing
+     * holds is no longer being captured, but a crash during its capture can
+     * have left its audio header, brought up to date only about once a
+     * second, counting less audio than the file holds, whatever its status
+     * says now: the header is first rewritten to count all of it, as the
+     * desktop app does. A header that already matches is left alone.
+     */
+    fun reserveForTranscription(id: String) {
+        synchronized(lock) {
+            if (id !in reservations) {
+                get(id)
+                    ?.takeIf { it.source == MICROPHONE }
+                    ?.let { WavEncoder.repairPcm16MonoHeader(file(it)) }
+            }
+            reserve(id)
+        }
+    }
+
     /** Ends one [reserve]; past the limit, the recording goes at the next cleanup. */
     fun release(id: String) {
         synchronized(lock) {
@@ -94,7 +113,7 @@ class RecordingStore private constructor(
                 id = id,
                 createdAtMs = System.currentTimeMillis(),
                 name = name,
-                source = "microphone",
+                source = MICROPHONE,
                 mimeType = "audio/wav",
                 fileName = file.name,
                 status = RECORDING,
@@ -270,6 +289,7 @@ class RecordingStore private constructor(
     companion object {
         const val RETAIN_COUNT = 10
         private const val RECORDING = "recording"
+        private const val MICROPHONE = "microphone"
         private const val METADATA_FILE = "metadata.json"
         private const val PARTS_FILE = "parts.json"
         private val SUPPORTED_EXTENSIONS =

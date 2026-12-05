@@ -75,6 +75,19 @@ object WavEncoder {
         }
     }.getOrNull()
 
+    /**
+     * Rewrites the header of [file], a 16-bit mono PCM WAV file laid out as
+     * [header] writes it, to count every whole sample the file holds, for a
+     * recording whose writer stopped before bringing its header up to date.
+     * Any other file is left as it is.
+     */
+    fun repairPcm16MonoHeader(file: File) {
+        val wav = inspectPcm16Mono(file)?.takeIf { it.dataOffset == HEADER_BYTES.toLong() } ?: return
+        val wholeSampleBytes = (file.length() - HEADER_BYTES).let { it - it % 2 }
+        if (wholeSampleBytes == wav.dataLength) return
+        RandomAccessFile(file, "rw").use { it.write(header(wholeSampleBytes, wav.sampleRate)) }
+    }
+
     /** Reads [length] bytes, throwing EOFException if the file ends first. */
     private fun RandomAccessFile.readLittleEndian(length: Int): ByteBuffer =
         ByteBuffer.wrap(ByteArray(length).also(::readFully)).order(ByteOrder.LITTLE_ENDIAN)
