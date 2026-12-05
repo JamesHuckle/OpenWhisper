@@ -6,9 +6,12 @@ control works), start the Tauri dev app with remote debugging, then run:
     python realtime-target-smoke.py speech.wav --target-window Notepad --expect "hello world"
 
 The script brings the target window to the front so the app locks it as the
-dictation target, feeds the WAV to the app's development smoke hook, and
-passes only when the expected words appear in the field's text. Returning to
-idle alone is not enough: the app also goes idle after a failure.
+dictation target, and feeds the WAV to the app's development smoke hook,
+which dictates it as a normal dictation with the WAV in place of the
+microphone. It passes only when the expected words appear in the field's
+text and the app log (--app-log) gained no line saying the dictation fell
+back to Standard transcription. Returning to idle alone is not enough: the
+app also goes idle after a failure.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import re
 import sys
 import time
@@ -25,6 +29,9 @@ import wave
 _WM_GETTEXT = 0x000D
 _WM_GETTEXTLENGTH = 0x000E
 _SMTO_ABORTIFHUNG = 0x0002
+# What the app logs when a Live dictation is transcribed with Standard
+# instead (src-tauri/src/transcription_sessions.rs).
+_STANDARD_FALLBACK = "using Standard"
 
 
 def normalize(text: str) -> str:
@@ -38,6 +45,26 @@ def dictated_into(before: str, after: str, expected: str) -> bool:
     if not phrase:
         raise ValueError("--expect must contain at least one word")
     return normalize(after).count(phrase) > normalize(before).count(phrase)
+
+
+def standard_fallback_lines(log_text: str) -> list[str]:
+    """The app log lines that say a Live dictation fell back to Standard."""
+    return [line for line in log_text.splitlines() if _STANDARD_FALLBACK in line]
+
+
+def log_size(path: str) -> int:
+    return os.path.getsize(path) if os.path.exists(path) else 0
+
+
+def log_since(path: str, size: int) -> str:
+    """What the app logged after the log held `size` bytes."""
+    if not os.path.exists(path):
+        raise SystemExit(f"FAIL no app log at {path}; pass --app-log")
+    if os.path.getsize(path) < size:
+        raise SystemExit("FAIL the app log was rotated during the run; run it again")
+    with open(path, "rb") as log:
+        log.seek(size)
+        return log.read().decode("utf-8", errors="replace")
 
 
 class Win32TextField:
@@ -161,6 +188,13 @@ def main() -> None:
         help="Words the WAV says; they must appear in the target field",
     )
     parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument(
+        "--app-log",
+        default=os.path.join(
+            os.environ.get("LOCALAPPDATA", ""), "com.openwhisper.app", "logs", "openwhisper.log"
+        ),
+        help="The app's openwhisper.log, read for a Standard fallback",
+    )
     args = parser.parse_args()
     if not normalize(args.expect):
         parser.error("--expect must contain at least one word")
@@ -214,6 +248,7 @@ def main() -> None:
         for offset in range(0, len(pcm), chunk_bytes)
     ]
     payload = base64.b64encode(json.dumps(chunks).encode()).decode()
+    app_log_size = log_size(args.app_log)
     started = time.monotonic()
     evaluate(f"window.__openwhisperRealtimeSmoke(JSON.parse(atob('{payload}')), 100); 'started'")
 
@@ -231,6 +266,9 @@ def main() -> None:
             if state == "idle" and seen_active:
                 finished = True
             if finished and dictated_into(before, field.text(), args.expect):
+                fallback = standard_fallback_lines(log_since(args.app_log, app_log_size))
+                if fallback:
+                    raise SystemExit(f"FAIL the dictation fell back to Standard: {fallback[0]}")
                 print(f"PASS total={time.monotonic() - started:.3f}s")
                 return
     finally:

@@ -409,8 +409,7 @@ async fn worker_stop_session(
 
 /// Finishes a session; the result arrives as its final or error event. A
 /// Standard session transcribes its saved recording. A Live one does so only
-/// when the Live text cannot be had. The development smoke run sends no
-/// `recording_id`, so a Live failure is reported instead.
+/// when the Live text cannot be had.
 #[tauri::command]
 async fn worker_finalize_session_audio(
     app_handle: AppHandle,

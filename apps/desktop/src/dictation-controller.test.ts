@@ -8,6 +8,7 @@ import {
 } from "./dictation-controller";
 import { DEFAULT_TRANSCRIPTION_MODEL, LIVE_TRANSCRIPTION_MODEL } from "./models";
 import { PCM_CHUNK_FRAMES, Pcm16Chunker } from "./pcm-capture";
+import { createRealtimeSmokeRun } from "./realtime-smoke";
 
 type Call = { command: string; args: unknown; headers?: Record<string, string> };
 type Deferred = { resolve: (value: unknown) => void; reject: (error: unknown) => void };
@@ -496,45 +497,42 @@ describe("dictation controller", () => {
     expect(dictation.state).toBe("idle");
   });
 
-  it("finalizes the development smoke run with only its session, so a Live failure fails it", async () => {
-    const { app, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
+  it("dictates the development smoke run's audio as a normal Live dictation and pastes its result", async () => {
+    const microphone = fakeCapture();
+    const smoke = createRealtimeSmokeRun(microphone.capture, async () => ({
+      hasOpenaiApiKey: true,
+      transcriptionModel: LIVE_TRANSCRIPTION_MODEL,
+    }));
+    const { app, dictation } = setup(LIVE_TRANSCRIPTION_MODEL, { capture: smoke.capture });
     app.answers.worker_start_session = { session_id: "s-1", live: true };
 
-    await dictation.runRealtimeSmoke([btoa("\x01"), btoa("\x02")], 0);
+    await smoke.run(dictation, [btoa("\x01"), btoa("\x02")], 0);
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello world" }));
 
-    expect(app.named("recording_begin")[0].args).toMatchObject({ live: true });
     expect(app.named("worker_start_session")[0].args).toEqual({ recordingId: "rec-1" });
     expect(audioSent(app)).toEqual(["rec-1:1", "rec-1:2"]);
+    // As for any dictation, the app may fall back to Standard; the Windows
+    // driver fails a run whose app log shows that it did.
     expect(app.named("worker_finalize_session_audio").map((call) => call.args)).toEqual([
-      { sessionId: "s-1" },
+      { sessionId: "s-1", recordingId: "rec-1" },
     ]);
-    // Closing the recording first ends the audio its session waits for.
-    expect(app.commands().slice(-2)).toEqual(["recording_finish", "worker_finalize_session_audio"]);
-    expect(dictation.state).toBe("transcribing");
+    expect(app.named("insert_final_text").map((call) => call.args)).toEqual([{ text: "Hello world" }]);
+    expect(dictation.state).toBe("idle");
+    // The next dictation records the microphone again.
+    await startRecording(dictation);
+    expect(microphone.capture.isActive()).toBe(true);
   });
 
-  it("fails the development smoke run when its Live connection cannot open", async () => {
-    const { app, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
-    app.answers.worker_start_session = { session_id: "s-1", live: false };
+  it("refuses the development smoke run unless Live transcription is chosen", async () => {
+    const smoke = createRealtimeSmokeRun(fakeCapture().capture, async () => ({
+      hasOpenaiApiKey: true,
+      transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL,
+    }));
+    const { app, dictation } = setup(DEFAULT_TRANSCRIPTION_MODEL, { capture: smoke.capture });
 
-    await expect(dictation.runRealtimeSmoke([btoa("\x01")], 0)).rejects.toThrow("could not open");
+    await expect(smoke.run(dictation, [btoa("\x01")], 0)).rejects.toThrow("Choose Live");
 
-    expect(app.commands().slice(-2)).toEqual(["worker_stop_session", "recording_finish"]);
-    expect(dictation.state).toBe("idle");
-  });
-
-  it.each([
-    ["recording_append_chunk", ["worker_stop_session", "recording_finish"]],
-    ["worker_start_session", ["worker_start_session", "recording_finish"]],
-  ])("closes the development smoke run's session and recording when %s fails", async (command, last) => {
-    const { app, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
-    app.answers.worker_start_session = { session_id: "s-1", live: true };
-    app.fail(command, new Error("Disk full"));
-
-    await expect(dictation.runRealtimeSmoke([btoa("\x01")], 0)).rejects.toThrow("Disk full");
-
-    expect(app.commands().slice(-2)).toEqual(last);
-    expect(dictation.state).toBe("idle");
+    expect(app.calls).toEqual([]);
   });
 
   it("types Live pieces into the field until the app stops typing", async () => {

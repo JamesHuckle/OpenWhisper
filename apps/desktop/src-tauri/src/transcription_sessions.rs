@@ -7,9 +7,11 @@
 //! order, while the user speaks (src/realtime.rs). When its Live text cannot be had (the connection
 //! could not open or closed, a chunk could not be sent, or finalizing
 //! failed), the saved recording is transcribed with the Standard model
-//! instead, once. Either is tidied before its final event. Live text,
-//! warnings and the result reach the window as `worker-session-event`
-//! payloads: `{ session_id, event }`.
+//! instead, once, and the log says `using Standard`: the Windows Live smoke
+//! test (qa/windows-overlay/realtime-target-smoke.py) fails on that line.
+//! Either is tidied before its final event. Live text, warnings and the
+//! result reach the window as `worker-session-event` payloads:
+//! `{ session_id, event }`.
 //!
 //! Stopping a session cancels its token: whatever request it is waiting for
 //! is dropped at once and it sends no more events.
@@ -67,8 +69,8 @@ enum FinalizeAudio {
         /// Sends the audio still queued, then hands back the connection.
         streaming: JoinHandle<Result<LiveStream, String>>,
         /// The same audio, saved, transcribed with Standard transcription
-        /// instead when the Live text cannot be had. None for the
-        /// development smoke run, which must not hide a Live failure.
+        /// instead when the Live text cannot be had. None when the saved
+        /// recording could not be prepared: the Live text then stands alone.
         saved: Option<SavedAudio>,
     },
     /// The saved recording, always transcribed with Standard transcription.
@@ -571,6 +573,11 @@ impl Sessions {
                 let Some(saved) = &saved else {
                     return Err(NoTranscript::Failed("Live audio could not be sent".into()));
                 };
+                log_line!(
+                    "transcriber",
+                    "finalize session_id={:?} using Standard",
+                    session.id
+                );
                 return self.transcribe_saved(session, saved).await;
             }
         };

@@ -111,8 +111,11 @@ WhisperFlow is split into two runtime layers, in one process:
    the shell transcribes the saved recording once with the Standard model in
    the same session, and that final text is pasted over the Live draft. A
    Live session whose audio was not all sent checks the file for speech, not
-   the bytes it was sent. The development smoke run does not name its recording
-   here, so it has no fallback. For standard transcription the shell
+   the bytes it was sent. Each fallback logs `using Standard`, so the Windows
+   Live smoke test (`qa/windows-overlay/realtime-target-smoke.py`, a normal
+   dictation of a WAV in place of the microphone) fails when one ran. A Live
+   session whose saved recording cannot be prepared keeps its Live text,
+   without the fallback. For standard transcription the shell
    closes the WAV file and the transcriber reads it from disk in parts, each
    part a fixed byte range that fits one upload as WAV, one request each; a long recording's later parts are
    prompted with the text before them. For a microphone recording each part

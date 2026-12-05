@@ -865,52 +865,6 @@ export function createDictationController(deps: DictationDeps) {
     }
   }
 
-  // Native end-to-end smoke run for development builds. It deliberately uses
-  // the same Tauri commands, session events, and target-field streaming as a
-  // microphone recording; only the PCM source is deterministic test audio.
-  async function runRealtimeSmoke(chunks: string[], intervalMs = 100) {
-    if (state !== "idle") throw new Error(`Cannot start smoke test while state=${state}`);
-    const settings = await deps.settings();
-    if (!isLiveTranscription(settings.transcriptionModel)) {
-      throw new Error("Choose Live transcription before the realtime smoke test");
-    }
-    await invoke("capture_paste_target");
-    const recordingId = (await invoke("recording_begin", {
-      name: "Realtime smoke test",
-      live: true,
-    })) as string;
-    let sessionId: string | null = null;
-    try {
-      const session = await openSession(recordingId);
-      sessionId = session.session_id;
-      if (session.live === false) {
-        throw new Error("The Live connection could not open; see the debug log");
-      }
-      currentSessionId = sessionId;
-      liveTranscript = "";
-      streamTextToTarget = true;
-      targetWriteQueue = Promise.resolve();
-      setState("recording");
-      for (const chunkBase64 of chunks) {
-        // The test audio arrives as base64 text; the app sends raw bytes.
-        const chunk = Uint8Array.from(atob(chunkBase64), (char) => char.charCodeAt(0));
-        await sendAudioChunk(invoke, recordingId, chunk);
-        await new Promise((resolve) => setTimeout(resolve, intervalMs));
-      }
-      setState("transcribing");
-      // Closing the recording ends the session's audio. The finalize does not
-      // name it, so a Live failure fails the run instead of falling back to Standard.
-      await finishRecording(recordingId, "saved", "", "");
-      await invoke("worker_finalize_session_audio", { sessionId });
-    } catch (error) {
-      if (sessionId) await stopSession(sessionId);
-      await finishRecording(recordingId, "failed", "", errorMessage(error));
-      // A cancel meanwhile already reset the pill, which may now show a newer dictation.
-      if (sessionId && currentSessionId === sessionId) endSession();
-      throw error;
-    }
-  }
-
   return {
     get state(): WidgetState {
       return state;
@@ -934,6 +888,5 @@ export function createDictationController(deps: DictationDeps) {
     /** Queues a pushed session event; resolves once it has been handled. */
     receiveSessionEvent: (message: WorkerSessionEvent) =>
       queueSessionWork(() => handleSessionEvent(message)),
-    runRealtimeSmoke,
   };
 }

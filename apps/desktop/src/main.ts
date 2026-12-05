@@ -31,6 +31,7 @@ import {
 import { errorMessage } from "./error-message";
 import { createSettingsSaver } from "./settings-save";
 import { createRecordingListRefresh } from "./recording-list-refresh";
+import { createRealtimeSmokeRun } from "./realtime-smoke";
 import { METER_SLICES, startMeter } from "./meter";
 import "./styles.css";
 
@@ -325,10 +326,15 @@ const microphoneCapture = createMicrophoneCapture({
   },
   log: logDebug,
 });
+// Development builds can play test audio in place of the microphone (the
+// smoke hook below).
+const realtimeSmokeRun = import.meta.env.DEV
+  ? createRealtimeSmokeRun(microphoneCapture, currentSettings)
+  : null;
 
 const dictation = createDictationController({
   invoke,
-  capture: microphoneCapture,
+  capture: realtimeSmokeRun?.capture ?? microphoneCapture,
   settings: currentSettings,
   apiKeyKnownMissing: () => appSettings?.hasOpenaiApiKey === false,
   setState,
@@ -372,12 +378,13 @@ void listen<WorkerSessionEvent>("worker-session-event", ({ payload }) => {
   void dictation.receiveSessionEvent(payload);
 });
 
-// Native end-to-end smoke hook for development builds (runRealtimeSmoke in
-// dictation-controller.ts): real commands and events, deterministic audio.
-if (import.meta.env.DEV) {
+// Native end-to-end smoke hook for development builds (realtime-smoke.ts): a
+// normal dictation of deterministic audio.
+if (realtimeSmokeRun) {
   (window as typeof window & {
     __openwhisperRealtimeSmoke?: (chunks: string[], intervalMs?: number) => Promise<void>;
-  }).__openwhisperRealtimeSmoke = dictation.runRealtimeSmoke;
+  }).__openwhisperRealtimeSmoke = (chunks, intervalMs) =>
+    realtimeSmokeRun.run(dictation, chunks, intervalMs);
 }
 
 function logDebug(message: string) {
