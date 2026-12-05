@@ -16,21 +16,24 @@ use overlay_geometry::{
 };
 use paste_target::WriteOutcome;
 use recordings::{
-    append_audio, begin_recording, begin_transcription, finish_recording, import_recording,
-    list_menu_recordings, read_recording_metadata, recording_parts_path, recover_interrupted,
-    stop_live_audio, take_live_audio, wait_until_saved, ActiveRecording, RecordingMetadata,
+    append_audio, begin_recording, begin_transcription, close_left_open, finish_recording,
+    import_recording, list_menu_recordings, read_recording_metadata, recording_parts_path,
+    recover_interrupted, stop_live_audio, take_live_audio, wait_until_saved, ActiveRecording,
+    RecordingMetadata,
 };
 use serde::Deserialize;
 use settings::{frontend_settings_from, AppSettings, FrontendSettings, SettingsChange};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use sync::lock;
 use tauri::{
     ipc::{InvokeBody, Request},
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    webview::PageLoadEvent,
     AppHandle, Emitter, LogicalSize, Manager, Size, State, Window, WindowEvent,
 };
 use tauri_plugin_dialog::DialogExt;
@@ -66,8 +69,11 @@ struct AppState {
     // move skips its turn and tries again.
     placing: tokio::sync::Mutex<()>,
     // Microphone recordings in progress, by recording id. Each keeps its
-    // file open until the recording is transcribed or finished.
+    // file open until the recording is transcribed or finished, or the page
+    // that started it is reloaded.
     recordings: std::sync::Mutex<HashMap<String, ActiveRecording>>,
+    // How many pages the main window has started loading.
+    page_loads: AtomicU64,
 }
 
 fn resolve_overlay_anchor(state: &AppState) -> Option<OverlayAnchor> {
@@ -186,7 +192,8 @@ fn recording_begin(
     name: String,
     live: bool,
 ) -> Result<String, String> {
-    begin_recording(&state.recordings, &recordings_root(&app_handle)?, name, live)
+    let root = recordings_root(&app_handle)?;
+    begin_recording(&state.recordings, &root, name, live, &state.page_loads)
 }
 
 /// Takes an open recording's next audio, for its WAV file and, when it is
@@ -767,6 +774,7 @@ pub fn run() {
         overlay_layout: std::sync::Mutex::new(None),
         placing: tokio::sync::Mutex::new(()),
         recordings: std::sync::Mutex::new(HashMap::new()),
+        page_loads: AtomicU64::new(0),
     });
 
     tauri::Builder::default()
@@ -797,6 +805,23 @@ pub fn run() {
                 }
                 _ => {}
             }
+        })
+        // A reloaded page can no longer finish the recordings it started, so
+        // their files are closed, complete, off the main thread.
+        .on_page_load(|webview, payload| {
+            if webview.label() != "main" || payload.event() != PageLoadEvent::Started {
+                return;
+            }
+            let state = webview.state::<Arc<AppState>>().inner().clone();
+            let page = state.page_loads.fetch_add(1, Ordering::SeqCst) + 1;
+            let Ok(root) = recordings_root(webview.app_handle()) else {
+                return;
+            };
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(error) = close_left_open(&state.recordings, &root, page) {
+                    log_line!("recording", "closing a reloaded page's recordings failed: {error}");
+                }
+            });
         })
         .setup(|app| {
             // First, so every later line also reaches the log file.

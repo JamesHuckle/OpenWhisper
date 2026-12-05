@@ -678,6 +678,7 @@ mod tests {
     use base64::Engine;
     use std::io::{Seek, SeekFrom, Write};
     use std::path::PathBuf;
+    use std::sync::atomic::AtomicU64;
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
@@ -1402,7 +1403,9 @@ mod tests {
         .await;
         let h = harness(&server.base_url);
         let recordings = Mutex::default();
-        let recording = begin_recording(&recordings, &h.dir, "Live".into(), true).unwrap();
+        let page_loads = AtomicU64::new(0);
+        let recording =
+            begin_recording(&recordings, &h.dir, "Live".into(), true, &page_loads).unwrap();
         let chunks: Vec<Vec<u8>> = (1..=4).map(|step| tone(0.25, step * 1_000)).collect();
 
         // Two chunks are recorded before the connection opens.
@@ -1445,7 +1448,9 @@ mod tests {
         let server = RealtimeServer::start(vec![]).await;
         let h = harness(&server.base_url);
         let recordings = Mutex::default();
-        let recording = begin_recording(&recordings, &h.dir, "Live".into(), true).unwrap();
+        let page_loads = AtomicU64::new(0);
+        let recording =
+            begin_recording(&recordings, &h.dir, "Live".into(), true, &page_loads).unwrap();
         append_audio(&recordings, &recording, tone(0.5, 6_000)).unwrap();
         let live_audio = take_live_audio(&recordings, &recording);
 
@@ -1774,7 +1779,9 @@ mod tests {
         let server = RealtimeServer::start(vec![]).await;
         let h = harness(&server.base_url);
         let recordings = Mutex::default();
-        let recording = begin_recording(&recordings, &h.dir, "Live".into(), true).unwrap();
+        let page_loads = AtomicU64::new(0);
+        let recording =
+            begin_recording(&recordings, &h.dir, "Live".into(), true, &page_loads).unwrap();
         append_audio(&recordings, &recording, tone(0.5, 6_000)).unwrap();
         let live_audio = take_live_audio(&recordings, &recording);
         let started = h.sessions.start(live_settings(), live_audio).await.unwrap();

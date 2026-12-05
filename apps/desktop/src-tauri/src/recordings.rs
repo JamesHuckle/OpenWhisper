@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -52,6 +53,8 @@ pub struct ActiveRecording {
     live_audio: Option<LiveAudio>,
     /// The same token as the Live audio's.
     live_stopped: CancellationToken,
+    /// The window's page load that started it (see [`close_left_open`]).
+    page: u64,
 }
 
 /// The audio a Live session streams: what was captured before it opened waits
@@ -367,25 +370,41 @@ fn new_metadata(
     }
 }
 
+/// Closes the recordings that pages before the window's page load `page`
+/// started and saves their final size, so a reload's left-open files are
+/// complete. The newer page's recordings stay open.
+pub fn close_left_open(
+    recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
+    root: &std::path::Path,
+    page: u64,
+) -> Result<()> {
+    let left_open: Vec<String> = lock(recordings)
+        .iter()
+        .filter(|(_, active)| active.page < page)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for recording_id in left_open {
+        if let Some(metadata) = close_recording_file(recordings, &recording_id)? {
+            write_recording_metadata(root, &metadata)?;
+        }
+    }
+    Ok(())
+}
+
 /// Starts a microphone recording: an empty WAV file, kept open in
-/// `recordings`, whose saved details say "recording". One runs at a time, so
-/// any the window left open (for example after a reload) are closed first and
-/// their files are complete. Finishing or importing a recording prunes old
-/// ones, not starting it. `live` keeps its audio for a Live session too.
-/// Returns the new recording's id.
+/// `recordings`, whose saved details say "recording". Each stays open until
+/// it is finished, or until the page that started it is reloaded: `page_loads`
+/// counts the window's page loads, and one that started meanwhile closes it at
+/// once. Finishing or importing a recording prunes old ones, not starting it.
+/// `live` keeps its audio for a Live session too. Returns the new recording's id.
 pub fn begin_recording(
     recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
     root: &std::path::Path,
     name: String,
     live: bool,
+    page_loads: &AtomicU64,
 ) -> Result<String, String> {
-    let left_open: Vec<String> = lock(recordings).keys().cloned().collect();
-    for recording_id in left_open {
-        let closed = close_recording_file(recordings, &recording_id).map_err(|e| e.to_string())?;
-        if let Some(metadata) = closed {
-            write_recording_metadata(root, &metadata).map_err(|e| e.to_string())?;
-        }
-    }
+    let page = page_loads.load(Ordering::SeqCst);
     let id = Uuid::new_v4().to_string();
     let dir = root.join(&id);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -405,8 +424,14 @@ pub fn begin_recording(
     let live_stopped = CancellationToken::new();
     let live_audio = chunks.map(|chunks| LiveAudio { chunks, stopped: live_stopped.clone() });
     let active =
-        ActiveRecording { metadata, to_file, writing, to_live, live_audio, live_stopped };
+        ActiveRecording { metadata, to_file, writing, to_live, live_audio, live_stopped, page };
     lock(recordings).insert(id.clone(), active);
+    // The page reloaded while this opened, perhaps after its page load closed
+    // the files left open.
+    let now = page_loads.load(Ordering::SeqCst);
+    if now != page {
+        close_left_open(recordings, root, now).map_err(|e| e.to_string())?;
+    }
     Ok(id)
 }
 
@@ -626,17 +651,22 @@ mod tests {
         root: &std::path::Path,
     ) -> (std::sync::Mutex<HashMap<String, ActiveRecording>>, String) {
         let recordings = std::sync::Mutex::new(HashMap::new());
-        let id = begin_recording(&recordings, root, "Active".into(), false).unwrap();
+        let id = begin_recording(&recordings, root, "Active".into(), false, &AtomicU64::new(0))
+            .unwrap();
         append_four_bytes(&recordings, &id);
         (recordings, id)
     }
 
     #[test]
-    fn beginning_a_recording_saves_an_empty_wav_and_closes_the_one_left_open() {
+    fn beginning_a_recording_saves_an_empty_wav_and_a_reload_closes_the_ones_left_open() {
         let root = std::env::temp_dir().join(format!("openwhisper-begin-test-{}", Uuid::new_v4()));
         let recordings = std::sync::Mutex::new(HashMap::new());
+        let page_loads = AtomicU64::new(0);
+        let begin = |name: &str| {
+            begin_recording(&recordings, &root, name.into(), false, &page_loads).unwrap()
+        };
 
-        let first = begin_recording(&recordings, &root, "First".into(), false).unwrap();
+        let first = begin("First");
 
         let wav = fs::read(root.join(&first).join("audio.wav")).unwrap();
         assert_eq!(wav, recording_store::wav_header(0, 1, 2, 24_000));
@@ -649,17 +679,46 @@ mod tests {
         assert_eq!((details.status.as_str(), details.bytes), ("recording", 44));
         assert_eq!((details.transcript.as_str(), details.error.as_str()), ("", ""));
         append_four_bytes(&recordings, &first);
+        // A second start on the same page leaves the first open.
+        let second = begin("Second");
+        append_four_bytes(&recordings, &first);
+        assert_eq!(lock(&recordings).len(), 2);
 
-        // The window reloaded and started another without finishing the first.
-        let second = begin_recording(&recordings, &root, "Second".into(), false).unwrap();
+        // The window reloaded without finishing them, and the new page started another.
+        page_loads.store(1, Ordering::SeqCst);
+        let third = begin("Third");
+        close_left_open(&recordings, &root, 1).unwrap();
 
         let wav = fs::read(root.join(&first).join("audio.wav")).unwrap();
-        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 4);
+        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 8);
         let closed = read_recording_metadata(&root, &first).unwrap();
-        assert_eq!((closed.status.as_str(), closed.bytes), ("recording", 48));
-        let open: Vec<String> = lock(&recordings).keys().cloned().collect();
-        assert_eq!(open, [second.clone()]);
+        assert_eq!((closed.status.as_str(), closed.bytes), ("recording", 52));
         assert_eq!(read_recording_metadata(&root, &second).unwrap().bytes, 44);
+        let open: Vec<String> = lock(&recordings).keys().cloned().collect();
+        assert_eq!(open, [third]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_recording_still_opening_when_its_page_reloads_is_closed_once_open() {
+        let root = std::env::temp_dir().join(format!("openwhisper-begin-test-{}", Uuid::new_v4()));
+        let recordings = std::sync::Mutex::new(HashMap::new());
+        let page_loads = AtomicU64::new(0);
+        std::thread::scope(|scope| {
+            // Held so the start cannot add its file before the reload.
+            let held = lock(&recordings);
+            let start = scope.spawn(|| {
+                begin_recording(&recordings, &root, "Old page".into(), false, &page_loads)
+            });
+            while recording_folder_ids(&root).map_or(true, |ids| ids.is_empty()) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            page_loads.store(1, Ordering::SeqCst);
+            drop(held);
+            let id = start.join().unwrap().unwrap();
+            assert!(lock(&recordings).is_empty());
+            assert_eq!(read_recording_metadata(&root, &id).unwrap().bytes, 44);
+        });
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -667,7 +726,8 @@ mod tests {
     fn a_stalled_disk_never_holds_up_live_audio_and_every_chunk_is_still_written() {
         let root = std::env::temp_dir().join(format!("openwhisper-stall-test-{}", Uuid::new_v4()));
         let recordings = std::sync::Mutex::new(HashMap::new());
-        let id = begin_recording(&recordings, &root, "Live".into(), true).unwrap();
+        let id = begin_recording(&recordings, &root, "Live".into(), true, &AtomicU64::new(0))
+            .unwrap();
         let mut live_audio = take_live_audio(&recordings, &id).unwrap();
         // The writer waits until this report is read, as it does for a stalled disk.
         let (reply, report) = mpsc::sync_channel(0);
