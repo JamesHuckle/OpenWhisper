@@ -10,12 +10,10 @@ use base64::Engine;
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
-use tokio::sync::{watch, Mutex as AsyncMutex};
-use tokio::task::AbortHandle;
+use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
@@ -24,12 +22,11 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 /// How long a finished stretch may take to arrive after its commit.
 pub const FINAL_TIMEOUT: Duration = Duration::from_secs(120);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a closed connection may take to say goodbye in the background.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub type DeltaHandler = Arc<dyn Fn(String) + Send + Sync>;
-
-/// The finished text or why there is none; empty until the service answers.
-type Outcome = Option<Result<String, String>>;
 
 /// The websocket address for an API base address
 /// (`https://api.openai.com/v1` becomes `wss://api.openai.com/v1/realtime`).
@@ -49,12 +46,12 @@ pub fn realtime_url(base_url: &str) -> String {
 }
 
 /// A persistent Realtime connection that takes PCM while recording.
+/// Dropping it closes the connection.
 pub struct RealtimeStream {
-    sink: Arc<AsyncMutex<SplitSink<Socket, Message>>>,
-    outcome: watch::Receiver<Outcome>,
-    closed: AtomicBool,
-    finish: watch::Sender<Outcome>,
-    reader: AbortHandle,
+    /// None once the connection is closed.
+    sink: Option<SplitSink<Socket, Message>>,
+    /// Reads the service's events; its result is the finished text.
+    reader: JoinHandle<Result<String, String>>,
 }
 
 impl RealtimeStream {
@@ -104,24 +101,15 @@ impl RealtimeStream {
             .map_err(|_| "Realtime connection timed out".to_string())?
             .map_err(|error| format!("Realtime connection failed: {error}"))?;
 
-        let (finish, outcome) = watch::channel(None);
-        let reader_finish = finish.clone();
-        let reader = tokio::spawn(async move {
-            publish_first_outcome(&reader_finish, read_events(events, on_delta).await);
-        })
-        .abort_handle();
         Ok(Self {
-            sink: Arc::new(AsyncMutex::new(sink)),
-            outcome,
-            closed: AtomicBool::new(false),
-            finish,
-            reader,
+            sink: Some(sink),
+            reader: tokio::spawn(read_events(events, on_delta)),
         })
     }
 
-    pub async fn append(&self, audio: &[u8]) -> Result<(), String> {
-        if self.closed.load(Ordering::SeqCst) {
-            return Err("Realtime transcription session is closed".into());
+    pub async fn append(&mut self, audio: &[u8]) -> Result<(), String> {
+        if self.sink.is_none() {
+            return Err(closed_error());
         }
         if audio.is_empty() {
             return Ok(());
@@ -135,10 +123,7 @@ impl RealtimeStream {
 
     /// Asks for the finished text of everything appended, waits for it and
     /// closes the connection.
-    pub async fn finalize(&self, timeout: Duration) -> Result<String, String> {
-        if self.closed.load(Ordering::SeqCst) {
-            return Err("Realtime transcription session is closed".into());
-        }
+    pub async fn finalize(&mut self, timeout: Duration) -> Result<String, String> {
         // The commit's send is bounded too: a peer that stops reading leaves it
         // waiting on a full socket, and the saved-audio fallback never starts.
         let commit = tokio::time::timeout(
@@ -147,50 +132,37 @@ impl RealtimeStream {
         )
         .await
         .unwrap_or_else(|_| Err("Realtime transcription timed out".into()));
+        // A closed stream fails its send, so its reader is awaited only once.
         let result = match commit {
-            Ok(()) => {
-                let mut outcome = self.outcome.clone();
-                let waited =
-                    match tokio::time::timeout(timeout, outcome.wait_for(Option::is_some)).await {
-                        Ok(Ok(done)) => done
-                            .clone()
-                            .unwrap_or_else(|| Err("Realtime transcription failed".into())),
-                        Ok(Err(_)) => Err("Realtime transcription failed".into()),
-                        Err(_) => Err("Realtime transcription timed out".into()),
-                    };
-                waited
-            }
+            Ok(()) => match tokio::time::timeout(timeout, &mut self.reader).await {
+                Ok(read) => read.unwrap_or_else(|_| Err("Realtime transcription failed".into())),
+                Err(_) => Err("Realtime transcription timed out".into()),
+            },
             Err(error) => Err(error),
         };
         self.close();
         result
     }
 
-    /// Ends the connection. A `finalize` still waiting stops at once.
-    pub fn close(&self) {
-        if self.closed.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        publish_first_outcome(
-            &self.finish,
-            Err("Realtime transcription session is closed".into()),
-        );
+    /// Ends the connection. Closing politely is done in the background, with
+    /// a time limit, so a stop or the next connection never waits for a peer
+    /// that stopped reading. Without a runtime the connection simply drops.
+    fn close(&mut self) {
         self.reader.abort();
-        // Closing politely needs the sink, which a send may still hold; it
-        // is done in the background so a cancel never waits for it. Without
-        // a runtime the connection simply drops with this stream.
+        let Some(mut sink) = self.sink.take() else {
+            return;
+        };
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let sink = self.sink.clone();
             runtime.spawn(async move {
-                let _ = sink.lock().await.close().await;
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, sink.close()).await;
             });
         }
     }
 
-    async fn send(&self, event: Value) -> Result<(), String> {
+    async fn send(&mut self, event: Value) -> Result<(), String> {
         self.sink
-            .lock()
-            .await
+            .as_mut()
+            .ok_or_else(closed_error)?
             .send(Message::text(event.to_string()))
             .await
             .map_err(|error| format!("Realtime connection failed: {error}"))
@@ -203,15 +175,8 @@ impl Drop for RealtimeStream {
     }
 }
 
-/// Publishes `result` unless a transcript or error was published first.
-fn publish_first_outcome(finish: &watch::Sender<Outcome>, result: Result<String, String>) {
-    finish.send_if_modified(|outcome| {
-        if outcome.is_some() {
-            return false;
-        }
-        *outcome = Some(result);
-        true
-    });
+fn closed_error() -> String {
+    "Realtime transcription session is closed".into()
 }
 
 /// Reads the service's events until the finished text, a failure or the end
@@ -439,7 +404,7 @@ mod tests {
         .await;
         let (on_delta, deltas) = collecting();
 
-        let stream =
+        let mut stream =
             RealtimeStream::connect(&server.base_url, "sk-test", "gpt-live-transcribe", on_delta)
                 .await
                 .unwrap();
@@ -476,7 +441,7 @@ mod tests {
         }])
         .await;
         let (on_delta, _) = collecting();
-        let stream = RealtimeStream::connect(&server.base_url, "sk-test", "m", on_delta)
+        let mut stream = RealtimeStream::connect(&server.base_url, "sk-test", "m", on_delta)
             .await
             .unwrap();
 
@@ -492,7 +457,7 @@ mod tests {
         }])
         .await;
         let (on_delta, _) = collecting();
-        let stream = RealtimeStream::connect(&server.base_url, "sk-test", "m", on_delta)
+        let mut stream = RealtimeStream::connect(&server.base_url, "sk-test", "m", on_delta)
             .await
             .unwrap();
 
@@ -506,7 +471,7 @@ mod tests {
     async fn a_clean_close_without_a_transcript_is_an_error_at_once() {
         let server = RealtimeServer::start(vec![Script::default()]).await;
         let (on_delta, _) = collecting();
-        let stream = RealtimeStream::connect(&server.base_url, "sk-test", "m", on_delta)
+        let mut stream = RealtimeStream::connect(&server.base_url, "sk-test", "m", on_delta)
             .await
             .unwrap();
 
@@ -518,45 +483,38 @@ mod tests {
             "{error}"
         );
         assert!(started.elapsed() < Duration::from_secs(10));
-    }
-
-    #[tokio::test]
-    async fn close_wakes_a_finalize_that_is_waiting() {
-        // This server never answers the commit.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-        tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            while socket.next().await.is_some() {}
-        });
-        let (on_delta, _) = collecting();
-        let stream = Arc::new(
-            RealtimeStream::connect(&base_url, "sk-test", "m", on_delta)
-                .await
-                .unwrap(),
+        // The finalize closed it.
+        assert_eq!(stream.append(&[1, 2]).await.unwrap_err(), closed_error());
+        assert_eq!(
+            stream.finalize(FINAL_TIMEOUT).await.unwrap_err(),
+            closed_error()
         );
-        let closer = stream.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            closer.close();
-        });
-
-        let error = stream.finalize(FINAL_TIMEOUT).await.unwrap_err();
-
-        assert!(error.contains("closed"), "{error}");
-        assert!(stream.append(&[1, 2]).await.is_err());
     }
 
     #[tokio::test]
     async fn a_commit_that_cannot_be_sent_times_out() {
-        let server = RealtimeServer::start(vec![Script::default()]).await;
+        // This server stops reading after the handshake.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let _socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            std::future::pending::<()>().await;
+        });
         let (on_delta, _) = collecting();
-        let stream = RealtimeStream::connect(&server.base_url, "sk-test", "m", on_delta)
+        let mut stream = RealtimeStream::connect(&base_url, "sk-test", "m", on_delta)
             .await
             .unwrap();
-        // Holds the socket, as a send stuck on a peer that stopped reading does.
-        let _stuck = stream.sink.lock().await;
+        // Fills the socket until a send is stuck, as on a peer that stopped reading.
+        let chunk = vec![1; 1 << 20];
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while tokio::time::timeout(Duration::from_millis(200), stream.append(&chunk))
+                .await
+                .is_ok()
+            {}
+        })
+        .await
+        .expect("the socket never filled");
 
         let error = tokio::time::timeout(
             Duration::from_secs(10),
