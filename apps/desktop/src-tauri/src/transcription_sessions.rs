@@ -138,7 +138,7 @@ impl LiveStream {
     /// Sends the recording's audio, from its first chunk, until the recording
     /// closes. The first failure ends it: the Live text would miss words.
     async fn send_all(mut self, mut audio: LiveAudio) -> Result<Self, String> {
-        while let Some(chunk) = audio.recv().await {
+        while let Some(chunk) = audio.chunks.recv().await {
             self.send(&chunk).await?;
         }
         Ok(self)
@@ -316,7 +316,11 @@ impl Sessions {
             } else {
                 chosen
             },
-            cancel: CancellationToken::new(),
+            // Stopping the recording's Live audio also ends its session, so
+            // none of the audio queued for it is sent.
+            cancel: live_audio
+                .as_ref()
+                .map_or_else(CancellationToken::new, |audio| audio.stopped.child_token()),
             state: Mutex::default(),
         };
         let streaming = match live_audio {
@@ -354,7 +358,7 @@ impl Sessions {
                 return None;
             }
         };
-        if audio.is_closed() {
+        if audio.chunks.is_closed() {
             // The recording was cancelled or failed while this connected, so
             // none of its audio is streamed. The window stops the session.
             return None;
@@ -743,7 +747,7 @@ mod tests {
         /// A Live session and the sender of its recording's audio; dropping
         /// the sender closes the recording.
         async fn start_live(&self) -> (String, UnboundedSender<Vec<u8>>) {
-            let (audio, live_audio) = unbounded_channel();
+            let (audio, live_audio) = live_audio();
             let started = self
                 .sessions
                 .start(live_settings(), Some(live_audio))
@@ -796,6 +800,13 @@ mod tests {
             refine_enabled: false,
             ..AppSettings::default()
         }
+    }
+
+    /// A recording's Live audio and the sender of its chunks.
+    fn live_audio() -> (UnboundedSender<Vec<u8>>, LiveAudio) {
+        let (audio, chunks) = unbounded_channel();
+        let stopped = CancellationToken::new();
+        (audio, LiveAudio { chunks, stopped })
     }
 
     /// Sends audio until the session takes no more, as its connection closed.
@@ -1338,7 +1349,7 @@ mod tests {
         // A Live connection would reach this stand-in.
         let realtime = RealtimeServer::start(vec![]).await;
         let h = harness(&realtime.base_url);
-        let (audio, live_audio) = unbounded_channel();
+        let (audio, live_audio) = live_audio();
         let settings = AppSettings {
             transcription_model: "gpt-transcribe".into(),
             ..live_settings()
@@ -1737,11 +1748,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_recording_stopped_as_its_session_opens_streams_none_of_its_queued_audio() {
+        let server = RealtimeServer::start(vec![]).await;
+        let h = harness(&server.base_url);
+        let recordings = Mutex::default();
+        let recording = begin_recording(&recordings, &h.dir, "Live".into(), true).unwrap();
+        append_audio(&recordings, &recording, tone(0.5, 6_000)).unwrap();
+        let live_audio = take_live_audio(&recordings, &recording);
+        let started = h.sessions.start(live_settings(), live_audio).await.unwrap();
+        assert!(started.live);
+
+        // Cancelled before the window has the session's id to stop it with.
+        stop_live_audio(&recordings, &recording);
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(server.event_types(), [["session.update"]]);
+        wait_until_closed(&server).await;
+        h.sessions.stop(&started.session_id).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_live_connection_that_cannot_open_starts_a_standard_session() {
         // Nothing listens here, so the Live connection is refused.
         let server = TestServer::start(vec![Reply::transcript(DICTATED)]).await;
         let mut h = harness("http://127.0.0.1:9/v1");
-        let (audio, live_audio) = unbounded_channel();
+        let (audio, live_audio) = live_audio();
         let started = h
             .sessions
             .start(live_settings(), Some(live_audio))

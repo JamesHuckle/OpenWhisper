@@ -21,6 +21,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub const RECORDING_RETENTION_COUNT: usize = 10;
@@ -49,11 +50,17 @@ pub struct ActiveRecording {
     to_live: Option<UnboundedSender<Vec<u8>>>,
     /// The other end of `to_live`, until the Live session takes it.
     live_audio: Option<LiveAudio>,
+    /// The same token as the Live audio's.
+    live_stopped: CancellationToken,
 }
 
 /// The audio a Live session streams: what was captured before it opened waits
 /// here, and it ends when the recording closes.
-pub type LiveAudio = UnboundedReceiver<Vec<u8>>;
+pub struct LiveAudio {
+    pub chunks: UnboundedReceiver<Vec<u8>>,
+    /// Cancelled once none of it may be streamed, not even what is queued.
+    pub stopped: CancellationToken,
+}
 
 enum FileWork {
     Append(Vec<u8>),
@@ -113,14 +120,15 @@ pub fn take_live_audio(
     lock(recordings).get_mut(id)?.live_audio.take()
 }
 
-/// Streams no more of a recording's audio. A Live session still opening then
-/// streams none of it.
+/// Streams no more of a recording's audio, not even what is queued. A Live
+/// session still opening then streams none of it.
 pub fn stop_live_audio(
     recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
     id: &str,
 ) {
     if let Some(active) = lock(recordings).get_mut(id) {
         active.to_live = None;
+        active.live_stopped.cancel();
     }
 }
 
@@ -393,8 +401,11 @@ pub fn begin_recording(
     write_recording_metadata(root, &metadata).map_err(|e| e.to_string())?;
     let (to_file, queue) = mpsc::channel();
     let writing = std::thread::spawn(move || write_queued_audio(writer, queue));
-    let (to_live, live_audio) = live.then(unbounded_channel).unzip();
-    let active = ActiveRecording { metadata, to_file, writing, to_live, live_audio };
+    let (to_live, chunks) = live.then(unbounded_channel).unzip();
+    let live_stopped = CancellationToken::new();
+    let live_audio = chunks.map(|chunks| LiveAudio { chunks, stopped: live_stopped.clone() });
+    let active =
+        ActiveRecording { metadata, to_file, writing, to_live, live_audio, live_stopped };
     lock(recordings).insert(id.clone(), active);
     Ok(id)
 }
@@ -665,8 +676,8 @@ mod tests {
         append_audio(&recordings, &id, vec![1, 2]).unwrap();
         append_audio(&recordings, &id, vec![3, 4]).unwrap();
 
-        assert_eq!(live_audio.try_recv().unwrap(), [1, 2]);
-        assert_eq!(live_audio.try_recv().unwrap(), [3, 4]);
+        assert_eq!(live_audio.chunks.try_recv().unwrap(), [1, 2]);
+        assert_eq!(live_audio.chunks.try_recv().unwrap(), [3, 4]);
         assert_eq!(fs::read(root.join(&id).join("audio.wav")).unwrap().len(), 44);
         report.recv().unwrap().unwrap();
         wait_until_saved(&recordings, &id).unwrap();
