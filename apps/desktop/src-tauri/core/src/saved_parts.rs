@@ -9,8 +9,6 @@
 //!
 //! The desktop names the file (`parts.json` in the recording's folder) and
 //! deletes it when the transcription completes or the recording is pruned.
-//!
-//! This file needs no Tauri, so its tests run in the `core` crate.
 
 use crate::json_file::write_file_atomic;
 use crate::log_line;

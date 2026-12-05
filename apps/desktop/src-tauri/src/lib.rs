@@ -197,7 +197,7 @@ fn recording_begin(
 }
 
 /// Takes an open recording's next audio, for its WAV file and, when it is
-/// Live, its session (src/recordings.rs). The page sends raw bytes, with the
+/// Live, its session (core/src/recordings.rs). The page sends raw bytes, with the
 /// recording's id in a header: they skip the base64 text a JSON argument
 /// needs, so a chunk is never encoded on the page's main thread. If the
 /// webview blocks Tauri's IPC protocol, Tauri sends the same bytes as a JSON
@@ -735,7 +735,7 @@ fn setup_tray(app: &tauri::App) -> Result<()> {
     Ok(())
 }
 
-/// Sends the debug log (src/debug_log.rs) to stderr and to `openwhisper.log`
+/// Sends the debug log (core/src/debug_log.rs) to stderr and to `openwhisper.log`
 /// in the app log folder. Past 1 MiB the file is renamed with the date and a
 /// new one started, keeping one old file. Only the app's own lines are
 /// written: libraries such as reqwest and tungstenite log URLs and headers.

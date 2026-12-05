@@ -3,7 +3,6 @@
 //!
 //! The transcriber (src/transcriber.rs) reads saved recordings through this
 //! one parser, and encodes the parts it reads as FLAC (src/flac_upload.rs).
-//! This file needs no Tauri, so its tests run in the `core` crate.
 
 use crate::recording_store::{wav_header, WAV_HEADER_BYTES};
 use std::fs::File;

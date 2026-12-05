@@ -23,7 +23,7 @@ tauri-build = { version = "2.6.0", features = [] }
 anyhow = "1.0"
 arboard = "3"
 # The files that need no Tauri: settings, recordings, the OpenAI calls and
-# the write rules (core/lib.rs).
+# the write rules (core/src/lib.rs).
 openwhisper_core = { path = "core" }
 serde = { version = "1.0", features = ["derive"] }
 # Named by the code tauri::generate_context!() writes.

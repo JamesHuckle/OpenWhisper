@@ -2,8 +2,6 @@
 //! worth sending, the silence level, the prompt-echo check and the largest
 //! upload. They live in packages/protocol/audio-rules.json, built into the
 //! app, and their examples in packages/protocol/audio-examples/cases.json.
-//!
-//! This file needs no Tauri, so its tests run in the `core` crate.
 
 use crate::wav_file::read_wav_format;
 use serde::Deserialize;
@@ -13,7 +11,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 const SHARED_AUDIO_RULES_JSON: &str =
-    include_str!("../../../../packages/protocol/audio-rules.json");
+    include_str!("../../../../../packages/protocol/audio-rules.json");
 
 /// How much of a saved recording the silence check reads at a time: whole
 /// 16-bit samples.
@@ -183,7 +181,7 @@ mod tests {
 
     fn shared_cases() -> Value {
         serde_json::from_str(include_str!(
-            "../../../../packages/protocol/audio-examples/cases.json"
+            "../../../../../packages/protocol/audio-examples/cases.json"
         ))
         .unwrap()
     }

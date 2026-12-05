@@ -9,7 +9,7 @@ same models and dictation rules. Both apps call OpenAI directly.
 default and live models, the menu label and hint for each, the models that
 older saved settings move to, and the refine (tidy) model. The desktop settings
 menu (`apps/desktop/src/models.ts`) and the desktop's settings and sessions
-(`apps/desktop/src-tauri/src/models.rs`) read it; both are built into the app.
+(`apps/desktop/src-tauri/core/src/models.rs`) read it; both are built into the app.
 The Android build (`apps/android/app/build.gradle.kts`) reads
 `default_transcription_model` into `BuildConfig` as the model it sends. Change
 a model here only.
@@ -18,7 +18,7 @@ a model here only.
 
 `audio-rules.json` holds the rules every app follows before and after it
 sends a recording to OpenAI. The desktop builds it into the app
-(`apps/desktop/src-tauri/src/audio_rules.rs`); the Android build
+(`apps/desktop/src-tauri/core/src/audio_rules.rs`); the Android build
 (`apps/android/app/build.gradle.kts`) turns it into `BuildConfig` values for
 `AudioRules`.
 

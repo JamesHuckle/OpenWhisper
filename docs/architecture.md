@@ -18,9 +18,9 @@ WhisperFlow is split into two runtime layers, in one process:
      Credential Manager, macOS Keychain, Linux Secret Service), never in the
      file. On start, a plain key left by an older version is moved into the
      credential store and removed from the file only after the move succeeds
-     (`src-tauri/src/settings.rs`).
+     (`src-tauri/core/src/settings.rs`).
    - saved files: `settings.json` and each recording's `metadata.json` are
-     saved through `src-tauri/src/json_file.rs`. It writes a `.tmp` file,
+     saved through `src-tauri/core/src/json_file.rs`. It writes a `.tmp` file,
      flushes it to disk and renames it over the old file, keeping the old
      one as `.bak`; a damaged file is read from that backup instead, so a
      crash while saving never hides a recording or resets the settings. The
@@ -33,7 +33,7 @@ WhisperFlow is split into two runtime layers, in one process:
      never when a capture begins, so the microphone starts without reading
      every recording's details; at ten folders or fewer, on either platform,
      it reads none.
-   - debug log: `src-tauri/src/debug_log.rs` hands each line to Tauri's log
+   - debug log: `src-tauri/core/src/debug_log.rs` hands each line to Tauri's log
      plugin (`start_log` in `lib.rs`), which writes it to stderr and to
      `openwhisper.log` in the app log folder (release builds on Windows have
      no console). Only the app's own lines are written, never a library's.
@@ -43,9 +43,9 @@ WhisperFlow is split into two runtime layers, in one process:
      stderr only. The menu's "Open log folder" button opens the folder.
      Lines never hold dictated text, keys or prompts.
    - code layout: `src-tauri/src/lib.rs` holds the Tauri commands, the tray
-     and start-up. Logic that needs no Tauri sits in files beside it
-     (`settings.rs`, `recordings.rs`, `overlay_geometry.rs` and the files
-     named above). The `src-tauri/core` crate declares them once: the app
+     and start-up. Logic that needs no Tauri sits in the `src-tauri/core`
+     crate (`settings.rs`, `recordings.rs`, `overlay_geometry.rs` and the
+     files named above, in `core/src`): the app
      uses them from there, and it runs their tests on any system
      (`cargo test --locked -p openwhisper_core` in `src-tauri`). The two
      crates are one Cargo workspace with one `Cargo.lock`, so the tests
@@ -78,7 +78,7 @@ WhisperFlow is split into two runtime layers, in one process:
    names its recording as its session starts, so for any other, and for every
    import and retry, Live saved meanwhile or selected opens no websocket.
 3. The shell saves every audio chunk once, to the recording's WAV file
-   (`src-tauri/src/recording_store.rs`). The page sends each chunk once, as raw
+   (`src-tauri/core/src/recording_store.rs`). The page sends each chunk once, as raw
    bytes with its recording's id in a header, never as base64 text. The file
    stays open while recording; its header is brought up to date about once a
    second. Its `metadata.json` is written only when the
@@ -89,12 +89,12 @@ WhisperFlow is split into two runtime layers, in one process:
    stopped or duplicate one never changes the saved status. At start-up, before the window can act, a recording an
    earlier run left "recording" (its header repaired) or "transcribing" is
    marked failed with a message to press Transcribe, as Android does
-   (`recover_interrupted` in `src-tauri/src/recordings.rs`).
+   (`recover_interrupted` in `src-tauri/core/src/recordings.rs`).
    A recording the window left open when it reloaded is closed, complete, as
    the new page starts loading (`close_left_open`), so recordings never close
    each other and a new one never waits for an earlier one's file.
    Each chunk is queued for the file and, in a Live recording, for its session
-   (`append_audio` in `src-tauri/src/recordings.rs`). A thread per recording
+   (`append_audio` in `src-tauri/core/src/recordings.rs`). A thread per recording
    writes the file and a task per session streams to the Realtime websocket,
    so a slow disk never holds up Live text. A failed write is reported when
    the recording is finalized, or by `recording_wait_until_saved`, which a
@@ -123,7 +123,7 @@ WhisperFlow is split into two runtime layers, in one process:
    part a fixed byte range that fits one upload as WAV, one request each; a long recording's later parts are
    prompted with the text before them. For a microphone recording each part
    is encoded in memory as lossless FLAC just before it is sent
-   (`src-tauri/src/flac_upload.rs`, about half the bytes for speech). The log
+   (`src-tauri/core/src/flac_upload.rs`, about half the bytes for speech). The log
    records how long it took (`encode_ms`, about 65 ms per minute of audio in
    an ignored timing test in that file) and the WAV and FLAC sizes. When the
    FLAC cannot be made, is larger than one upload or the service refuses it,

@@ -2,10 +2,10 @@
 //! focused when recording started.
 //!
 //! The rules are plain data in, decision out, so they are shared by every
-//! platform and tested without Windows. The Windows code in `lib.rs` gathers
-//! an [`Observation`] just before each write and does what the decision says.
-//! Its only dependency is Serde, which sends each [`WriteOutcome`] to the
-//! frontend.
+//! platform and tested without Windows. The Windows code in the app's
+//! `lib.rs` gathers an [`Observation`] just before each write and does what
+//! the decision says. Its only dependency is Serde, which sends each
+//! [`WriteOutcome`] to the frontend.
 
 /// What the app saw just before writing, after it tried to bring the
 /// recording's target window back to the front.

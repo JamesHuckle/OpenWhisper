@@ -9,8 +9,7 @@
 //! once.
 //!
 //! The part rules are shared with the Android app
-//! (packages/protocol/audio-examples/cases.json). This file needs no Tauri,
-//! so its tests run in the `core` crate.
+//! (packages/protocol/audio-examples/cases.json).
 
 use crate::audio_rules::{
     kept_part_text, max_upload_bytes, pcm_is_silent, previous_part_text, rules,
@@ -1097,7 +1096,7 @@ mod tests {
     #[tokio::test]
     async fn long_recordings_follow_the_part_rules_shared_with_android() {
         let cases: Value = serde_json::from_str(include_str!(
-            "../../../../packages/protocol/audio-examples/cases.json"
+            "../../../../../packages/protocol/audio-examples/cases.json"
         ))
         .unwrap();
         let cases = cases["long_recording_parts"].as_array().unwrap();

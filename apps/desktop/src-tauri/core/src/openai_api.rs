@@ -11,8 +11,6 @@
 //! and warnings) gives only the error type, HTTP status and error code: an
 //! API message can quote the request, which holds the user's dictated words
 //! and prompts.
-//!
-//! This file needs no Tauri, so its tests run in the `core` crate.
 
 use crate::log_line;
 use crate::recording_store::extension_for_mime_type;

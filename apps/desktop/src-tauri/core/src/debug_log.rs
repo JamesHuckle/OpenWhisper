@@ -1,8 +1,8 @@
 //! One line of the app's debug log, with the part of the app it came from.
-//! The app (`start_log` in lib.rs) sends each line, through Tauri's log
-//! plugin, to stderr, for development, and to `openwhisper.log` in the app's
-//! log folder: release builds on Windows have no console, so the file is the
-//! only place a user's problem can be read back from.
+//! The app (`start_log` in src-tauri/src/lib.rs) sends each line, through
+//! Tauri's log plugin, to stderr, for development, and to `openwhisper.log`
+//! in the app's log folder: release builds on Windows have no console, so
+//! the file is the only place a user's problem can be read back from.
 //!
 //! The file gets only what stderr gets: never dictated text, keys or prompts.
 

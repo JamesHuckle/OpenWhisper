@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 // recording-list-refresh, target-write, overlay-layout, settings-save, meter
 // and the Rust core crate's tests).
 const desktopRoot = resolve(import.meta.dirname, "..");
-const nativeSourceDir = resolve(desktopRoot, "src-tauri/src");
+const nativeSourceDirs = ["src-tauri/src", "src-tauri/core/src"].map((dir) => resolve(desktopRoot, dir));
 const read = (path: string) => readFileSync(resolve(desktopRoot, path), "utf8");
 
 describe("desktop regression guards", () => {
@@ -48,7 +48,7 @@ describe("desktop regression guards", () => {
     // The page no longer sends the offset: Rust keeps its own copy, so a pill
     // whose copies differ would sit too high or be cut off at the bottom.
     const pagePadding = read("src/overlay-layout.ts").match(/WINDOW_BOTTOM_PADDING = (\d+);/)?.[1];
-    const nativePadding = read("src-tauri/src/overlay_geometry.rs").match(
+    const nativePadding = read("src-tauri/core/src/overlay_geometry.rs").match(
       /WINDOW_BOTTOM_PADDING_LOGICAL: f64 = (\d+)\.0;/,
     )?.[1];
 
@@ -74,9 +74,9 @@ describe("desktop regression guards", () => {
   it("writes debug lines through the log file, not only to the console", () => {
     // Bug (fixed in ff78eb6): Windows release builds have no console, so lines printed
     // with eprintln! were lost. debug_log.rs hands lines to the log plugin instead.
-    const printing = readdirSync(nativeSourceDir)
-      .filter((name) => name.endsWith(".rs"))
-      .filter((name) => readFileSync(resolve(nativeSourceDir, name), "utf8").includes("eprintln!"));
+    const printing = nativeSourceDirs
+      .flatMap((dir) => readdirSync(dir).map((name) => resolve(dir, name)))
+      .filter((path) => path.endsWith(".rs") && readFileSync(path, "utf8").includes("eprintln!"));
 
     expect(printing).toEqual([]);
   });

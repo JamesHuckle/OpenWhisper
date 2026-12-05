@@ -4,8 +4,6 @@
 //! when a cursor move should wake the thread that follows the cursor, and
 //! whether showing it takes focus.
 //! The Win32 calls that apply a placement are in `overlay_positioner.rs`.
-//!
-//! This file needs no Tauri, so its tests run in the `core` crate.
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 

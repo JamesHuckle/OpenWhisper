@@ -1,4 +1,4 @@
-# The desktop app's Rust files that need no Tauri (lib.rs). The app depends on
+# The desktop app's Rust files that need no Tauri (src/lib.rs). The app depends on
 # it by path and shares its workspace and Cargo.lock; its tests run on any
 # system, from apps/desktop/src-tauri:
 # cargo test --locked -p openwhisper_core
@@ -8,9 +8,6 @@ name = "openwhisper_core"
 version = "0.0.0"
 edition = "2021"
 publish = false
-
-[lib]
-path = "lib.rs"
 
 [dependencies]
 anyhow = "1.0"

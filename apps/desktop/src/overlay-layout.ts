@@ -1,6 +1,6 @@
 export const COLLAPSED_WIDTH = 38;
 export const COLLAPSED_HEIGHT = 14;
-/** Matches WINDOW_BOTTOM_PADDING_LOGICAL in src-tauri/src/overlay_geometry.rs. */
+/** Matches WINDOW_BOTTOM_PADDING_LOGICAL in src-tauri/core/src/overlay_geometry.rs. */
 export const WINDOW_BOTTOM_PADDING = 2;
 export const EXPANDED_WIDTH = 92;
 export const EXPANDED_HEIGHT = 26;

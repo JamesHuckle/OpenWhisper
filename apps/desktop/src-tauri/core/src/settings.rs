@@ -2,8 +2,6 @@
 //! key), loading and saving it together with the key in the credential store,
 //! and the copy the settings menu sees. Each dictation starts with the
 //! settings saved at that moment (src/transcription_sessions.rs).
-//!
-//! This file needs no Tauri, so its tests run in the `core` crate.
 
 use crate::json_file;
 use crate::log_line;

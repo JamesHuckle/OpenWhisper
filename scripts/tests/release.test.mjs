@@ -56,8 +56,8 @@ describe("release decision", () => {
       "apps/android/app/src/main/java/com/openwhisper/android/MainActivity.kt",
       "apps/desktop/src/main.ts",
       "apps/desktop/src-tauri/src/lib.rs",
-      "apps/desktop/src-tauri/src/transcriber.rs",
-      "apps/desktop/src-tauri/core/lib.rs",
+      "apps/desktop/src-tauri/core/src/transcriber.rs",
+      "apps/desktop/src-tauri/core/src/lib.rs",
       "packages/protocol/audio-rules.json",
       "packages/protocol/models.json",
       "scripts/build-windows-installer.ps1",
@@ -599,25 +599,18 @@ describe("release workflow", () => {
   });
 
   it("runs the tests of every desktop Rust file that has them", () => {
-    // The core crate declares the Rust files without Tauri once, for the app
-    // and its tests; a file it leaves out has tests that never run, and
-    // lib.rs cannot be built there at all.
-    const sourceDir = join(repositoryRoot, "apps/desktop/src-tauri/src");
-    const core = readRepo("apps/desktop/src-tauri/core/lib.rs");
-    const app = readRepo("apps/desktop/src-tauri/src/lib.rs");
-    // Files that call Win32 through the windows crate build only in the
-    // Windows app, so their tests run there.
-    const tested = readdirSync(sourceDir)
-      .filter((name) => name.endsWith(".rs"))
-      .map((name) => [name, readFileSync(join(sourceDir, name), "utf8")])
-      .filter(([, source]) => source.includes("#[cfg(test)]") && !/^use windows::/m.test(source))
-      .map(([name]) => name);
-    assert.ok(tested.includes("transcription_sessions.rs"));
-    assert.ok(!tested.includes("lib.rs"));
-    assert.ok(!tested.includes("text_inserter.rs"));
-    for (const name of tested) {
-      assert.ok(core.includes(`#[path = "../src/${name}"]`), name);
-      assert.ok(!app.includes(`mod ${name.replace(/\.rs$/, "")};`), name);
+    // The core crate holds the Rust files without Tauri, for the app and its
+    // tests; a file its lib.rs leaves out has tests that never run. Files the
+    // app keeps call Win32 through the windows crate, so their tests run there.
+    const rustFiles = (folder) => readdirSync(join(repositoryRoot, "apps/desktop/src-tauri", folder))
+      .filter((name) => name.endsWith(".rs") && name !== "lib.rs")
+      .map((name) => [name, readRepo(`apps/desktop/src-tauri/${folder}/${name}`)]);
+    const core = readRepo("apps/desktop/src-tauri/core/src/lib.rs");
+    const coreFiles = rustFiles("core/src").map(([name]) => name);
+    assert.ok(coreFiles.includes("transcription_sessions.rs"));
+    for (const name of coreFiles) assert.match(core, new RegExp(`^pub mod ${name.replace(/\.rs$/, "")};$`, "m"), name);
+    for (const [name, source] of rustFiles("src")) {
+      assert.ok(!source.includes("#[cfg(test)]") || /^use windows::/m.test(source), name);
     }
     assert.match(job("test-desktop"), /working-directory: apps\/desktop\/src-tauri\s+run: cargo test --locked -p openwhisper_core\n/);
   });

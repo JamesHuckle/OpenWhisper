@@ -7,7 +7,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-const SHARED_MODELS_JSON: &str = include_str!("../../../../packages/protocol/models.json");
+const SHARED_MODELS_JSON: &str = include_str!("../../../../../packages/protocol/models.json");
 
 #[derive(Debug, Deserialize)]
 struct SharedModels {

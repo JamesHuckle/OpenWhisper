@@ -6,8 +6,6 @@
 //! finished part in the folder's [`PARTS_FILE_NAME`], so a retry sends only
 //! the parts that did not finish. The file goes when the transcription
 //! completes or the recording is pruned.
-//!
-//! This file needs no Tauri, so its tests run in the `core` crate.
 
 use crate::json_file;
 use crate::recording_store::{self, PcmWavWriter};

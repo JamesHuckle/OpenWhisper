@@ -30,7 +30,7 @@ _WM_GETTEXT = 0x000D
 _WM_GETTEXTLENGTH = 0x000E
 _SMTO_ABORTIFHUNG = 0x0002
 # What the app logs when a Live dictation is transcribed with Standard
-# instead (src-tauri/src/transcription_sessions.rs).
+# instead (src-tauri/core/src/transcription_sessions.rs).
 _STANDARD_FALLBACK = "using Standard"
 
 
