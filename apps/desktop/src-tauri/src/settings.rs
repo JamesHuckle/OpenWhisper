@@ -288,6 +288,8 @@ mod tests {
     #[derive(Default)]
     struct FakeStore {
         key: RefCell<Option<Vec<u8>>>,
+        /// Every key written, in order.
+        written: RefCell<Vec<Vec<u8>>>,
         fail_reads: Cell<bool>,
         fail_writes: Cell<bool>,
         fail_deletes: Cell<bool>,
@@ -329,6 +331,7 @@ mod tests {
                 return Err("store unavailable".into());
             }
             *self.key.borrow_mut() = Some(bytes.to_vec());
+            self.written.borrow_mut().push(bytes.to_vec());
             Ok(())
         }
 
@@ -535,6 +538,7 @@ mod tests {
 
         assert!(save_change(&path, AppSettings::default(), change, &store).is_err());
 
+        assert_eq!(*store.written.borrow(), [b"sk-new".to_vec(), vec![0xff]]);
         assert_eq!(*store.key.borrow(), Some(vec![0xff]));
     }
 
