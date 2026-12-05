@@ -420,6 +420,12 @@ export function createDictationController(deps: DictationDeps) {
       if (op !== operationId) return;
       // The microphone failed to stop while this started: no session opens.
       if (captureStopError) throw captureStopError;
+      // Live text can arrive before the session's id does. Its events wait for
+      // the id; a start that ends without one drops them in endSession.
+      let markSessionKnown = () => undefined as void;
+      sessionEventTail = new Promise((resolve) => {
+        markSessionKnown = resolve;
+      });
       const session = await openSession(live ? backupId : undefined);
       const sessionId = session.session_id;
       if (op !== operationId) {
@@ -431,6 +437,7 @@ export function createDictationController(deps: DictationDeps) {
       liveTranscript = "";
       streamTextToTarget = live && session.live !== false;
       targetWriteQueue = Promise.resolve();
+      markSessionKnown();
       log(`session ready startup_ms=${Math.round(performance.now() - startupStartedAt)}`);
 
       if (currentState() === "transcribing") {

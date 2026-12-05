@@ -535,6 +535,50 @@ describe("dictation controller", () => {
     expect(app.named("type_to_target").map((call) => call.args)).toEqual([{ text: "Hello" }]);
   });
 
+  describe("Live text that arrives while its session's id is still on its way", () => {
+    // The app streams the opening words before it answers worker_start_session.
+    async function firstTextBeforeItsSession() {
+      const env = setup(LIVE_TRANSCRIPTION_MODEL);
+      env.app.hold("worker_start_session");
+      void env.dictation.toggleRecording();
+      await settle();
+      void env.dictation.receiveSessionEvent(sessionEvent({ type: "partial", text: "Hello" }));
+      await settle();
+      expect(env.pill.shown).toEqual([]);
+      return env;
+    }
+
+    it("is shown and typed, in order, once the id arrives", async () => {
+      const { app, dictation, pill } = await firstTextBeforeItsSession();
+
+      app.release("worker_start_session");
+      await settle();
+      await dictation.receiveSessionEvent(sessionEvent({ type: "partial", text: " there" }));
+      await settle();
+
+      expect(pill.shown.map(({ text }) => text)).toEqual(["Hello", "Hello there"]);
+      expect(app.named("type_to_target").map((call) => call.args)).toEqual([
+        { text: "Hello" },
+        { text: " there" },
+      ]);
+    });
+
+    it.each(["cancelled", "failed"])("never holds up the next dictation's once its start is %s", async (end) => {
+      const { app, dictation, pill } = await firstTextBeforeItsSession();
+      if (end === "cancelled") await dictation.cancelTranscription();
+      else app.reject("worker_start_session", new Error("No session"));
+      await settle();
+      expect(dictation.state).toBe("idle");
+
+      app.stopHolding("worker_start_session");
+      app.answers.worker_start_session = { session_id: "s-2" };
+      await startRecording(dictation);
+      await dictation.receiveSessionEvent({ session_id: "s-2", event: { type: "partial", text: "Next" } });
+
+      expect(pill.shown.map(({ text }) => text)).toEqual(["Next"]);
+    });
+  });
+
   it("saves the audio and marks it cancelled when cancelled while recording_begin is pending", async () => {
     const { app, mic, dictation, toasts } = setup();
     app.hold("recording_begin");
