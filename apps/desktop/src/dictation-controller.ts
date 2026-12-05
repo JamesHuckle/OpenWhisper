@@ -87,9 +87,9 @@ export function createDictationController(deps: DictationDeps) {
       wav: new AudioUploadQueue((id, chunk) => sendAudioChunk(invoke, id, chunk)),
       // A cancel's microphone stop, waiting for the last samples.
       stopAtCancel: null as Promise<void> | null,
-      // True until the WAV file has opened and, if the start was cancelled
-      // meanwhile, its audio is saved; or until the start fails.
-      backupOpening: false,
+      // Set until the WAV file has opened and, if the start was cancelled
+      // meanwhile, its audio is saved, or until the start fails; it settles then.
+      backupOpening: null as Promise<void> | null,
       // Set when the WAV file could not open or take all of the audio.
       saveFailed: false,
     };
@@ -113,15 +113,12 @@ export function createDictationController(deps: DictationDeps) {
   // The current capture's audio. A capture cancelled before its backup file
   // opened keeps its own, and saves it once the file opens.
   let captureAudio = newCaptureAudio();
-  // Settles once the latest start's recording_begin has answered and, if that
-  // start was cancelled meanwhile, its file is closed. The next start opens
-  // its file only then: the app closes every file left open as it opens a new
-  // one, so an earlier begin answering later would close the newer file.
-  let backupOpened: Promise<void> = Promise.resolve();
-  // Settles once every recording_finish called so far has answered. A cancel
-  // can return the pill to idle while a transcript is still being saved, and
-  // runOnceIdle's task (the update installing) must not close the app first.
-  let recordingsFinishing: Promise<void> = Promise.resolve();
+  // Settles once every capture's backup file has opened (a cancelled one's
+  // audio saved) and every recording_finish called so far has answered. A
+  // cancel can return the pill to idle while a backup still opens or a
+  // transcript is still being saved, and runOnceIdle's task (the update
+  // installing) must not close the app first.
+  let recordingsSaving: Promise<unknown> = Promise.resolve();
   // Set while a stop waits for the microphone's last samples; whatever
   // finishes the recording waits for them too, so they are saved and sent.
   // It never rejects: it settles once a failed stop has set captureStopError.
@@ -183,10 +180,7 @@ export function createDictationController(deps: DictationDeps) {
       else tasksWaitingForIdle.push(refuseStartsThenRun);
     });
     try {
-      // A start cancelled while its backup file opened is idle already, but
-      // still has its audio and metadata to save once the file opens.
-      await backupOpened;
-      await recordingsFinishing;
+      await recordingsSaving;
       return await task();
     } finally {
       startsRefused = false;
@@ -271,7 +265,7 @@ export function createDictationController(deps: DictationDeps) {
       () => undefined,
       () => undefined,
     );
-    recordingsFinishing = recordingsFinishing.then(() => answered);
+    recordingsSaving = recordingsSaving.then(() => answered);
     try {
       await finishing;
     } catch (finishError) {
@@ -336,7 +330,7 @@ export function createDictationController(deps: DictationDeps) {
     log(`startRecording enter state=${state} held=${pressToTalkHeld} starting=${holdStart !== null}`);
     if (state !== "idle" || refuseWhileStartsRefused()) return;
     const op = ++operationId;
-    // Settles this start's backupOpened; called on every way the start ends.
+    // Settles this start's backupOpening; called on every way the start ends.
     let markBackupOpened = () => undefined as void;
     // Show the pill before anything is awaited, so it appears as the shortcut
     // is pressed. A missing key, when already known, shows only its toast.
@@ -362,16 +356,13 @@ export function createDictationController(deps: DictationDeps) {
       captureAudio = audio;
       captureStopError = null;
       shouldPasteFinalTranscript = true;
-      const earlierBackupOpened = backupOpened;
-      // Settles only after the earlier start's, so a start that fails before
-      // opening its file never lets the next one open before an older one.
-      backupOpened = new Promise((resolve) => {
+      audio.backupOpening = new Promise((resolve) => {
         markBackupOpened = () => {
-          audio.backupOpening = false;
-          resolve(earlierBackupOpened);
+          audio.backupOpening = null;
+          resolve();
         };
       });
-      audio.backupOpening = true;
+      recordingsSaving = Promise.all([recordingsSaving, audio.backupOpening]);
 
       // The microphone starts first, so words said right after the shortcut
       // are kept. The paste target is locked at once, alongside it; its
@@ -402,7 +393,6 @@ export function createDictationController(deps: DictationDeps) {
       }
 
       // The backup opens while the paste target is still being locked.
-      await earlierBackupOpened;
       const backupId = (await invoke("recording_begin", {
         name: `Recording ${new Date().toLocaleString()}`,
         live,
@@ -465,7 +455,7 @@ export function createDictationController(deps: DictationDeps) {
       log(`startRecording ready session=${currentSessionId ?? "none"} held=${pressToTalkHeld}`);
     } catch (err) {
       // A start that failed before its backup file opened never handed it
-      // over; the next start must not wait on it.
+      // over; runOnceIdle's task must not wait on it.
       markBackupOpened();
       log(`startRecording error=${errorMessage(err)}`);
       // Unless a cancel already tidied this recording up: the microphone and
@@ -589,7 +579,7 @@ export function createDictationController(deps: DictationDeps) {
     if (audio.backupOpening) {
       deps.showToast("Transcription cancelled. Its audio is still being saved.", 4000);
       // A newer dictation may run by then, so this names the cancelled one.
-      void backupOpened.then(() => {
+      void audio.backupOpening.then(() => {
         deps.showToast(
           audio.saveFailed
             ? "The cancelled dictation's audio could not all be saved."

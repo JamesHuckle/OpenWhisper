@@ -33,17 +33,14 @@ function fakeInvoke() {
   const failing = new Map<string, unknown>();
   const answers = { ...ANSWERS };
   // With trackWriters, the app's open WAV writers, as lib.rs keeps them:
-  // recording_begin closes any left open as it opens its own, an audio chunk
-  // for a closed recording is refused, and recording_finish closes it.
+  // recording_begin opens one, an audio chunk for a closed recording is
+  // refused, and recording_finish closes it.
   let writers: Set<string> | null = null;
   const refusedChunks: string[] = [];
 
   // What the app does as it answers a command; a held one does it when answered.
   function runInApp(command: string, value: unknown) {
-    if (writers && command === "recording_begin") {
-      writers.clear();
-      writers.add(value as string);
-    }
+    if (writers && command === "recording_begin") writers.add(value as string);
   }
 
   const invoke = (command: string, args?: unknown, options?: { headers?: unknown }) => {
@@ -662,7 +659,7 @@ describe("dictation controller", () => {
     expect(ran[0]).toContain("recording_finish");
   });
 
-  it("opens the next recording only once a cancelled start's backup has opened and closed", async () => {
+  it("opens the next recording while a cancelled start's backup still opens, and keeps both open until each ends", async () => {
     const { app, mic, dictation, failures } = setup();
     app.trackWriters();
     app.hold("recording_begin");
@@ -679,12 +676,11 @@ describe("dictation controller", () => {
     void dictation.pressToTalkStart();
     await settle();
     expect(dictation.state).toBe("recording");
-    expect(app.named("recording_begin")).toHaveLength(1);
+    expect(app.named("recording_begin")).toHaveLength(2);
 
-    // The first file opens and is closed as cancelled; only then does the second open.
+    // The first file opens and is closed as cancelled; the second stays open.
     app.release("recording_begin", "rec-1");
     await settle();
-    expect(app.named("recording_begin")).toHaveLength(2);
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" },
     ]);
@@ -705,48 +701,28 @@ describe("dictation controller", () => {
     ]);
   });
 
-  it("keeps a start whose microphone failed from opening the next recording before a cancelled one", async () => {
+  it("runs an idle task only once a cancelled start's backup has saved, after a newer start's microphone failed", async () => {
     const { app, mic, dictation } = setup();
-    app.trackWriters();
     app.hold("recording_begin");
     void dictation.toggleRecording();
     await settle();
     mic.hear(100, 7);
-    await dictation.stopRecording();
     await dictation.cancelTranscription();
-    expect(dictation.state).toBe("idle");
-
-    // The second start fails at the microphone, before it opens a file.
-    const start = mic.capture.start;
     mic.capture.start = async () => {
       throw new Error("microphone busy");
     };
     await dictation.pressToTalkStart();
-    await dictation.pressToTalkStop();
     await settle();
-    mic.capture.start = start;
     expect(dictation.state).toBe("idle");
 
-    // The third start still waits for the first file to open and close.
-    app.stopHolding("recording_begin");
-    app.answers.recording_begin = "rec-3";
-    void dictation.pressToTalkStart();
+    const ran: string[][] = [];
+    const task = dictation.runOnceIdle(async () => void ran.push(app.commands()));
     await settle();
-    expect(dictation.state).toBe("recording");
-    expect(app.named("recording_begin")).toHaveLength(1);
+    expect(ran).toEqual([]);
 
-    app.release("recording_begin", "rec-1");
-    await settle();
-    expect(app.named("recording_begin")).toHaveLength(2);
-
-    mic.hear(CHUNK, 9);
-    await dictation.pressToTalkStop();
-    await settle();
-    expect(app.named("recording_append_chunk").map((call) => call.headers)).toEqual([
-      { "recording-id": "rec-1" },
-      { "recording-id": "rec-3" },
-    ]);
-    expect(app.refusedChunks).toEqual([]);
+    app.release("recording_begin");
+    await task;
+    expect(ran[0]).toContain("recording_finish");
   });
 
   describe("cancelled while the microphone is still opening", () => {
@@ -941,7 +917,7 @@ describe("dictation controller", () => {
       ]);
     });
 
-    it("never reaches the Live recording started meanwhile, whose own audio waits for its own file", async () => {
+    it("never reaches the Live recording started meanwhile, whose own audio goes to its own file", async () => {
       const test = setup(LIVE_TRANSCRIPTION_MODEL);
       const { app, mic, dictation } = test;
       await cancelWhileBackupOpens(test);
@@ -953,8 +929,8 @@ describe("dictation controller", () => {
       await settle();
 
       expect(savedAudio(app)).toEqual([
-        ["rec-1", 7],
         ["rec-2", 9],
+        ["rec-1", 7],
       ]);
       expect(app.refusedChunks).toEqual([]);
       expect(app.named("worker_start_session").map((call) => call.args)).toEqual([
