@@ -853,10 +853,13 @@ mod tests {
         }
     }
 
+    /// The first Live connection was sent its commit.
     fn committed(server: &RealtimeServer) -> bool {
-        server.event_types()[0]
-            .iter()
-            .any(|kind| kind == "input_audio_buffer.commit")
+        server.event_types().first().is_some_and(|events| {
+            events
+                .iter()
+                .any(|kind| kind == "input_audio_buffer.commit")
+        })
     }
 
     fn saved_wav(path: PathBuf) -> SavedAudio {
@@ -1508,11 +1511,7 @@ mod tests {
         let (id, audio) = h.start_live().await;
         audio.send(tone(0.5, 6_000)).unwrap();
         audio.send(tone(0.5, 6_000)).unwrap();
-        while !server.event_types().first().is_some_and(|events| {
-            events
-                .iter()
-                .any(|kind| kind == "input_audio_buffer.commit")
-        }) {
+        while !committed(&server) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
@@ -1524,6 +1523,45 @@ mod tests {
         wait_until_closed(&server).await;
         assert_eq!(server.connections.lock().unwrap().len(), 1);
         assert!(h.events().iter().all(|(kind, _, _)| kind == "partial"));
+    }
+
+    #[tokio::test]
+    async fn stop_while_finalize_waits_for_the_live_transcript_closes_its_connection() {
+        // The connection never answers its commit; the saved file could be sent.
+        let realtime = RealtimeServer::start(vec![Script {
+            hang_on_commit: true,
+            ..Script::default()
+        }])
+        .await;
+        let server = TestServer::start(vec![Reply::transcript(DICTATED)]).await;
+        let mut h = harness(&realtime.base_url);
+        let (id, audio) = h.live_session(&server).await;
+        audio.send(tone(0.5, 6_000)).unwrap();
+        drop(audio);
+        let path = h.wav(1.0, 6_000);
+        let sessions = h.sessions.clone();
+        let finalize_id = id.clone();
+        let running = tokio::spawn(async move {
+            sessions
+                .finalize(&finalize_id, || Ok(saved_wav(path)))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !committed(&realtime) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the commit was not sent");
+
+        let started = Instant::now();
+        h.sessions.stop(&id).unwrap();
+        running.await.unwrap().unwrap();
+        wait_until_closed(&realtime).await;
+
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(h.events().iter().all(|(kind, _, _)| kind == "partial"));
+        assert!(server.received().is_empty());
     }
 
     #[tokio::test]
