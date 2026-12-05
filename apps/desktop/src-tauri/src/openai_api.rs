@@ -62,6 +62,8 @@ pub enum ApiError {
         code: Option<String>,
         param: Option<String>,
         message: String,
+        /// How long a rate limit (HTTP 429) asked us to wait, in whole seconds.
+        retry_after: Option<Duration>,
     },
     /// The request could not be sent or its answer could not be read.
     #[error("Connection error: {0}")]
@@ -219,7 +221,7 @@ impl HttpApi {
         mime_type: &str,
         model: &str,
         prompt: &str,
-    ) -> Result<String, Failure> {
+    ) -> Result<String, ApiError> {
         let timeout = transcribe_timeout(audio.len());
         let length = audio.len() as u64;
         let file = multipart::Part::stream_with_length(audio, length)
@@ -245,11 +247,11 @@ impl HttpApi {
             .send()
             .await
             .map_err(request_error)?;
-        Ok(read_transcript(checked(response).await?).await?)
+        read_transcript(checked(response).await?).await
     }
 
     /// One try at a Responses API answer to `body`.
-    async fn respond_once(&self, key: &str, body: &Value) -> Result<String, Failure> {
+    async fn respond_once(&self, key: &str, body: &Value) -> Result<String, ApiError> {
         let response = self
             .client
             .post(format!("{}/responses", self.base_url))
@@ -280,8 +282,7 @@ impl HttpApi {
                     .as_str()
                     .map(|reason| format!(" ({reason})"))
                     .unwrap_or_default()
-            ))
-            .into()),
+            ))),
         }
     }
 }
@@ -324,45 +325,34 @@ impl OpenAiApi for HttpApi {
     }
 }
 
-/// A failed try, and how long a rate limit asked us to wait before the next.
-struct Failure {
-    error: ApiError,
-    retry_after: Option<Duration>,
-}
-
-impl From<ApiError> for Failure {
-    fn from(error: ApiError) -> Self {
-        Self {
-            error,
-            retry_after: None,
-        }
-    }
-}
-
 /// Runs `attempt` until it succeeds, fails for a reason that will not pass,
 /// or has been tried three times. Dropping the future ends any wait.
 async fn with_retries<T, F, Fut>(name: &str, mut attempt: F) -> Result<T, ApiError>
 where
     F: FnMut() -> Fut,
-    Fut: Future<Output = Result<T, Failure>>,
+    Fut: Future<Output = Result<T, ApiError>>,
 {
     let mut delays = RETRY_DELAYS.into_iter();
     loop {
-        let failure = match attempt().await {
+        let error = match attempt().await {
             Ok(answer) => return Ok(answer),
-            Err(failure) => failure,
+            Err(error) => error,
         };
-        let Some(delay) = delays.next().filter(|_| failure.error.is_temporary()) else {
-            return Err(failure.error);
+        let Some(delay) = delays.next().filter(|_| error.is_temporary()) else {
+            return Err(error);
         };
-        let wait = failure
-            .retry_after
-            .map_or(delay, |asked| asked.min(MAX_RETRY_AFTER));
+        let wait = match &error {
+            ApiError::Status {
+                retry_after: Some(asked),
+                ..
+            } => (*asked).min(MAX_RETRY_AFTER),
+            _ => delay,
+        };
         log_line!(
             "openai",
             "retry request={name} wait_ms={} error={}",
             wait.as_millis(),
-            failure.error.describe()
+            error.describe()
         );
         tokio::time::sleep(wait).await;
     }
@@ -394,7 +384,7 @@ fn is_json_error(error: &reqwest::Error) -> bool {
 }
 
 /// The response when its status is a success, or the API's error.
-async fn checked(response: Response) -> Result<Response, Failure> {
+async fn checked(response: Response) -> Result<Response, ApiError> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
@@ -411,7 +401,7 @@ async fn checked(response: Response) -> Result<Response, Failure> {
     // other failed read leaves the status to decide.
     let body = match response.text().await {
         Ok(body) => body,
-        Err(error) if error.is_timeout() => return Err(ApiError::Timeout.into()),
+        Err(error) if error.is_timeout() => return Err(ApiError::Timeout),
         Err(_) => String::new(),
     };
     let error = serde_json::from_str::<Value>(&body)
@@ -430,13 +420,11 @@ async fn checked(response: Response) -> Result<Response, Failure> {
             body.chars().take(300).collect()
         }
     });
-    Err(Failure {
-        error: ApiError::Status {
-            status: status.as_u16(),
-            code: text("code"),
-            param: text("param"),
-            message,
-        },
+    Err(ApiError::Status {
+        status: status.as_u16(),
+        code: text("code"),
+        param: text("param"),
+        message,
         retry_after,
     })
 }
@@ -1192,6 +1180,7 @@ mod tests {
             code: Some("invalid_input".into()),
             param: None,
             message: "Could not process input: My bank PIN is 4471".into(),
+            retry_after: None,
         };
         assert_eq!(
             error.describe(),
@@ -1202,6 +1191,7 @@ mod tests {
             code: Some("quota exceeded for My bank PIN".into()),
             param: None,
             message: String::new(),
+            retry_after: None,
         };
         assert_eq!(odd_code.describe(), "RateLimitError status=429");
         assert_eq!(ApiError::Timeout.describe(), "APITimeoutError");

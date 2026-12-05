@@ -719,6 +719,7 @@ mod tests {
             code: Some("invalid_input".into()),
             param: param.map(str::to_string),
             message: "Could not process input".into(),
+            retry_after: None,
         }
     }
 
@@ -1504,6 +1505,7 @@ mod tests {
             code: Some("invalid_api_key".into()),
             param: None,
             message: "Incorrect API key provided".into(),
+            retry_after: None,
         })]));
 
         let error = transcriber
@@ -1576,6 +1578,7 @@ mod tests {
             code: Some("rate_limit_exceeded".into()),
             param: Some("model".into()),
             message: "Slow down {0}".into(),
+            retry_after: None,
         };
         let api_errors = [
             (status, "Error code: 429 - Slow down {0}"),
