@@ -523,6 +523,20 @@ describe("dictation controller", () => {
     expect(dictation.state).toBe("idle");
   });
 
+  it.each([
+    ["recording_append_chunk", ["worker_stop_session", "recording_finish"]],
+    ["worker_start_session", ["worker_start_session", "recording_finish"]],
+  ])("closes the development smoke run's session and recording when %s fails", async (command, last) => {
+    const { app, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
+    app.answers.worker_start_session = { session_id: "s-1", live: true };
+    app.fail(command, new Error("Disk full"));
+
+    await expect(dictation.runRealtimeSmoke([btoa("\x01")], 0)).rejects.toThrow("Disk full");
+
+    expect(app.commands().slice(-2)).toEqual(last);
+    expect(dictation.state).toBe("idle");
+  });
+
   it("types Live pieces into the field until the app stops typing", async () => {
     const { app, dictation } = setup(LIVE_TRANSCRIPTION_MODEL);
     await startRecording(dictation);

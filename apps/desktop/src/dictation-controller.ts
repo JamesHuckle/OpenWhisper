@@ -864,29 +864,36 @@ export function createDictationController(deps: DictationDeps) {
       name: "Realtime smoke test",
       live: true,
     })) as string;
-    const session = await openSession(recordingId);
-    const sessionId = session.session_id;
-    if (session.live === false) {
-      await stopSession(sessionId);
+    let sessionId: string | null = null;
+    try {
+      const session = await openSession(recordingId);
+      sessionId = session.session_id;
+      if (session.live === false) {
+        throw new Error("The Live connection could not open; see the debug log");
+      }
+      currentSessionId = sessionId;
+      liveTranscript = "";
+      streamTextToTarget = true;
+      targetWriteQueue = Promise.resolve();
+      setState("recording");
+      for (const chunkBase64 of chunks) {
+        // The test audio arrives as base64 text; the app sends raw bytes.
+        const chunk = Uint8Array.from(atob(chunkBase64), (char) => char.charCodeAt(0));
+        await sendAudioChunk(invoke, recordingId, chunk);
+        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      }
+      setState("transcribing");
+      // Closing the recording ends the session's audio. The finalize does not
+      // name it, so a Live failure fails the run instead of falling back to Standard.
       await finishRecording(recordingId, "saved", "", "");
-      throw new Error("The Live connection could not open; see the debug log");
+      await invoke("worker_finalize_session_audio", { sessionId });
+    } catch (error) {
+      if (sessionId) await stopSession(sessionId);
+      await finishRecording(recordingId, "failed", "", errorMessage(error));
+      // A cancel meanwhile already reset the pill, which may now show a newer dictation.
+      if (sessionId && currentSessionId === sessionId) endSession();
+      throw error;
     }
-    currentSessionId = sessionId;
-    liveTranscript = "";
-    streamTextToTarget = true;
-    targetWriteQueue = Promise.resolve();
-    setState("recording");
-    for (const chunkBase64 of chunks) {
-      // The test audio arrives as base64 text; the app sends raw bytes.
-      const chunk = Uint8Array.from(atob(chunkBase64), (char) => char.charCodeAt(0));
-      await sendAudioChunk(invoke, recordingId, chunk);
-      await new Promise((resolve) => setTimeout(resolve, intervalMs));
-    }
-    setState("transcribing");
-    // Closing the recording ends the session's audio. The finalize does not
-    // name it, so a Live failure fails the run instead of falling back to Standard.
-    await finishRecording(recordingId, "saved", "", "");
-    await invoke("worker_finalize_session_audio", { sessionId });
   }
 
   return {
