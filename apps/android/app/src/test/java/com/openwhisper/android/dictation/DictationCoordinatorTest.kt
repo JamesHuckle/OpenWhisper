@@ -178,6 +178,21 @@ class DictationCoordinatorTest {
     }
 
     @Test
+    fun aStartThatFailsWhileRenderingListeningNeverStartsTheBackend() {
+        val backend = FakeDictationBackend()
+        lateinit var coordinator: DictationCoordinator
+        // As the service does when Android refuses the microphone foreground service.
+        coordinator = DictationCoordinator({ backend }, FakeEditorSessionPort(), { state ->
+            if (state == DictationState.Listening) coordinator.onError("Microphone permission is required")
+        })
+
+        coordinator.onMicPressed()
+
+        assertEquals(0, backend.startCount)
+        assertEquals(DictationState.Failed("Microphone permission is required"), coordinator.currentState)
+    }
+
+    @Test
     fun eachRecordingKeepsTheBackendSelectedWhenItStarted() {
         val events = mutableListOf<String>()
         val live = FakeDictationBackend("live", events)

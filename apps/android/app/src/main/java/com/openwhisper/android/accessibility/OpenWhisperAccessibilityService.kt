@@ -1,11 +1,13 @@
 package com.openwhisper.android.accessibility
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.InputMethod
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Rect
 import android.os.Build
@@ -196,7 +198,13 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
         scheduleRefresh(0)
     }
 
+    /** On failure the coordinator fails this start, so the recorder never opens. */
     private fun startMicrophoneForeground() {
+        // Android 14 and newer refuse a microphone foreground service without the permission.
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            coordinator.onError("Microphone permission is required")
+            return
+        }
         val launch = PendingIntent.getActivity(
             this,
             0,
@@ -210,10 +218,15 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
             .setContentIntent(launch)
             .setOngoing(true)
             .build()
-        if (Build.VERSION.SDK_INT >= 30) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (error: RuntimeException) {
+            Log.e("OpenWhisperService", "Unable to start the microphone foreground service", error)
+            coordinator.onError("Unable to start microphone")
         }
     }
 
