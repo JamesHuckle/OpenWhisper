@@ -305,13 +305,21 @@ pub fn recover_interrupted(root: &std::path::Path) -> Result<()> {
     first_error.map_or(Ok(()), Err)
 }
 
-/// Deletes every recording past the newest `keep`. Each has its own folder, so
-/// with at most `keep` folders there is nothing to delete and no details are read.
+/// Deletes every recording past the newest `keep`, except one still being
+/// recorded or transcribed: it goes at a later prune, once it has finished.
+/// Each has its own folder, so with at most `keep` folders there is nothing to
+/// delete and no details are read.
 pub fn prune_recordings(root: &std::path::Path, keep: usize) -> Result<()> {
     if recording_folder_ids(root)?.len() <= keep {
         return Ok(());
     }
+    let in_use = |recording: &RecordingMetadata| {
+        recording.status == "recording" || recording.status == "transcribing"
+    };
     for recording in list_recording_metadata(root)?.into_iter().skip(keep) {
+        if in_use(&recording) {
+            continue;
+        }
         let path = root.join(recording.id);
         if path.starts_with(root) {
             fs::remove_dir_all(path)?;
@@ -543,6 +551,29 @@ mod tests {
         assert_eq!(details_reads(), RECORDING_RETENTION_COUNT + 1);
         assert!(!root.join("recording-1").exists());
         assert_eq!(fs::read_dir(&root).unwrap().count(), RECORDING_RETENTION_COUNT);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pruning_keeps_an_old_recording_still_being_recorded_or_transcribed() {
+        let root = std::env::temp_dir().join(format!("openwhisper-prune-test-{}", Uuid::new_v4()));
+        let statuses = [("recording", "recording"), ("transcribing", "transcribing"), ("done", "complete")];
+        for (id, status) in statuses {
+            save_details(&root, id, 0);
+            let metadata = read_recording_metadata(&root, id).unwrap();
+            write_recording_metadata(&root, &RecordingMetadata { status: status.into(), ..metadata })
+                .unwrap();
+        }
+        for index in 1..=RECORDING_RETENTION_COUNT {
+            save_details(&root, &format!("recording-{index}"), index as u128);
+        }
+
+        prune_recordings(&root, RECORDING_RETENTION_COUNT).unwrap();
+
+        assert!(root.join("recording").exists());
+        assert!(root.join("transcribing").exists());
+        assert!(!root.join("done").exists());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), RECORDING_RETENTION_COUNT + 2);
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -26,10 +26,10 @@ WhisperFlow is split into two runtime layers, in one process:
      crash while saving never hides a recording or resets the settings. The
      Android app saves recording details with `AtomicFile`, under the lock of
      its one `RecordingStore`, which `OpenWhisperApplication` creates and the
-     app screen, the dictation overlay and transcriptions share. It keeps
-     the newest ten recordings, plus any older one still being captured or
-     transcribed (`RecordingStore.reserve`), which goes at the next cleanup
-     once done. Cleanup runs when an import or a status change is saved,
+     app screen, the dictation overlay and transcriptions share. Both apps
+     keep the newest ten recordings, plus any older one still being captured
+     or transcribed (Android: `RecordingStore.reserve`; desktop: its saved
+     status), which goes at the next cleanup once done. Cleanup runs when an import or a status change is saved,
      never when a capture begins, so the microphone starts without reading
      every recording's details; at ten folders or fewer, on either platform,
      it reads none.
