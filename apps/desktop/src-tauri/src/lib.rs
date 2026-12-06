@@ -807,7 +807,7 @@ pub fn run() {
             }
         })
         // A reloaded page can no longer finish the recordings it started, so
-        // their files are closed, complete, off the main thread.
+        // their files are closed, complete, and marked failed off the main thread.
         .on_page_load(|webview, payload| {
             if webview.label() != "main" || payload.event() != PageLoadEvent::Started {
                 return;

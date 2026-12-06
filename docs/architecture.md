@@ -90,9 +90,10 @@ WhisperFlow is split into two runtime layers, in one process:
    earlier run left "recording" (its header repaired) or "transcribing" is
    marked failed with a message to press Transcribe, as Android does
    (`recover_interrupted` in `src-tauri/core/src/recordings.rs`).
-   A recording the window left open when it reloaded is closed, complete, as
-   the new page starts loading (`close_left_open`), so recordings never close
-   each other and a new one never waits for an earlier one's file.
+   A recording the window left open when it reloaded is closed, complete, and
+   marked failed with the same message, as the new page starts loading
+   (`close_left_open`), so recordings never close each other, a new one never
+   waits for an earlier one's file, and pruning can delete it later.
    Each chunk is queued for the file and, in a Live recording, for its session
    (`append_audio` in `src-tauri/core/src/recordings.rs`). A thread per recording
    writes the file and a task per session streams to the Realtime websocket,

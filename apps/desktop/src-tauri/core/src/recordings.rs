@@ -27,9 +27,11 @@ pub const RECORDING_RETENTION_COUNT: usize = 10;
 /// How many of the newest recordings the desktop menu shows.
 pub const MENU_RECORDING_COUNT: usize = 4;
 pub const PARTS_FILE_NAME: &str = "parts.json";
-/// The error of a recording the app stopped during, set by [`recover_interrupted`].
+/// The error of a recording the app stopped during, set by [`recover_interrupted`]
+/// and [`close_left_open`].
 pub const RECORDING_INTERRUPTED_MESSAGE: &str =
-    "Recording stopped when OpenWhisper closed. Its audio is saved; press Transcribe.";
+    "Recording stopped when OpenWhisper closed or its window reloaded. \
+     Its audio is saved; press Transcribe.";
 /// The error of such a recording whose audio file could not be read.
 pub const RECORDING_AUDIO_LOST_MESSAGE: &str =
     "Recording stopped when OpenWhisper closed, and its audio could not be read.";
@@ -377,8 +379,9 @@ fn new_metadata(
 }
 
 /// Closes the recordings that pages before the window's page load `page`
-/// started and saves their final size, so a reload's left-open files are
-/// complete. The newer page's recordings stay open.
+/// started and saves their final size, marked failed as [`recover_interrupted`]
+/// does, so a reload's left-open files are complete and can be transcribed or
+/// pruned. The newer page's recordings stay open.
 pub fn close_left_open(
     recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
     root: &std::path::Path,
@@ -390,7 +393,9 @@ pub fn close_left_open(
         .map(|(id, _)| id.clone())
         .collect();
     for recording_id in left_open {
-        if let Some(metadata) = close_recording_file(recordings, &recording_id)? {
+        if let Some(mut metadata) = close_recording_file(recordings, &recording_id)? {
+            metadata.status = "failed".to_string();
+            metadata.error = RECORDING_INTERRUPTED_MESSAGE.to_string();
             write_recording_metadata(root, &metadata)?;
         }
     }
@@ -721,10 +726,14 @@ mod tests {
         let wav = fs::read(root.join(&first).join("audio.wav")).unwrap();
         assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 8);
         let closed = read_recording_metadata(&root, &first).unwrap();
-        assert_eq!((closed.status.as_str(), closed.bytes), ("recording", 52));
+        assert_eq!((closed.status.as_str(), closed.bytes), ("failed", 52));
+        assert_eq!(closed.error, RECORDING_INTERRUPTED_MESSAGE);
         assert_eq!(read_recording_metadata(&root, &second).unwrap().bytes, 44);
         let open: Vec<String> = lock(&recordings).keys().cloned().collect();
-        assert_eq!(open, [third]);
+        assert_eq!(open, [third.clone()]);
+        // The closed ones can be pruned; the new page's open one cannot.
+        prune_recordings(&root, 0).unwrap();
+        assert_eq!(recording_folder_ids(&root).unwrap(), [third]);
         fs::remove_dir_all(root).unwrap();
     }
 
