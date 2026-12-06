@@ -91,11 +91,15 @@ impl PcmWavWriter {
         }
     }
 
-    /// Adds audio to the end of the file. Returns true when the header was
-    /// also brought up to date.
+    /// Adds audio after the last piece written in full. Returns true when the
+    /// header was also brought up to date. A piece that fails part way (a full
+    /// disk) is cut off again, so later audio stays aligned to whole samples.
     pub fn append(&mut self, pcm: &[u8], now: Instant) -> io::Result<bool> {
-        self.file.seek(SeekFrom::End(0))?;
-        self.file.write_all(pcm)?;
+        self.file.seek(SeekFrom::Start(self.file_bytes))?;
+        if let Err(error) = self.file.write_all(pcm) {
+            let _ = self.file.set_len(self.file_bytes);
+            return Err(error);
+        }
         self.file_bytes += pcm.len() as u64;
         if now.saturating_duration_since(self.last_sync) < HEADER_SYNC_INTERVAL {
             return Ok(false);
@@ -266,6 +270,22 @@ mod tests {
             "finish writes the exact length"
         );
         assert_eq!(&wav[44..], &[1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn audio_after_a_piece_that_failed_part_way_follows_the_last_whole_piece() {
+        let path = TempWav::new();
+        let start = Instant::now();
+        let mut writer = PcmWavWriter::create(&path.0, MICROPHONE_SAMPLE_RATE, start).unwrap();
+        writer.append(&[1, 2], start).unwrap();
+        // A piece that failed after its first byte reached the disk.
+        fs::OpenOptions::new().append(true).open(&path.0).unwrap().write_all(&[9]).unwrap();
+
+        writer.append(&[3, 4], start).unwrap();
+        assert_eq!(writer.finish().unwrap(), 48);
+        let wav = fs::read(&path.0).unwrap();
+        assert_eq!(&wav[44..], &[1, 2, 3, 4]);
+        assert_eq!(declared_pcm_bytes(&wav), 4);
     }
 
     #[test]
