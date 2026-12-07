@@ -5,9 +5,8 @@ import { describe, expect, it } from "vitest";
 // Text checks for past bugs in code no behaviour test can reach: the page's
 // CSS, its update check (production builds only), and Windows-only or
 // Tauri-bound Rust. Everything else is tested by running it (main-page,
-// dictation-controller, microphone-capture, recording-pipeline,
-// recording-list-refresh, target-write, overlay-layout, settings-save, meter
-// and the Rust core crate's tests).
+// dictation-controller, microphone-capture, recording-pipeline, target-write,
+// overlay-layout, settings-save, meter and the Rust core crate's tests).
 const desktopRoot = resolve(import.meta.dirname, "..");
 const nativeSourceDirs = ["src-tauri/src", "src-tauri/core/src"].map((dir) => resolve(desktopRoot, dir));
 const read = (path: string) => readFileSync(resolve(desktopRoot, path), "utf8");
