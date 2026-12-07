@@ -15,13 +15,7 @@ import {
   getOverlayLayout,
   isOverlayVisible,
 } from "./overlay-layout";
-import {
-  DEFAULT_TRANSCRIPTION_MODEL,
-  REFINE_MODEL,
-  transcriptionModelHint,
-  transcriptionModelOptionsHtml,
-  type TranscriptionModel,
-} from "./models";
+import { REFINE_MODEL, transcriptionModelOptionsHtml } from "./models";
 import { createMicrophoneCapture } from "./microphone-capture";
 import {
   createDictationController,
@@ -29,7 +23,7 @@ import {
   type WorkerSessionEvent,
 } from "./dictation-controller";
 import { errorMessage } from "./error-message";
-import { createSettingsSaver } from "./settings-save";
+import { createSettingsMenu } from "./settings-menu";
 import { createRecordingListRefresh } from "./recording-list-refresh";
 import { createRealtimeSmokeRun } from "./realtime-smoke";
 import { METER_SLICES, startMeter } from "./meter";
@@ -38,16 +32,6 @@ import "./styles.css";
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
-type AppSettings = {
-  hasOpenaiApiKey: boolean;
-  openaiApiKeyPreview: string | null;
-  transcriptionModel: TranscriptionModel;
-  transcriptionPrompt: string;
-  refineEnabled: boolean;
-  refinePrompt: string;
-  showIdlePill: boolean;
-  holdToTalk: boolean;
-};
 type MicDevice = { id: string; label: string };
 type RecordingMetadata = {
   id: string;
@@ -65,12 +49,6 @@ type RecordingMetadata = {
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
-// The settings the menu shows, null until the first load. Every change passes
-// through applySettingsUi.
-let shownSettings: AppSettings | null = null;
-// The same settings, so a recording does not ask the app each time; null when
-// the last load failed and the menu shows placeholders.
-let appSettings: AppSettings | null = null;
 // Stops the recording meter; null when none is running.
 let meterStop: (() => void) | null = null;
 let micDevices: MicDevice[] = [];
@@ -271,17 +249,7 @@ const btnMic = document.getElementById("btn-mic") as HTMLButtonElement;
 const btnDropdown = document.getElementById("btn-dropdown") as HTMLButtonElement;
 const micMenu = document.getElementById("mic-menu")!;
 const micList = document.getElementById("mic-list")!;
-const menuModelSelect = document.getElementById("menu-model-select") as HTMLSelectElement;
-const menuModelHint = document.getElementById("menu-model-hint")!;
 const toast = document.getElementById("toast")!;
-const menuKeyStatus = document.getElementById("menu-key-status")!;
-const menuKeyInput = document.getElementById("menu-key-input") as HTMLInputElement;
-const menuKeyLink = document.getElementById("menu-key-link") as HTMLAnchorElement;
-const menuPromptInput = document.getElementById("menu-prompt-input") as HTMLTextAreaElement;
-const menuRefineToggle = document.getElementById("menu-refine-toggle") as HTMLInputElement;
-const menuRefinePromptInput = document.getElementById("menu-refine-prompt-input") as HTMLTextAreaElement;
-const menuShowIdlePillToggle = document.getElementById("menu-show-idle-pill-toggle") as HTMLInputElement;
-const menuHoldToTalkToggle = document.getElementById("menu-hold-to-talk-toggle") as HTMLInputElement;
 const menuTargetAppName = document.getElementById("menu-target-app-name")!;
 const failurePanel = document.getElementById("failure-panel")!;
 const failureMessage = document.getElementById("failure-message")!;
@@ -294,12 +262,6 @@ const recentRecordings = document.getElementById("recent-recordings")!;
 const recordingCardTemplate = document.getElementById("recording-card-template") as HTMLTemplateElement;
 const widgetNoticeText = document.getElementById("widget-notice-text")!;
 
-let storedKeyPreview = "";
-let showingStoredKeyPreview = false;
-let keyInputDirty = false;
-let keyRevealInFlight = false;
-let promptDirty = false;
-let refineDirty = false;
 let manualOverlayReveal = false;
 let widgetHovered = false;
 let expandTimeoutId: number | null = null;
@@ -313,6 +275,20 @@ const windowLayoutQueue = createWindowLayoutQueue((layout) =>
     visible: layout.visible,
   }),
 );
+
+// The Settings controls in the menu (settings-menu.ts).
+const settings = createSettingsMenu({
+  invoke,
+  invokeOrToast,
+  showToast,
+  isMenuOpen: () => menuOpen,
+  settingsShown() {
+    syncApiKeyBubble();
+    // Startup sends the first layout once the settings have loaded.
+    if (windowLayoutQueue.newestRequested() !== null) void applyOverlayLayout();
+  },
+  relayout: () => void applyOverlayLayout(),
+});
 
 // ---------------------------------------------------------------------------
 // Dictation: dictation-controller.ts runs the flow and holds its state; the
@@ -329,14 +305,14 @@ const microphoneCapture = createMicrophoneCapture({
 // Development builds can play test audio in place of the microphone (the
 // smoke hook below).
 const realtimeSmokeRun = import.meta.env.DEV
-  ? createRealtimeSmokeRun(microphoneCapture, currentSettings)
+  ? createRealtimeSmokeRun(microphoneCapture, settings.current)
   : null;
 
 const dictation = createDictationController({
   invoke,
   capture: realtimeSmokeRun?.capture ?? microphoneCapture,
-  settings: currentSettings,
-  apiKeyKnownMissing: () => appSettings?.hasOpenaiApiKey === false,
+  settings: settings.current,
+  apiKeyKnownMissing: settings.apiKeyKnownMissing,
   setState,
   showToast,
   showFailure,
@@ -419,7 +395,7 @@ function syncWidgetFrame() {
 }
 
 function syncApiKeyBubble() {
-  const show = shownSettings?.hasOpenaiApiKey === false && dictation.state === "idle";
+  const show = settings.shown()?.hasOpenaiApiKey === false && dictation.state === "idle";
   apiKeyBubble.classList.toggle("hidden", !show);
 }
 
@@ -433,6 +409,7 @@ function setWidgetHovered(next: boolean) {
 function getWindowLayout() {
   const menuVisible = menuOpen && !micMenu.classList.contains("hidden");
   const menuRect = menuVisible ? micMenu.getBoundingClientRect() : undefined;
+  const shownSettings = settings.shown();
   const layout = getOverlayLayout({
     noticeWidth,
     settingsLoaded: shownSettings !== null,
@@ -540,9 +517,7 @@ async function openSettingsForApiKey() {
   if (!menuOpen) {
     await openMenu();
   }
-  requestAnimationFrame(() => {
-    menuKeyInput.focus();
-  });
+  requestAnimationFrame(settings.focusKeyInput);
 }
 
 apiKeyBubble.addEventListener("click", (e) => {
@@ -874,151 +849,8 @@ btnMic.addEventListener("click", (e) => {
 });
 
 // ---------------------------------------------------------------------------
-// Settings (API key)
+// Autostart
 // ---------------------------------------------------------------------------
-function applyStoredKeyPreview(preview: string | null) {
-  storedKeyPreview = preview ?? "";
-  showingStoredKeyPreview = storedKeyPreview.length > 0;
-  menuKeyInput.type = showingStoredKeyPreview ? "text" : "password";
-  menuKeyInput.value = storedKeyPreview;
-}
-
-function selectStoredKeyPreview() {
-  if (!showingStoredKeyPreview) return;
-  requestAnimationFrame(() => menuKeyInput.select());
-}
-
-function restoreStoredKeyPreview() {
-  if (keyInputDirty) return;
-  applyStoredKeyPreview(storedKeyPreview || null);
-}
-
-function syncRefinePromptVisibility() {
-  const enabled = menuRefineToggle.checked;
-  menuRefinePromptInput.style.display = enabled ? "" : "none";
-  menuRefinePromptInput.nextElementSibling?.setAttribute(
-    "style",
-    enabled ? "" : "display:none",
-  );
-  if (menuOpen) {
-    void applyOverlayLayout();
-  }
-}
-
-function syncModelHint() {
-  const model = menuModelSelect.value as TranscriptionModel;
-  menuModelHint.textContent = transcriptionModelHint(model);
-}
-
-function applySettingsUi(settings: AppSettings, configuredLabel = "Key configured") {
-  appSettings = shownSettings = settings;
-  syncApiKeyBubble();
-  if (!keyInputDirty) applyStoredKeyPreview(settings.openaiApiKeyPreview);
-  menuKeyStatus.textContent = settings.hasOpenaiApiKey ? configuredLabel : "Not configured";
-  menuKeyStatus.className = `menu-item ${settings.hasOpenaiApiKey ? "key-ok" : "key-missing"}`;
-  menuModelSelect.value = settings.transcriptionModel;
-  menuShowIdlePillToggle.checked = settings.showIdlePill;
-  menuHoldToTalkToggle.checked = settings.holdToTalk;
-  syncModelHint();
-  if (!promptDirty) {
-    menuPromptInput.value = settings.transcriptionPrompt;
-  }
-  if (!refineDirty) {
-    menuRefineToggle.checked = settings.refineEnabled;
-    menuRefinePromptInput.value = settings.refinePrompt;
-    syncRefinePromptVisibility();
-  }
-  // Startup sends the first layout once the settings have loaded.
-  if (windowLayoutQueue.newestRequested() !== null) void applyOverlayLayout();
-}
-
-const { saveSettings, isSaving } = createSettingsSaver<AppSettings>({
-  save: (change) => invoke<AppSettings>("app_save_settings", { change }),
-  apply: applySettingsUi,
-  showToast,
-});
-
-async function persistKeyInput() {
-  if (!keyInputDirty) return;
-  const openaiApiKey = menuKeyInput.value.trim();
-  await saveSettings({ openaiApiKey }, {
-    busy: "key",
-    label: (updated) => (updated.hasOpenaiApiKey ? "Key saved" : "Key cleared"),
-    done: (updated) => (updated.hasOpenaiApiKey ? "API key saved" : "API key cleared"),
-    // A newer key typed meanwhile stays in the box and is saved on leaving it.
-    saved: () => { keyInputDirty = menuKeyInput.value.trim() !== openaiApiKey; },
-  });
-}
-
-async function revealStoredKeyForEdit() {
-  if (!showingStoredKeyPreview || keyRevealInFlight) return;
-
-  keyRevealInFlight = true;
-  showingStoredKeyPreview = false;
-  menuKeyInput.type = "text";
-  requestAnimationFrame(() => menuKeyInput.select());
-
-  try {
-    const key = await invoke<string>("app_get_openai_api_key");
-    if (keyInputDirty || document.activeElement !== menuKeyInput) {
-      return;
-    }
-
-    menuKeyInput.value = key;
-    requestAnimationFrame(() => menuKeyInput.select());
-  } catch (err) {
-    if (!keyInputDirty) {
-      restoreStoredKeyPreview();
-    }
-    showToast(errorMessage(err, "Could not read the API key"));
-  } finally {
-    keyRevealInFlight = false;
-  }
-}
-
-async function loadSettings() {
-  try {
-    const settings = await invoke<AppSettings>("app_get_settings");
-    applySettingsUi(settings);
-  } catch {
-    applySettingsUi({ hasOpenaiApiKey: false, openaiApiKeyPreview: null, transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL, transcriptionPrompt: "", refineEnabled: true, refinePrompt: "", showIdlePill: true, holdToTalk: true });
-    // Those are placeholders, so a recording asks the app again.
-    appSettings = null;
-  }
-}
-
-async function currentSettings(): Promise<AppSettings> {
-  // While the model saves, the page keeps an older answer back so it does not
-  // undo a newer choice; ask the app, so the recording uses the model it will.
-  if (isSaving("model")) return invoke<AppSettings>("app_get_settings");
-  return appSettings ?? invoke<AppSettings>("app_get_settings");
-}
-
-menuShowIdlePillToggle.addEventListener("change", () =>
-  saveSettings({ showIdlePill: menuShowIdlePillToggle.checked }, {
-    busy: "showIdlePill",
-    done: (updated) => (updated.showIdlePill ? "Idle pill shown" : "Idle pill hidden"),
-    onError: loadSettings,
-  }),
-);
-
-menuHoldToTalkToggle.addEventListener("change", () =>
-  saveSettings({ holdToTalk: menuHoldToTalkToggle.checked }, {
-    busy: "holdToTalk",
-    done: (updated) => (updated.holdToTalk ? "Hold to talk enabled" : "Press to start and stop enabled"),
-    onError: loadSettings,
-  }),
-);
-
-menuModelSelect.addEventListener("change", () => {
-  syncModelHint();
-  return saveSettings({ transcriptionModel: menuModelSelect.value }, {
-    busy: "model",
-    done: () => "Transcription model saved",
-    onError: loadSettings,
-  });
-});
-
 async function ensureAutostartEnabled() {
   try {
     if (!(await isAutostartEnabled())) {
@@ -1029,98 +861,6 @@ async function ensureAutostartEnabled() {
     logDebug(`autostart enable failed=${errorMessage(err, "unknown error")}`);
   }
 }
-
-function editStoredKey() {
-  selectStoredKeyPreview();
-  void revealStoredKeyForEdit();
-}
-
-menuKeyInput.addEventListener("focus", editStoredKey);
-menuKeyInput.addEventListener("click", editStoredKey);
-
-menuKeyInput.addEventListener("beforeinput", () => {
-  if (showingStoredKeyPreview) {
-    showingStoredKeyPreview = false;
-    menuKeyInput.type = "text";
-    keyInputDirty = true;
-  }
-});
-
-menuKeyInput.addEventListener("input", () => {
-  if (!showingStoredKeyPreview) {
-    keyInputDirty = true;
-  }
-});
-
-menuKeyInput.addEventListener("blur", () => {
-  if (!keyInputDirty) {
-    restoreStoredKeyPreview();
-    return;
-  }
-  void persistKeyInput();
-});
-
-menuKeyInput.addEventListener("keydown", (event) => {
-  if (event.key === "Enter") {
-    event.preventDefault();
-    menuKeyInput.blur();
-  }
-});
-
-menuKeyLink.addEventListener("click", (event) => {
-  event.preventDefault();
-  invokeOrToast("open_api_keys_page", {}, "Could not open the API keys page");
-});
-
-// ---------------------------------------------------------------------------
-// Settings (Transcription Prompt)
-// ---------------------------------------------------------------------------
-async function persistPromptInput() {
-  if (!promptDirty) return;
-  const transcriptionPrompt = menuPromptInput.value;
-  await saveSettings({ transcriptionPrompt }, {
-    busy: "prompt",
-    done: () => "Transcription prompt saved",
-    // A newer prompt typed meanwhile stays in the box and is saved on leaving it.
-    saved: () => { promptDirty = menuPromptInput.value !== transcriptionPrompt; },
-    onError: () => { promptDirty = true; },
-  });
-}
-
-menuPromptInput.addEventListener("input", () => {
-  promptDirty = true;
-});
-
-menuPromptInput.addEventListener("blur", () => void persistPromptInput());
-
-// ---------------------------------------------------------------------------
-// Settings (Refine)
-// ---------------------------------------------------------------------------
-async function persistRefineInput() {
-  if (!refineDirty) return;
-  const refineEnabled = menuRefineToggle.checked;
-  const refinePrompt = menuRefinePromptInput.value;
-  await saveSettings({ refineEnabled, refinePrompt }, {
-    busy: "refine",
-    // A newer switch or prompt changed meanwhile stays shown and is saved next.
-    saved: () => {
-      refineDirty = menuRefineToggle.checked !== refineEnabled || menuRefinePromptInput.value !== refinePrompt;
-    },
-    onError: () => { refineDirty = true; },
-  });
-}
-
-menuRefineToggle.addEventListener("change", () => {
-  refineDirty = true;
-  syncRefinePromptVisibility();
-  void persistRefineInput();
-});
-
-menuRefinePromptInput.addEventListener("input", () => {
-  refineDirty = true;
-});
-
-menuRefinePromptInput.addEventListener("blur", () => void persistRefineInput());
 
 // ---------------------------------------------------------------------------
 // Foreground app name: read each time the menu opens. Until the lookup
@@ -1209,7 +949,7 @@ if (import.meta.env.DEV) {
 widget.dataset.state = dictation.state;
 syncWidgetFrame();
 syncApiKeyBubble();
-void loadSettings().then(() => applyOverlayLayout(true));
+void settings.load().then(() => applyOverlayLayout(true));
 if (import.meta.env.PROD) {
   void ensureAutostartEnabled();
 }
