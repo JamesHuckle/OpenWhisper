@@ -464,6 +464,34 @@ describe("settings arrow on the pill", () => {
     expect(commandCalls("recording_list")).toHaveLength(1);
     expect([toggle().getAttribute("aria-expanded"), document.activeElement]).toEqual(["true", toggle()]);
   });
+
+  it("asks for the list again when a dictation ends after the list for its saved transcript failed", async () => {
+    await startDictation("recording");
+    const live = { ...recordings[0], id: "rec-live", name: "Live note", status: "recording", transcript: "" };
+    listed = [live];
+    arrow().click();
+    await settled();
+    widget().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settled();
+    holdPaste = true;
+    listed = [{ ...live, status: "transcribed", transcript: "Hello" }];
+    let listFailures = 1;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) =>
+      command === "recording_list" && listFailures-- > 0 ? Promise.reject("busy") : answerLikeTheApp(command, args),
+    );
+    invoke.mockClear();
+    listeners.get("worker-session-event")!({
+      payload: { session_id: "session-live", event: { type: "final", text: "Hello" } },
+    });
+    await settled();
+    finishPaste!();
+    holdPaste = false;
+    await settled();
+
+    // The stale card's Transcribe is not turned back on; the retried list replaces it.
+    expect([widget().dataset.state, commandCalls("recording_list").length]).toEqual(["idle", 2]);
+    expect(cards().querySelector(".recording-transcribe")).toBeNull();
+  });
 });
 
 describe("pill and menu behaviour once guarded by source text checks", () => {

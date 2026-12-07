@@ -54,7 +54,7 @@ let meterStop: (() => void) | null = null;
 let micDevices: MicDevice[] = [];
 let selectedMicId = "default";
 let menuOpen = false;
-// False from a menu opening until that opening's recording list is drawn.
+// False from a menu opening or a recordings change until the list asked for is drawn.
 let recordingsDrawnSinceMenuOpened = false;
 
 const HOVER_EXPAND_DELAY_MS = 40;
@@ -644,9 +644,10 @@ function setState(next: WidgetState) {
   if (next === "starting") widget.dataset.silent = "true";
   else if (next === "idle") {
     delete widget.dataset.silent;
-    // Transcribe buttons drawn while busy come back on; the cards are already
-    // current, since every saved recording refreshes the list.
+    // Transcribe buttons drawn while busy come back on once the cards are
+    // current; a list that failed or is still coming is asked for again.
     if (recordingsDrawnSinceMenuOpened) disableTranscribeButtons(false);
+    else refreshRecordings();
   }
   syncApiKeyBubble();
   void applyOverlayLayout();
@@ -732,6 +733,7 @@ const refreshRecordingList = createRecordingListRefresh({
 });
 
 function refreshRecordings() {
+  recordingsDrawnSinceMenuOpened = false;
   refreshRecordingList().catch((error) => {
     logDebug(`recording list failed=${errorMessage(error)}`);
   });
