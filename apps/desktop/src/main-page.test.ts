@@ -219,7 +219,7 @@ describe("recent recording cards", () => {
     expect(tree(cards()).join("\n")).toBe(
       [
         '<div class="recent-recordings" id="recent-recordings">',
-        '  <div class="recording-card">',
+        '  <div class="recording-card" data-recording-id="rec-1">',
         '    <button class="recording-row" title="Open raw audio" type="button">',
         '      <span class="recording-row-main">',
         '        "Morning note"',
@@ -238,7 +238,7 @@ describe("recent recording cards", () => {
         '          "Show more"',
         '        <svg aria-hidden="true" class="recording-transcript-chevron" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24">',
         '          <path d="M7.5 10.5 12 15 16.5 10.5">',
-        '  <div class="recording-card">',
+        '  <div class="recording-card" data-recording-id="rec-2">',
         '    <button class="recording-row" title="Open raw audio" type="button">',
         '      <span class="recording-row-main">',
         '        "Imported <b>call</b>"',
@@ -343,6 +343,26 @@ describe("recent recording cards", () => {
     expect(commandCalls("overlay_apply_layout")).toHaveLength(2);
   });
 
+  it("keeps an expanded transcript and its focused toggle through two redraws in one frame", async () => {
+    // Its own id, so the transcript it leaves expanded starts no other test expanded.
+    const note = [{ ...recordings[0], id: "rec-redrawn" }];
+    const scrollHeight = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(60);
+    await openMenuWith(note);
+    scrollHeight.mockRestore();
+    const toggle = () => cards().querySelector<HTMLButtonElement>(".recording-transcript-toggle")!;
+    toggle().click();
+    toggle().focus();
+    // The second list is drawn before the first redraw has measured its cards.
+    await page().openMenu();
+    await openMenuWith(note);
+
+    expect([toggle().getAttribute("aria-expanded"), toggle().hidden, document.activeElement]).toEqual([
+      "true",
+      false,
+      toggle(),
+    ]);
+  });
+
   it("disables Transcribe while a recording is transcribing", async () => {
     // Saved audio stays transcribing while the app has not answered.
     holdTranscription = true;
@@ -416,12 +436,18 @@ describe("settings arrow on the pill", () => {
   it("enables Transcribe again when a dictation ends after its list redrew during the paste", async () => {
     await startDictation("recording");
     listed = recordings;
+    const scrollHeight = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(60);
     arrow().click();
     await settled();
+    scrollHeight.mockRestore();
+    const toggle = () => cards().querySelector<HTMLButtonElement>(".recording-transcript-toggle")!;
+    toggle().click();
+    toggle().focus();
     // Enter on the pill stops the recording and keeps the menu open.
     widget().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await settled();
     holdPaste = true;
+    invoke.mockClear();
     listeners.get("worker-session-event")!({
       payload: { session_id: "session-live", event: { type: "final", text: "Hello" } },
     });
@@ -434,6 +460,9 @@ describe("settings arrow on the pill", () => {
     await settled();
 
     expect([widget().dataset.state, menuShown(), transcribe().disabled]).toEqual(["idle", true, false]);
+    // Only the saved transcript asked for the list; the expanded card kept its state.
+    expect(commandCalls("recording_list")).toHaveLength(1);
+    expect([toggle().getAttribute("aria-expanded"), document.activeElement]).toEqual(["true", toggle()]);
   });
 });
 

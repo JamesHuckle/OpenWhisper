@@ -54,6 +54,8 @@ let meterStop: (() => void) | null = null;
 let micDevices: MicDevice[] = [];
 let selectedMicId = "default";
 let menuOpen = false;
+// False from a menu opening until that opening's recording list is drawn.
+let recordingsDrawnSinceMenuOpened = false;
 
 const HOVER_EXPAND_DELAY_MS = 40;
 const HOVER_COLLAPSE_GRACE_MS = 90;
@@ -491,9 +493,8 @@ async function openMenu() {
   void refreshForegroundApp();
   // The cards were not refreshed while the menu was closed, so a recording
   // transcribed meanwhile can still show Transcribe; the new list redraws them.
-  recentRecordings
-    .querySelectorAll<HTMLButtonElement>(".recording-transcribe")
-    .forEach((button) => (button.disabled = true));
+  recordingsDrawnSinceMenuOpened = false;
+  disableTranscribeButtons(true);
   refreshRecordings();
   await applyOverlayLayout();
 }
@@ -643,8 +644,9 @@ function setState(next: WidgetState) {
   if (next === "starting") widget.dataset.silent = "true";
   else if (next === "idle") {
     delete widget.dataset.silent;
-    // An open menu's Transcribe buttons were drawn disabled while busy.
-    refreshRecordings();
+    // Transcribe buttons drawn while busy come back on; the cards are already
+    // current, since every saved recording refreshes the list.
+    if (recordingsDrawnSinceMenuOpened) disableTranscribeButtons(false);
   }
   syncApiKeyBubble();
   void applyOverlayLayout();
@@ -735,11 +737,38 @@ function refreshRecordings() {
   });
 }
 
+function disableTranscribeButtons(disabled: boolean) {
+  recentRecordings
+    .querySelectorAll<HTMLButtonElement>(".recording-transcribe")
+    .forEach((button) => (button.disabled = disabled));
+}
+
+function setTranscriptExpanded(panel: HTMLElement, expanded: boolean) {
+  const toggle = panel.querySelector<HTMLButtonElement>(".recording-transcript-toggle")!;
+  panel.dataset.expanded = String(expanded);
+  toggle.setAttribute("aria-expanded", String(expanded));
+  toggle.querySelector(".recording-transcript-toggle-label")!.textContent = expanded ? "Show less" : "Show more";
+  toggle.title = expanded ? "Collapse transcript" : "Show full transcript";
+}
+
 async function drawRecordings(recordings: RecordingMetadata[]) {
+  // A recording still listed keeps its card's state: an expanded transcript
+  // stays expanded and a focused button keeps focus. It is copied while the
+  // cards are built, so a second redraw before the first measures keeps it.
+  const previousCards = new Map(
+    [...recentRecordings.querySelectorAll<HTMLElement>(".recording-card")].map((card) => [
+      card.dataset.recordingId,
+      card,
+    ]),
+  );
+  const focused = recentRecordings.contains(document.activeElement) ? document.activeElement! : null;
   recentRecordings.replaceChildren();
+  recordingsDrawnSinceMenuOpened = true;
   for (const recording of recordings) {
     const transcript = recording.transcript.trim();
     const card = recordingCardTemplate.content.firstElementChild!.cloneNode(true) as HTMLElement;
+    card.dataset.recordingId = recording.id;
+    const previousCard = previousCards.get(recording.id);
     const cardPart = <PartElement extends HTMLElement>(selector: string) =>
       card.querySelector<PartElement>(selector)!;
     const when = new Date(recording.createdAtMs).toLocaleString([], {
@@ -776,17 +805,17 @@ async function drawRecordings(recordings: RecordingMetadata[]) {
       });
 
       const transcriptToggle = cardPart<HTMLButtonElement>(".recording-transcript-toggle");
-      const toggleLabel = cardPart(".recording-transcript-toggle-label");
       transcriptToggle.setAttribute("aria-controls", transcriptText.id);
       transcriptToggle.addEventListener("click", () => {
-        const expanded = panel.dataset.expanded === "true";
-        const next = !expanded;
-        panel.dataset.expanded = String(next);
-        transcriptToggle.setAttribute("aria-expanded", String(next));
-        toggleLabel.textContent = next ? "Show less" : "Show more";
-        transcriptToggle.title = next ? "Collapse transcript" : "Show full transcript";
+        setTranscriptExpanded(panel, panel.dataset.expanded !== "true");
         if (menuOpen) void applyOverlayLayout(true);
       });
+      const previousPanel = previousCard?.querySelector<HTMLElement>(".recording-transcript");
+      if (previousPanel?.dataset.clamped === "true") {
+        panel.dataset.clamped = "true";
+        transcriptToggle.hidden = false;
+        setTranscriptExpanded(panel, previousPanel.dataset.expanded === "true");
+      }
     } else {
       panel.remove();
       transcribeButton.title = `Transcribe ${recording.name}`;
@@ -798,6 +827,10 @@ async function drawRecordings(recordings: RecordingMetadata[]) {
       });
     }
     recentRecordings.appendChild(card);
+    // A focused button that is gone (Transcribe, once transcribed) hands focus to its row.
+    if (focused && previousCard?.contains(focused)) {
+      (card.querySelector<HTMLElement>(`.${focused.classList[0]}`) ?? cardPart(".recording-row")).focus();
+    }
   }
   if (recordings.length === 0) {
     const empty = document.createElement("div");
@@ -812,7 +845,9 @@ async function drawRecordings(recordings: RecordingMetadata[]) {
   const previews = [...recentRecordings.querySelectorAll<HTMLElement>(".recording-transcript")].map(
     (panel) => {
       const text = panel.querySelector(".recording-transcript-text")!;
-      return { panel, clamped: text.scrollHeight - text.clientHeight > 2 };
+      // An expanded transcript is unclamped, so it keeps the Show less it had.
+      const expanded = panel.dataset.expanded === "true";
+      return { panel, clamped: expanded || text.scrollHeight - text.clientHeight > 2 };
     },
   );
   for (const { panel, clamped } of previews) {
