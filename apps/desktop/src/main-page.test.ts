@@ -103,6 +103,15 @@ const cards = () => document.getElementById("recent-recordings")!;
 const widget = () => document.getElementById("widget")!;
 const menuShown = () => !document.getElementById("mic-menu")!.classList.contains("hidden");
 const commandCalls = (command: string) => invoke.mock.calls.filter(([name]) => name === command);
+// Holds every recording_list reply until the test sends it.
+function holdListReplies() {
+  const replies: ((list: typeof recordings) => void)[] = [];
+  invoke.mockImplementation((command: string, args?: Record<string, unknown>) =>
+    command === "recording_list" ? new Promise((reply) => replies.push(reply)) : answerLikeTheApp(command, args),
+  );
+  return replies;
+}
+const cardIds = () => [...cards().querySelectorAll<HTMLElement>(".recording-card")].map((card) => card.dataset.recordingId);
 const when = (ms: number) =>
   new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
@@ -363,6 +372,29 @@ describe("recent recording cards", () => {
     ]);
   });
 
+  it("keeps the newer cards when an older list reply arrives last", async () => {
+    const replies = holdListReplies();
+    await page().openMenu();
+    await page().openMenu();
+    replies[1]([recordings[1]]);
+    await settled();
+    replies[0]([recordings[0]]);
+    await settled();
+
+    expect(cardIds()).toEqual(["rec-2"]);
+  });
+
+  it("draws nothing from a list reply that arrives after the menu closed", async () => {
+    await openMenuWith([]);
+    const replies = holdListReplies();
+    await page().openMenu();
+    await page().collapseOverlay();
+    replies[0](recordings);
+    await settled();
+
+    expect(cardIds()).toEqual([]);
+  });
+
   it("disables Transcribe while a recording is transcribing", async () => {
     // Saved audio stays transcribing while the app has not answered.
     holdTranscription = true;
@@ -463,6 +495,22 @@ describe("settings arrow on the pill", () => {
     // Only the saved transcript asked for the list; the expanded card kept its state.
     expect(commandCalls("recording_list")).toHaveLength(1);
     expect([toggle().getAttribute("aria-expanded"), document.activeElement]).toEqual(["true", toggle()]);
+  });
+
+  it("asks for no list while the menu is closed, and shows the new recording when it opens", async () => {
+    listed = [];
+    invoke.mockClear();
+    await startDictation("transcribing");
+    widget().click();
+    await settled();
+    expect([widget().dataset.state, commandCalls("recording_finish").length, commandCalls("recording_list")]).toEqual([
+      "idle",
+      1,
+      [],
+    ]);
+
+    await openMenuWith([recordings[1]]);
+    expect([commandCalls("recording_list").length, cardIds()]).toEqual([1, ["rec-2"]]);
   });
 
   it("asks for the list again when a dictation ends after the list for its saved transcript failed", async () => {
