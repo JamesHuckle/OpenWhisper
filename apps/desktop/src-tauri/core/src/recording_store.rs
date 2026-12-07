@@ -59,6 +59,9 @@ pub struct PcmWavWriter {
     file_bytes: u64,
     sample_rate: u32,
     last_sync: Instant,
+    /// A piece that failed part way could not be cut off: its bytes are still
+    /// past `file_bytes`, so nothing more is written until they are.
+    failed_piece_not_cut_off: bool,
 }
 
 impl PcmWavWriter {
@@ -76,6 +79,7 @@ impl PcmWavWriter {
             file_bytes: WAV_HEADER_BYTES,
             sample_rate,
             last_sync: now,
+            failed_piece_not_cut_off: false,
         })
     }
 
@@ -88,6 +92,7 @@ impl PcmWavWriter {
             file_bytes: 0,
             sample_rate: MICROPHONE_SAMPLE_RATE,
             last_sync: Instant::now(),
+            failed_piece_not_cut_off: false,
         }
     }
 
@@ -95,9 +100,10 @@ impl PcmWavWriter {
     /// header was also brought up to date. A piece that fails part way (a full
     /// disk) is cut off again, so later audio stays aligned to whole samples.
     pub fn append(&mut self, pcm: &[u8], now: Instant) -> io::Result<bool> {
+        self.cut_off_failed_piece()?;
         self.file.seek(SeekFrom::Start(self.file_bytes))?;
         if let Err(error) = self.file.write_all(pcm) {
-            let _ = self.file.set_len(self.file_bytes);
+            self.failed_piece_not_cut_off = self.file.set_len(self.file_bytes).is_err();
             return Err(error);
         }
         self.file_bytes += pcm.len() as u64;
@@ -115,8 +121,17 @@ impl PcmWavWriter {
 
     /// Writes the final header and closes the file; returns its size.
     pub fn finish(mut self) -> io::Result<u64> {
+        self.cut_off_failed_piece()?;
         self.sync(Instant::now())?;
         Ok(self.file_bytes)
+    }
+
+    fn cut_off_failed_piece(&mut self) -> io::Result<()> {
+        if self.failed_piece_not_cut_off {
+            self.file.set_len(self.file_bytes)?;
+            self.failed_piece_not_cut_off = false;
+        }
+        Ok(())
     }
 
     fn sync(&mut self, now: Instant) -> io::Result<()> {
@@ -286,6 +301,21 @@ mod tests {
         let wav = fs::read(&path.0).unwrap();
         assert_eq!(&wav[44..], &[1, 2, 3, 4]);
         assert_eq!(declared_pcm_bytes(&wav), 4);
+    }
+
+    #[test]
+    fn a_failed_piece_that_could_not_be_cut_off_is_cut_off_before_more_audio() {
+        let path = TempWav::new();
+        let start = Instant::now();
+        let mut writer = PcmWavWriter::create(&path.0, MICROPHONE_SAMPLE_RATE, start).unwrap();
+        writer.append(&[1, 2], start).unwrap();
+        // A piece longer than the next one failed part way, and cutting it off failed too.
+        fs::OpenOptions::new().append(true).open(&path.0).unwrap().write_all(&[9, 9, 9]).unwrap();
+        writer.failed_piece_not_cut_off = true;
+
+        writer.append(&[3, 4], start).unwrap();
+        assert_eq!(writer.finish().unwrap(), 48);
+        assert_eq!(&fs::read(&path.0).unwrap()[44..], &[1, 2, 3, 4]);
     }
 
     #[test]
