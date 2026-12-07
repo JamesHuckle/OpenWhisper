@@ -936,6 +936,24 @@ describe("settings the page shows", () => {
     expect([field("menu-key-input").value, savedKeys()]).toEqual(["sk-...abcd", ["sk-typed"]]);
   });
 
+  it("replaces the stored key's preview with a key typed while the stored key is still being read", async () => {
+    await loadPage();
+    let finishRead!: (key: string) => void;
+    answerWith({ app_get_openai_api_key: () => new Promise((resolve) => (finishRead = resolve)) });
+    field("menu-key-input").focus();
+    // The caret left the selected preview (End), then a key was typed.
+    field("menu-key-input").dispatchEvent(new Event("beforeinput"));
+    field("menu-key-input").value += "x";
+    field("menu-key-input").dispatchEvent(new Event("input"));
+    finishRead("sk-stored");
+    await settled();
+    expect(field("menu-key-input").value).toBe("x");
+
+    answerWith({});
+    await leaveKeyBox();
+    expect(savedKeys()).toEqual(["x"]);
+  });
+
   it("keeps a newer key typed while an earlier one saves", async () => {
     await loadPage();
     let finishSave!: (settings: typeof savedSettings) => void;

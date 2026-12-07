@@ -139,9 +139,8 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
   async function revealStoredKeyForEdit() {
     if (!showingStoredKeyPreview || keyRevealInFlight) return;
 
+    // The preview stays until the key replaces it, so typing meanwhile replaces it.
     keyRevealInFlight = true;
-    showingStoredKeyPreview = false;
-    menuKeyInput.type = "text";
     requestAnimationFrame(() => menuKeyInput.select());
 
     try {
@@ -151,6 +150,7 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
       }
 
       menuKeyInput.value = key;
+      showingStoredKeyPreview = false;
       requestAnimationFrame(() => menuKeyInput.select());
     } catch (err) {
       if (!keyInputDirty) {
@@ -217,6 +217,8 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
     if (showingStoredKeyPreview) {
       showingStoredKeyPreview = false;
       menuKeyInput.type = "text";
+      // Typed text replaces the preview, even with the caret moved off its selection.
+      menuKeyInput.value = "";
       keyInputDirty = true;
     }
   });
