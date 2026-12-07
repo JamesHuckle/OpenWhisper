@@ -1084,6 +1084,23 @@ describe("settings the page shows", () => {
     expect([commandCalls("app_save_settings").length, layouts().length]).toEqual([3, 3]);
   });
 
+  it("fits a toast in the closed-menu window, shown with the idle pill hidden, until it hides", async () => {
+    // Bug: the 28 px window clipped every toast shown with the menu closed.
+    savedSettings = completeSettings;
+    await loadPage();
+    const toast = document.getElementById("toast")!;
+    vi.spyOn(toast, "getBoundingClientRect").mockReturnValue({ width: 240, height: 34 } as DOMRect);
+    await startDictation("transcribing");
+    vi.useFakeTimers();
+    widget().click();
+    await vi.waitFor(() => expect(toast.classList.contains("hidden")).toBe(false));
+    expect(layouts().at(-1)).toEqual({ width: 240, height: 52 + 34, visible: true });
+
+    await vi.advanceTimersByTimeAsync(4000);
+    vi.useRealTimers();
+    expect(layouts().at(-1)).toEqual({ ...PILL, visible: false });
+  });
+
   it("retries a window layout Windows refused when a setting is next saved", async () => {
     await loadPage();
     await page().openMenu();

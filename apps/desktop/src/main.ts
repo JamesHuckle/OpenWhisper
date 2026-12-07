@@ -254,6 +254,9 @@ let expandTimeoutId: number | null = null;
 let collapseTimeoutId: number | null = null;
 let noticeWidth = 0;
 let noticeTimeoutId: number | null = null;
+// The toast's measured size while it shows; zero while hidden.
+let toastWidth = 0;
+let toastHeight = 0;
 const windowLayoutQueue = createWindowLayoutQueue((layout) =>
   invoke<void>("overlay_apply_layout", {
     width: layout.width,
@@ -411,6 +414,8 @@ function getWindowLayout() {
   const shownSettings = settings.shown();
   const layout = getOverlayLayout({
     noticeWidth,
+    toastWidth,
+    toastHeight,
     settingsLoaded: shownSettings !== null,
     hasOpenaiApiKey: shownSettings?.hasOpenaiApiKey || dictation.state !== "idle",
     menuVisible,
@@ -424,7 +429,7 @@ function getWindowLayout() {
       idle: dictation.state === "idle",
       menuOpen,
       manualReveal: manualOverlayReveal,
-      noticeShowing: noticeWidth > 0,
+      noticeShowing: noticeWidth > 0 || toastHeight > 0,
     }),
   };
 }
@@ -619,8 +624,14 @@ let toastTimer: number | null = null;
 function showToast(msg: string, durationMs = 3000) {
   toast.textContent = msg;
   toast.classList.remove("hidden");
+  ({ width: toastWidth, height: toastHeight } = toast.getBoundingClientRect());
+  void applyOverlayLayout();
   if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => toast.classList.add("hidden"), durationMs);
+  toastTimer = window.setTimeout(() => {
+    toast.classList.add("hidden");
+    toastWidth = toastHeight = 0;
+    void applyOverlayLayout();
+  }, durationMs);
 }
 
 function invokeOrToast(command: string, args: Record<string, unknown>, failureText: string) {

@@ -7,10 +7,15 @@ export const EXPANDED_HEIGHT = 26;
 export const MENU_GAP = 12;
 export const API_KEY_BUBBLE_WIDTH = 188;
 export const API_KEY_BUBBLE_STACK_HEIGHT = 44;
+/** Matches the .toast bottom offset in styles.css. */
+export const TOAST_BOTTOM = 52;
 
 export type OverlayLayoutInput = {
   /** Width of the pill while it shows a short inline notice such as "No audio found". */
   noticeWidth?: number;
+  /** Measured size of the toast while one shows. */
+  toastWidth?: number;
+  toastHeight?: number;
   settingsLoaded: boolean;
   hasOpenaiApiKey: boolean;
   menuVisible: boolean;
@@ -32,18 +37,23 @@ export function getOverlayLayout(input: OverlayLayoutInput): OverlayLayout {
   // per-transition resize+reposition jitter (and no pointer-enter/leave
   // feedback loop, since the window never moves out from under the cursor).
   //
-  // Only four things ever change the native window: the mic menu opening, the
-  // onboarding bubble appearing, a brief inline notice widening the pill, or
-  // the cursor moving to another monitor.
-  const frameWidth = Math.max(EXPANDED_WIDTH, Math.ceil(input.noticeWidth ?? 0));
+  // Only five things ever change the native window: the mic menu opening, the
+  // onboarding bubble appearing, a brief inline notice widening the pill, a
+  // toast showing above it, or the cursor moving to another monitor.
+  const frameWidth = Math.max(
+    EXPANDED_WIDTH,
+    Math.ceil(input.noticeWidth ?? 0),
+    Math.ceil(input.toastWidth ?? 0),
+  );
   const frameHeight = EXPANDED_HEIGHT;
+  const toastStackHeight = input.toastHeight ? TOAST_BOTTOM + Math.ceil(input.toastHeight) : 0;
   const bubbleVisible = input.settingsLoaded && !input.hasOpenaiApiKey;
   const bubbleStackHeight = bubbleVisible ? API_KEY_BUBBLE_STACK_HEIGHT : 0;
 
   if (!input.menuVisible) {
     return {
       width: Math.max(frameWidth, bubbleVisible ? API_KEY_BUBBLE_WIDTH : frameWidth),
-      height: frameHeight + bubbleStackHeight + WINDOW_BOTTOM_PADDING,
+      height: Math.max(toastStackHeight, frameHeight + bubbleStackHeight + WINDOW_BOTTOM_PADDING),
     };
   }
 
@@ -54,7 +64,10 @@ export function getOverlayLayout(input: OverlayLayoutInput): OverlayLayout {
       Math.ceil(input.menuWidth ?? 0),
       bubbleVisible ? API_KEY_BUBBLE_WIDTH : 0,
     ),
-    height: frameHeight + Math.max(bubbleStackHeight, menuStackHeight) + WINDOW_BOTTOM_PADDING,
+    height: Math.max(
+      toastStackHeight,
+      frameHeight + Math.max(bubbleStackHeight, menuStackHeight) + WINDOW_BOTTOM_PADDING,
+    ),
   };
 }
 
@@ -66,13 +79,13 @@ export type OverlayVisibilityInput = {
   menuOpen: boolean;
   /** The tray's "Show Pill" item revealed it for now. */
   manualReveal: boolean;
-  /** A brief inline notice such as "No audio found" is showing. */
+  /** A brief inline notice such as "No audio found", or a toast, is showing. */
   noticeShowing: boolean;
 };
 
 /**
  * Whether the native window is shown. A user who hides the idle pill still
- * sees it while dictating, while the menu or a notice is open, or after
+ * sees it while dictating, while the menu, a notice or a toast is open, or after
  * choosing "Show Pill" in the tray.
  */
 export function isOverlayVisible(input: OverlayVisibilityInput): boolean {

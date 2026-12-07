@@ -1060,6 +1060,8 @@ body {
   position: fixed;
   left: 50%;
   bottom: 52px;
+  /* Its own width, not squeezed by a narrow window, so the window can fit it. */
+  width: max-content;
   max-width: 320px;
   padding: 10px 16px;
   border: 1px solid var(--border);
