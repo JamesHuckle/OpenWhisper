@@ -50,12 +50,17 @@ export function createRecordingsMenu(deps: RecordingsMenuDeps) {
   // are current when they are equal.
   let latestRequest = 0;
   let drawnRequest = 0;
+  // The request still waiting for its reply, and one idle left to finish that
+  // is asked for again should it fail.
+  let pendingRequest = 0;
+  let retryRequestIfFailed = 0;
 
   // Asks for the list after a recording was added or changed. With the menu
   // closed it only marks the cards out of date.
   async function refresh() {
     const request = ++latestRequest;
     if (!deps.isMenuOpen()) return;
+    pendingRequest = request;
     try {
       const recordings = await invoke<RecordingMetadata[]>("recording_list");
       if (request !== latestRequest || !deps.isMenuOpen()) return;
@@ -63,6 +68,9 @@ export function createRecordingsMenu(deps: RecordingsMenuDeps) {
       await drawRecordings(recordings);
     } catch (error) {
       deps.log(`recording list failed=${errorMessage(error)}`);
+      if (request === retryRequestIfFailed && request === latestRequest && deps.isIdle()) void refresh();
+    } finally {
+      if (pendingRequest === request) pendingRequest = 0;
     }
   }
 
@@ -193,9 +201,11 @@ export function createRecordingsMenu(deps: RecordingsMenuDeps) {
       void refresh();
     },
     /** Transcribe buttons drawn while busy come back on once the cards are
-     * current; a list that failed or is still coming is asked for again. */
+     * current; a list that failed is asked for again, and one still coming
+     * is asked for again only if it fails. */
     idle() {
       if (drawnRequest === latestRequest) disableTranscribeButtons(false);
+      else if (pendingRequest === latestRequest) retryRequestIfFailed = latestRequest;
       else void refresh();
     },
   };

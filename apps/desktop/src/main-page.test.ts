@@ -540,6 +540,41 @@ describe("settings arrow on the pill", () => {
     expect([widget().dataset.state, commandCalls("recording_list").length]).toEqual(["idle", 2]);
     expect(cards().querySelector(".recording-transcribe")).toBeNull();
   });
+
+  it.each([
+    ["draws the list still coming when a dictation ends", false, 1],
+    ["asks once more when the list still coming at the end of a dictation fails", true, 2],
+  ])("%s", async (_name, listFails, listRequests) => {
+    await startDictation("recording");
+    const live = { ...recordings[0], id: "rec-live", name: "Live note", status: "recording", transcript: "" };
+    listed = [live];
+    arrow().click();
+    await settled();
+    widget().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settled();
+    holdPaste = true;
+    listed = [{ ...live, status: "failed", error: "Network" }];
+    let replyToFirstList!: () => void;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) =>
+      command === "recording_list" && !replyToFirstList
+        ? new Promise((resolve, reject) => (replyToFirstList = () => (listFails ? reject("busy") : resolve(listed))))
+        : answerLikeTheApp(command, args),
+    );
+    invoke.mockClear();
+    listeners.get("worker-session-event")!({
+      payload: { session_id: "session-live", event: { type: "final", text: "Hello" } },
+    });
+    await settled();
+    finishPaste!();
+    holdPaste = false;
+    await settled();
+    expect([widget().dataset.state, commandCalls("recording_list").length]).toEqual(["idle", 1]);
+
+    replyToFirstList();
+    await settled();
+    const transcribe = cards().querySelector<HTMLButtonElement>(".recording-transcribe")!;
+    expect([commandCalls("recording_list").length, transcribe.disabled]).toEqual([listRequests, false]);
+  });
 });
 
 describe("pill and menu behaviour once guarded by source text checks", () => {
