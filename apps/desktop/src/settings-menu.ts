@@ -213,8 +213,16 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
   menuKeyInput.addEventListener("focus", editStoredKey);
   menuKeyInput.addEventListener("click", editStoredKey);
 
-  menuKeyInput.addEventListener("beforeinput", () => {
-    if (showingStoredKeyPreview) {
+  // Backspace at the start or Delete at the end still fires beforeinput.
+  function deletesNothing(event: InputEvent) {
+    const { selectionStart, selectionEnd, value } = menuKeyInput;
+    if (!event.inputType?.startsWith("delete") || selectionStart !== selectionEnd) return false;
+    if (event.inputType.endsWith("Backward")) return selectionStart === 0;
+    return event.inputType.endsWith("Forward") && selectionEnd === value.length;
+  }
+
+  menuKeyInput.addEventListener("beforeinput", (event) => {
+    if (showingStoredKeyPreview && !deletesNothing(event)) {
       showingStoredKeyPreview = false;
       menuKeyInput.type = "text";
       // Typed text replaces the preview, even with the caret moved off its selection.

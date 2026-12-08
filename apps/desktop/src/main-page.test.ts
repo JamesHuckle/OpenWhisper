@@ -1030,6 +1030,16 @@ describe("settings the page shows", () => {
     expect(savedKeys()).toEqual(["x"]);
   });
 
+  it("keeps the stored key when Backspace at the start of its preview deletes nothing", async () => {
+    await loadPage();
+    answerWith({ app_get_openai_api_key: () => new Promise(() => {}) });
+    field("menu-key-input").focus();
+    field("menu-key-input").setSelectionRange(0, 0);
+    field("menu-key-input").dispatchEvent(new InputEvent("beforeinput", { inputType: "deleteContentBackward" }));
+    await leaveKeyBox();
+    expect([field("menu-key-input").value, savedKeys()]).toEqual(["sk-...abcd", []]);
+  });
+
   it("keeps a newer key typed while an earlier one saves", async () => {
     await loadPage();
     let finishSave!: (settings: typeof savedSettings) => void;
