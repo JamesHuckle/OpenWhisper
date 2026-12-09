@@ -68,6 +68,20 @@ describe("overlay startup layout", () => {
 
     expect(notice).toEqual({ ...pill, width: 132 });
   });
+
+  it("fits the open menu or the onboarding bubble above the pill, whichever is larger", () => {
+    const withMenu = (menuHeight: number) =>
+      getOverlayLayout({
+        settingsLoaded: true,
+        hasOpenaiApiKey: false,
+        menuVisible: true,
+        menuWidth: 240.2,
+        menuHeight,
+      });
+
+    expect(withMenu(10)).toEqual({ width: 241, height: 72 });
+    expect(withMenu(100.5)).toEqual({ width: 241, height: 141 });
+  });
 });
 
 describe("overlay visibility", () => {
