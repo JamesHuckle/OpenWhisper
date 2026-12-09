@@ -86,6 +86,8 @@ extern "C" {
     fn CGEventSourceFlagsState(state: i32) -> u64;
     fn CGPreflightPostEventAccess() -> bool;
     fn CGRequestPostEventAccess() -> bool;
+    fn CGPreflightListenEventAccess() -> bool;
+    fn CGRequestListenEventAccess() -> bool;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -345,8 +347,16 @@ pub fn install_input_hooks(shortcuts: Sender<Shortcut>, _monitor_wake: Sender<()
     }
     let mask = (1u64 << EVENT_KEY_DOWN) | (1u64 << EVENT_KEY_UP) | (1u64 << EVENT_FLAGS_CHANGED);
     // macOS refuses the tap until the user allows OpenWhisper; Ctrl+Space then
-    // starts working within TAP_RETRY, with no restart.
+    // starts working within TAP_RETRY, with no restart. When Accessibility is
+    // on and the tap is still refused, macOS also wants Input Monitoring.
+    let mut asked_input_monitoring = false;
+    let mut logged_access: Option<(bool, bool)> = None;
     let tap = loop {
+        let access = unsafe { (CGPreflightPostEventAccess(), CGPreflightListenEventAccess()) };
+        if logged_access != Some(access) {
+            log_line!("shortcut", "access: Accessibility={} Input Monitoring={}", access.0, access.1);
+            logged_access = Some(access);
+        }
         let tap = unsafe {
             CGEventTapCreate(
                 SESSION_EVENT_TAP,
@@ -359,6 +369,11 @@ pub fn install_input_hooks(shortcuts: Sender<Shortcut>, _monitor_wake: Sender<()
         };
         if !tap.is_null() {
             break tap;
+        }
+        if access.0 && !access.1 && !asked_input_monitoring {
+            log_line!("shortcut", "tap refused with Accessibility on: asking for Input Monitoring");
+            unsafe { CGRequestListenEventAccess() };
+            asked_input_monitoring = true;
         }
         std::thread::sleep(TAP_RETRY);
     };
