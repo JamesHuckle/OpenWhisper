@@ -11,7 +11,8 @@ use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::{NSPoint, NSRect};
 use openwhisper_core::overlay_geometry::{
-    overlay_bottom_anchor, overlay_placement, OverlayAnchor, OverlayLayoutSpec,
+    is_bottom_bar, overlay_bottom_anchor, overlay_placement, OverlayAnchor, OverlayLayoutSpec,
+    ScreenRect,
 };
 use std::ffi::c_void;
 
@@ -42,17 +43,13 @@ fn bottom(rect: NSRect) -> f64 {
     rect.origin.y + rect.size.height
 }
 
-/// Whether another app's window is a bar along the screen's bottom edge: it
-/// touches the edge, spans at least half the screen and is at most a quarter
-/// of its height. Taskbar apps are; an app's maximised or ordinary window is
-/// not. Both rectangles are in top-left points.
-fn is_bottom_bar(screen: NSRect, window: NSRect) -> bool {
-    let right = |rect: NSRect| rect.origin.x + rect.size.width;
-    let overlap = right(window).min(right(screen)) - window.origin.x.max(screen.origin.x);
-    (bottom(window) - bottom(screen)).abs() <= 2.0
-        && overlap >= screen.size.width * 0.5
-        && window.size.height > 0.0
-        && window.size.height <= screen.size.height * 0.25
+fn screen_rect(rect: NSRect) -> ScreenRect {
+    ScreenRect {
+        x: rect.origin.x,
+        y: rect.origin.y,
+        width: rect.size.width,
+        height: rect.size.height,
+    }
 }
 
 /// The top of the highest bar along `screen`'s bottom edge, if any. Reads
@@ -82,7 +79,7 @@ fn bottom_bar_top(screen: NSRect) -> Option<f64> {
             let mut rect = NSRect::ZERO;
             if !bounds.is_null()
                 && CGRectMakeWithDictionaryRepresentation(bounds, &mut rect)
-                && is_bottom_bar(screen, rect)
+                && is_bottom_bar(screen_rect(screen), screen_rect(rect))
             {
                 top = Some(top.map_or(rect.origin.y, |top| top.min(rect.origin.y)));
             }
@@ -148,24 +145,4 @@ pub fn pill_position(layout: OverlayLayoutSpec) -> Option<(f64, f64, String)> {
         screen.origin.x, screen.origin.y, screen.size.width, screen.size.height, layout.width, layout.height
     );
     Some((x, y, detail))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use objc2_foundation::NSSize;
-
-    fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
-        NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
-    }
-
-    #[test]
-    fn a_taskbar_or_dock_is_a_bottom_bar_but_app_windows_are_not() {
-        let screen = rect(0.0, 0.0, 1736.0, 1133.0);
-        assert!(is_bottom_bar(screen, rect(0.0, 1085.0, 1736.0, 48.0)), "taskbar");
-        assert!(is_bottom_bar(screen, rect(400.0, 1056.0, 936.0, 77.0)), "dock");
-        assert!(!is_bottom_bar(screen, rect(0.0, 45.0, 1736.0, 1088.0)), "maximised window");
-        assert!(!is_bottom_bar(screen, rect(0.0, 1000.0, 300.0, 133.0)), "small window");
-        assert!(!is_bottom_bar(screen, rect(0.0, 900.0, 1736.0, 48.0)), "not at the edge");
-    }
 }

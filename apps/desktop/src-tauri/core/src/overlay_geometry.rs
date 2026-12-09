@@ -3,7 +3,8 @@
 //! move to another monitor is committed and how it is made while hidden,
 //! when a cursor move should wake the thread that follows the cursor, and
 //! whether showing it takes focus.
-//! The Win32 calls that apply a placement are in `overlay_positioner.rs`.
+//! The Win32 calls that apply a placement are in `overlay_positioner.rs`;
+//! the macOS ones in `mac_overlay_positioner.rs`.
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 
@@ -34,6 +35,33 @@ pub fn overlay_bottom_anchor(monitor_bottom: i32, work_bottom: i32, is_primary: 
         .saturating_sub(BOTTOM_MARGIN)
         .saturating_add(vertical_offset)
         .min(monitor_bottom.saturating_sub(BOTTOM_MARGIN))
+}
+
+/// A screen or window rectangle in macOS points, y down from the top.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl ScreenRect {
+    pub fn bottom(&self) -> f64 {
+        self.y + self.height
+    }
+}
+
+/// Whether another app's window is a bar along the screen's bottom edge
+/// (macOS), which the pill sits above: it touches the edge, spans at least
+/// half the screen and is at most a quarter of its height. Taskbar apps and
+/// a visible Dock are; an app's maximised or ordinary window is not.
+pub fn is_bottom_bar(screen: ScreenRect, window: ScreenRect) -> bool {
+    let overlap = (window.x + window.width).min(screen.x + screen.width) - window.x.max(screen.x);
+    (window.bottom() - screen.bottom()).abs() <= 2.0
+        && overlap >= screen.width * 0.5
+        && window.height > 0.0
+        && window.height <= screen.height * 0.25
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +251,17 @@ impl OverlayRevealIntent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_taskbar_or_dock_is_a_bottom_bar_but_app_windows_are_not() {
+        let rect = |x, y, width, height| ScreenRect { x, y, width, height };
+        let screen = rect(0.0, 0.0, 1736.0, 1133.0);
+        assert!(is_bottom_bar(screen, rect(0.0, 1085.0, 1736.0, 48.0)), "taskbar");
+        assert!(is_bottom_bar(screen, rect(400.0, 1056.0, 936.0, 77.0)), "dock");
+        assert!(!is_bottom_bar(screen, rect(0.0, 45.0, 1736.0, 1088.0)), "maximised window");
+        assert!(!is_bottom_bar(screen, rect(0.0, 1000.0, 300.0, 133.0)), "small window");
+        assert!(!is_bottom_bar(screen, rect(0.0, 900.0, 1736.0, 48.0)), "not at the edge");
+    }
 
     fn test_anchor(monitor_id: isize, center_x: i32, bottom_y: i32, dpi: u32) -> OverlayAnchor {
         OverlayAnchor {
