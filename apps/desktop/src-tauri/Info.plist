@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS only: Tauri merges this into OpenWhisper.app's Info.plist. macOS shows the text when it asks for the microphone. -->
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>OpenWhisper records your voice while you dictate and sends it to OpenAI to turn into text.</string>
+</dict>
+</plist>
