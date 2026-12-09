@@ -3,6 +3,10 @@ mod overlay_positioner;
 // Writes dictated text into the field focused when recording began.
 #[cfg(target_os = "windows")]
 mod text_inserter;
+// macOS: the same calls, through the event tap and Cmd+V (mac_text_inserter.rs).
+#[cfg(target_os = "macos")]
+#[path = "mac_text_inserter.rs"]
+mod text_inserter;
 
 use openwhisper_core::{
     debug_log, log_line, overlay_geometry, paste_target, recording_store, recordings, settings,
@@ -380,7 +384,7 @@ async fn app_save_settings(
     let updated = settings::save_change(&path, current, change, &CredentialStore)?;
     *lock(&state.settings) = updated.clone();
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     text_inserter::set_hold_to_talk_enabled(updated.hold_to_talk);
 
     // The next dictation reads the new settings when it starts.
@@ -445,11 +449,11 @@ fn debug_log(message: String) -> Result<(), String> {
 
 #[tauri::command]
 fn get_foreground_app() -> Option<String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         text_inserter::foreground_app_name()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         None
     }
@@ -473,20 +477,20 @@ fn copy_to_clipboard(text: String) -> Result<(), String> {
 /// Lock the field the user is in for the whole recording.
 #[tauri::command]
 fn capture_paste_target() {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     text_inserter::capture_target();
 }
 
 /// Type one live piece of the transcript into the locked field.
 #[tauri::command]
 async fn type_to_target(text: String) -> Result<WriteOutcome, String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         tauri::async_runtime::spawn_blocking(move || text_inserter::type_live(&text))
             .await
             .map_err(|e| e.to_string())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = text;
         Ok(WriteOutcome::Stopped(paste_target::Blocked::Unsupported))
@@ -497,13 +501,13 @@ async fn type_to_target(text: String) -> Result<WriteOutcome, String> {
 /// draft only when it is safe to delete.
 #[tauri::command]
 async fn insert_final_text(text: String) -> Result<WriteOutcome, String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         tauri::async_runtime::spawn_blocking(move || text_inserter::insert_final(&text))
             .await
             .map_err(|e| e.to_string())?
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         copy_to_clipboard(text)?;
         Ok(WriteOutcome::Copied(paste_target::Blocked::Unsupported))
@@ -711,7 +715,7 @@ fn setup_tray(app: &tauri::App) -> Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => reveal_window(app, OverlayRevealIntent::Interactive),
             "record" => {
-                #[cfg(target_os = "windows")]
+                #[cfg(any(target_os = "windows", target_os = "macos"))]
                 text_inserter::track_foreground();
                 reveal_window(app, OverlayRevealIntent::Interactive);
                 let _ = app.emit("toggle-recording", ());
@@ -842,7 +846,7 @@ pub fn run() {
                 Err(error) => log_line!("transcriber", "{error}"),
             }
             let loaded = load_settings_and_api_key(app.handle());
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             text_inserter::set_hold_to_talk_enabled(loaded.hold_to_talk);
             *lock(&app.state::<Arc<AppState>>().settings) = loaded;
 
@@ -854,7 +858,7 @@ pub fn run() {
             // Until then the window has no authoritative logical size or DPI
             // placement and must remain hidden.
 
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             {
                 let (shortcut_sender, shortcuts) =
                     std::sync::mpsc::channel::<text_inserter::Shortcut>();
@@ -889,11 +893,16 @@ pub fn run() {
                     }
                 });
 
+                // macOS keeps the pill where it is; only Windows follows the cursor.
+                #[cfg(target_os = "macos")]
+                drop(monitor_woken);
                 // Moves the pill to the monitor the cursor is on. It runs on
                 // its own thread so a monitor move never delays a shortcut.
                 // It sleeps until the mouse hook sees the cursor enter another
                 // monitor, or for at most MONITOR_FALLBACK_INTERVAL, so an
                 // idle app does almost no work here.
+                #[cfg(target_os = "windows")]
+                {
                 let monitor_handle = app.handle().clone();
                 std::thread::spawn(move || {
                     use std::sync::mpsc::RecvTimeoutError;
@@ -939,6 +948,7 @@ pub fn run() {
                         }
                     }
                 });
+                }
             }
 
             Ok(())
