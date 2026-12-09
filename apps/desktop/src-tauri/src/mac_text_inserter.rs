@@ -10,8 +10,8 @@
 //! `Unsupported`, so the whole transcript is pasted once, at the end.
 //!
 //! macOS asks once for Accessibility access (System Settings > Privacy &
-//! Security > Accessibility > OpenWhisper): without it the tap sees no keys
-//! and Cmd+V is not delivered, and the text is left on the clipboard.
+//! Security > Accessibility > OpenWhisper): until then Ctrl+Space does
+//! nothing and the text is left on the clipboard.
 
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 use openwhisper_core::paste_target::{self, Blocked, FinalWrite, Observation, WriteOutcome};
@@ -328,6 +328,9 @@ extern "C" fn tap_callback(
     event
 }
 
+/// How often the tap is tried again while macOS has not allowed it yet.
+const TAP_RETRY: Duration = Duration::from_secs(2);
+
 /// Installs the event tap and runs its run loop. Every Ctrl+Space action
 /// goes to `shortcuts` in order. `_monitor_wake` is for Windows' pill
 /// follower. Blocks forever: call it from a dedicated thread.
@@ -337,24 +340,28 @@ pub fn install_input_hooks(shortcuts: Sender<Shortcut>, _monitor_wake: Sender<()
     if !unsafe { CGRequestPostEventAccess() } {
         log_line!(
             "shortcut",
-            "no Accessibility access yet: allow OpenWhisper in System Settings > Privacy & Security > Accessibility, then restart it"
+            "waiting for Accessibility access: System Settings > Privacy & Security > Accessibility > OpenWhisper"
         );
     }
     let mask = (1u64 << EVENT_KEY_DOWN) | (1u64 << EVENT_KEY_UP) | (1u64 << EVENT_FLAGS_CHANGED);
-    let tap = unsafe {
-        CGEventTapCreate(
-            SESSION_EVENT_TAP,
-            HEAD_INSERT_EVENT_TAP,
-            TAP_OPTION_DEFAULT,
-            mask,
-            tap_callback,
-            std::ptr::null_mut(),
-        )
+    // macOS refuses the tap until the user allows OpenWhisper; Ctrl+Space then
+    // starts working within TAP_RETRY, with no restart.
+    let tap = loop {
+        let tap = unsafe {
+            CGEventTapCreate(
+                SESSION_EVENT_TAP,
+                HEAD_INSERT_EVENT_TAP,
+                TAP_OPTION_DEFAULT,
+                mask,
+                tap_callback,
+                std::ptr::null_mut(),
+            )
+        };
+        if !tap.is_null() {
+            break tap;
+        }
+        std::thread::sleep(TAP_RETRY);
     };
-    if tap.is_null() {
-        log_line!("shortcut", "Ctrl+Space is off: macOS refused the event tap (Accessibility access)");
-        return;
-    }
     TAP.store(tap, Ordering::Relaxed);
     unsafe {
         let source = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
