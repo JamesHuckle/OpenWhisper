@@ -272,7 +272,6 @@ const settings = createSettingsMenu({
   showToast,
   isMenuOpen: () => menuOpen,
   settingsShown() {
-    syncApiKeyBubble();
     // Startup sends the first layout once the settings have loaded.
     if (windowLayoutQueue.newestRequested() !== null) void applyOverlayLayout();
   },
@@ -394,11 +393,7 @@ function syncWidgetFrame() {
   widget.dataset.hovered = String(widgetHovered);
   widget.dataset.menuOpen = String(menuOpen);
   widget.dataset.notice = String(noticeWidth > 0);
-}
-
-function syncApiKeyBubble() {
-  const show = settings.shown()?.hasOpenaiApiKey === false && dictation.state === "idle";
-  apiKeyBubble.classList.toggle("hidden", !show);
+  micMenu.classList.toggle("hidden", !menuOpen);
 }
 
 function setWidgetHovered(next: boolean) {
@@ -408,35 +403,29 @@ function setWidgetHovered(next: boolean) {
   void applyOverlayLayout();
 }
 
-function getWindowLayout() {
-  const menuVisible = menuOpen && !micMenu.classList.contains("hidden");
-  const menuRect = menuVisible ? micMenu.getBoundingClientRect() : undefined;
+// Brings the page and the native window in line with the current state.
+async function applyOverlayLayout(force = false) {
+  syncWidgetFrame();
+  const idle = dictation.state === "idle";
   const shownSettings = settings.shown();
+  // Shown only once the settings confirm the key is missing.
+  const apiKeyBubbleVisible = idle && shownSettings?.hasOpenaiApiKey === false;
+  apiKeyBubble.classList.toggle("hidden", !apiKeyBubbleVisible);
   const layout = getOverlayLayout({
     noticeWidth,
     toastWidth,
     toastHeight,
-    settingsLoaded: shownSettings !== null,
-    hasOpenaiApiKey: shownSettings?.hasOpenaiApiKey || dictation.state !== "idle",
-    menuVisible,
-    menuWidth: menuRect?.width,
-    menuHeight: menuRect?.height,
+    apiKeyBubbleVisible,
+    menuSize: menuOpen ? micMenu.getBoundingClientRect() : undefined,
   });
-  return {
-    ...layout,
-    visible: isOverlayVisible({
-      showIdlePill: shownSettings?.showIdlePill ?? true,
-      idle: dictation.state === "idle",
-      menuOpen,
-      manualReveal: manualOverlayReveal,
-      noticeShowing: noticeWidth > 0 || toastHeight > 0,
-    }),
-  };
-}
-
-async function applyOverlayLayout(force = false) {
-  syncWidgetFrame();
-  await windowLayoutQueue.apply(getWindowLayout(), force);
+  const visible = isOverlayVisible({
+    showIdlePill: shownSettings?.showIdlePill ?? true,
+    idle,
+    menuOpen,
+    manualReveal: manualOverlayReveal,
+    noticeShowing: noticeWidth > 0 || toastHeight > 0,
+  });
+  await windowLayoutQueue.apply({ ...layout, visible }, force);
 }
 
 // ---------------------------------------------------------------------------
@@ -486,12 +475,11 @@ function renderMicList() {
 // Menu
 // ---------------------------------------------------------------------------
 function toggleMenu() {
-  void (micMenu.classList.contains("hidden") ? openMenu() : collapseOverlay());
+  void (menuOpen ? collapseOverlay() : openMenu());
 }
 
 async function openMenu() {
   menuOpen = true;
-  micMenu.classList.remove("hidden");
   void refreshForegroundApp();
   recordingCards.opened();
   await applyOverlayLayout();
@@ -501,7 +489,6 @@ async function collapseOverlay() {
   menuOpen = false;
   clearHoverTimers();
   setWidgetHovered(false);
-  micMenu.classList.add("hidden");
   // A failure panel only lingers while its widget notice is still showing.
   if (noticeWidth === 0) failurePanel.classList.add("hidden");
   await applyOverlayLayout();
@@ -608,7 +595,7 @@ widget.addEventListener("pointerenter", handleWidgetPointerEnter);
 widget.addEventListener("pointerleave", handleWidgetPointerLeave);
 
 document.addEventListener("click", (e) => {
-  if (!micMenu.contains(e.target as Node) && !micMenu.classList.contains("hidden")) {
+  if (menuOpen && !micMenu.contains(e.target as Node)) {
     void collapseOverlay();
   }
 });
@@ -650,7 +637,6 @@ function setState(next: WidgetState) {
     delete widget.dataset.silent;
     recordingCards.idle();
   }
-  syncApiKeyBubble();
   void applyOverlayLayout();
 }
 
@@ -848,7 +834,6 @@ if (import.meta.env.DEV) {
 
 widget.dataset.state = dictation.state;
 syncWidgetFrame();
-syncApiKeyBubble();
 void settings.load().then(() => applyOverlayLayout(true));
 if (import.meta.env.PROD) {
   void ensureAutostartEnabled();

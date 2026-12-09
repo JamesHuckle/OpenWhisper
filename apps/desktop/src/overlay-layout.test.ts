@@ -11,73 +11,31 @@ import {
   isOverlayVisible,
 } from "./overlay-layout";
 
-describe("overlay startup layout", () => {
-  it("reserves the fixed expanded pill footprint while settings load", () => {
-    const pending = getOverlayLayout({
-      settingsLoaded: false,
-      hasOpenaiApiKey: false,
-      menuVisible: false,
-    });
-
-    expect(pending).toEqual({
+describe("overlay window size", () => {
+  it("reserves the fixed expanded pill footprint", () => {
+    expect(getOverlayLayout({ apiKeyBubbleVisible: false })).toEqual({
       width: EXPANDED_WIDTH,
       height: EXPANDED_HEIGHT + WINDOW_BOTTOM_PADDING,
     });
   });
 
-  it("does not resize when loading an existing API key", () => {
-    const pending = getOverlayLayout({
-      settingsLoaded: false,
-      hasOpenaiApiKey: false,
-      menuVisible: false,
-    });
-    const loaded = getOverlayLayout({
-      settingsLoaded: true,
-      hasOpenaiApiKey: true,
-      menuVisible: false,
-    });
-
-    expect(loaded).toEqual(pending);
-  });
-
-  it("shows onboarding only after settings confirm the key is missing", () => {
-    expect(
-      getOverlayLayout({
-        settingsLoaded: true,
-        hasOpenaiApiKey: false,
-        menuVisible: false,
-      }),
-    ).toEqual({
+  it("makes room for the onboarding bubble", () => {
+    expect(getOverlayLayout({ apiKeyBubbleVisible: true })).toEqual({
       width: API_KEY_BUBBLE_WIDTH,
       height: EXPANDED_HEIGHT + API_KEY_BUBBLE_STACK_HEIGHT + WINDOW_BOTTOM_PADDING,
     });
   });
 
   it("widens only for an inline notice and keeps the pinned bottom edge", () => {
-    const pill = getOverlayLayout({
-      settingsLoaded: true,
-      hasOpenaiApiKey: true,
-      menuVisible: false,
-    });
-    const notice = getOverlayLayout({
-      noticeWidth: 131.4,
-      settingsLoaded: true,
-      hasOpenaiApiKey: true,
-      menuVisible: false,
-    });
+    const pill = getOverlayLayout({ apiKeyBubbleVisible: false });
+    const notice = getOverlayLayout({ noticeWidth: 131.4, apiKeyBubbleVisible: false });
 
     expect(notice).toEqual({ ...pill, width: 132 });
   });
 
   it("fits the open menu or the onboarding bubble above the pill, whichever is larger", () => {
     const withMenu = (menuHeight: number) =>
-      getOverlayLayout({
-        settingsLoaded: true,
-        hasOpenaiApiKey: false,
-        menuVisible: true,
-        menuWidth: 240.2,
-        menuHeight,
-      });
+      getOverlayLayout({ apiKeyBubbleVisible: true, menuSize: { width: 240.2, height: menuHeight } });
 
     expect(withMenu(10)).toEqual({ width: 241, height: 72 });
     expect(withMenu(100.5)).toEqual({ width: 241, height: 141 });

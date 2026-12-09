@@ -16,11 +16,10 @@ export type OverlayLayoutInput = {
   /** Measured size of the toast while one shows. */
   toastWidth?: number;
   toastHeight?: number;
-  settingsLoaded: boolean;
-  hasOpenaiApiKey: boolean;
-  menuVisible: boolean;
-  menuWidth?: number;
-  menuHeight?: number;
+  /** The API-key bubble shows above the pill. */
+  apiKeyBubbleVisible: boolean;
+  /** Measured size of the menu while it is open. */
+  menuSize?: { width: number; height: number };
 };
 
 export type OverlayLayout = {
@@ -47,22 +46,13 @@ export function getOverlayLayout(input: OverlayLayoutInput): OverlayLayout {
   );
   const frameHeight = EXPANDED_HEIGHT;
   const toastStackHeight = input.toastHeight ? TOAST_BOTTOM + Math.ceil(input.toastHeight) : 0;
-  const bubbleVisible = input.settingsLoaded && !input.hasOpenaiApiKey;
-  const bubbleStackHeight = bubbleVisible ? API_KEY_BUBBLE_STACK_HEIGHT : 0;
-
-  if (!input.menuVisible) {
-    return {
-      width: Math.max(frameWidth, bubbleVisible ? API_KEY_BUBBLE_WIDTH : frameWidth),
-      height: Math.max(toastStackHeight, frameHeight + bubbleStackHeight + WINDOW_BOTTOM_PADDING),
-    };
-  }
-
-  const menuStackHeight = MENU_GAP + Math.ceil(input.menuHeight ?? 0);
+  const bubbleStackHeight = input.apiKeyBubbleVisible ? API_KEY_BUBBLE_STACK_HEIGHT : 0;
+  const menuStackHeight = input.menuSize ? MENU_GAP + Math.ceil(input.menuSize.height) : 0;
   return {
     width: Math.max(
       frameWidth,
-      Math.ceil(input.menuWidth ?? 0),
-      bubbleVisible ? API_KEY_BUBBLE_WIDTH : 0,
+      Math.ceil(input.menuSize?.width ?? 0),
+      input.apiKeyBubbleVisible ? API_KEY_BUBBLE_WIDTH : 0,
     ),
     height: Math.max(
       toastStackHeight,
