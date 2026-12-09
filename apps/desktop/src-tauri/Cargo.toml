@@ -28,7 +28,9 @@ openwhisper_core = { path = "core" }
 serde = { version = "1.0", features = ["derive"] }
 # Named by the code tauri::generate_context!() writes.
 serde_json = "1.0"
-tauri = { version = "2.0.0", features = ["tray-icon", "image-png"] }
+# macos-private-api: a really transparent pill window on macOS (app.macOSPrivateApi
+# in tauri.conf.json); Windows ignores it.
+tauri = { version = "2.0.0", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-autostart = "2.5.1"
 tauri-plugin-dialog = "2"
 # Writes the debug log to stderr and openwhisper.log (start_log in src/lib.rs).
@@ -47,7 +49,8 @@ tauri-plugin-updater = "2"
 keyring = { version = "3", features = ["apple-native"] }
 # The frontmost app and bringing it back for Cmd+V (src/mac_text_inserter.rs).
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+# NSGeometry: the screen rectangles that place the pill (src/mac_overlay_positioner.rs).
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "objc2-core-foundation"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

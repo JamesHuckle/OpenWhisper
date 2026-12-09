@@ -1,5 +1,8 @@
 #[cfg(target_os = "windows")]
 mod overlay_positioner;
+// macOS: the pill's place above the Dock or taskbar (mac_overlay_positioner.rs).
+#[cfg(target_os = "macos")]
+mod mac_overlay_positioner;
 // Writes dictated text into the field focused when recording began.
 #[cfg(target_os = "windows")]
 mod text_inserter;
@@ -38,8 +41,10 @@ use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::PageLoadEvent,
-    AppHandle, Emitter, LogicalSize, Manager, Size, State, Window, WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, State, Window, WindowEvent,
 };
+#[cfg(target_os = "macos")]
+use tauri::LogicalPosition;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_log::{attach_logger, log::LevelFilter, RotationStrategy, Target, TargetKind};
 use tauri_plugin_opener::OpenerExt;
@@ -166,6 +171,32 @@ fn position_main_window_before_reveal(app: &AppHandle) -> Result<bool, String> {
         PlacementVisibility::Keep,
     )?;
     Ok(true)
+}
+
+/// Sizes the pill window and puts it at the bottom centre of the screen under
+/// the cursor, above the Dock or taskbar (macOS). Logs where it landed.
+#[cfg(target_os = "macos")]
+fn place_on_mac(window: &Window, layout: OverlayLayoutSpec) -> Result<(), String> {
+    let Some((x, y, detail)) = mac_overlay_positioner::pill_position(layout) else {
+        return Ok(());
+    };
+    window
+        .set_size(LogicalSize::new(layout.width, layout.height))
+        .map_err(|e| e.to_string())?;
+    window
+        .set_position(LogicalPosition::new(x, y))
+        .map_err(|e| e.to_string())?;
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let read_back = window
+        .outer_position()
+        .ok()
+        .zip(window.outer_size().ok())
+        .map(|(at, size)| {
+            let (at, size) = (at.to_logical::<f64>(scale), size.to_logical::<f64>(scale));
+            format!("({}, {}) {}x{}", at.x, at.y, size.width, size.height)
+        });
+    log_line!("layout", "mac commit {detail} read_back={read_back:?}");
+    Ok(())
 }
 
 fn recordings_root(app_handle: &AppHandle) -> Result<PathBuf, String> {
@@ -580,8 +611,15 @@ async fn overlay_apply_layout(
         }
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        let layout = OverlayLayoutSpec { width, height };
+        *lock(&app_state.overlay_layout) = Some(layout);
+        place_on_mac(&window, layout)?;
+    }
+    #[cfg(not(target_os = "macos"))]
     window
-        .set_size(Size::Logical(LogicalSize::new(width, height)))
+        .set_size(tauri::Size::Logical(LogicalSize::new(width, height)))
         .map_err(|e| e.to_string())?;
     if visible {
         window.show().map_err(|e| e.to_string())?;
@@ -682,6 +720,14 @@ fn reveal_window(app: &AppHandle, intent: OverlayRevealIntent) {
             Err(err) => {
                 log_line!("window", "position_main_window_before_reveal failed: {err}");
                 return;
+            }
+        }
+
+        // At the bottom of the screen the cursor is on now.
+        #[cfg(target_os = "macos")]
+        if let Some(layout) = *lock(&app.state::<Arc<AppState>>().overlay_layout) {
+            if let Err(err) = place_on_mac(&window.as_ref().window(), layout) {
+                log_line!("window", "placing the pill failed: {err}");
             }
         }
 
@@ -849,6 +895,12 @@ pub fn run() {
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             text_inserter::set_hold_to_talk_enabled(loaded.hold_to_talk);
             *lock(&app.state::<Arc<AppState>>().settings) = loaded;
+
+            // macOS: the pill shows on every Space (desktop), as on Windows.
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_visible_on_all_workspaces(true);
+            }
 
             if let Err(e) = setup_tray(app) {
                 log_line!("tray", "Failed to create tray icon: {e}");
