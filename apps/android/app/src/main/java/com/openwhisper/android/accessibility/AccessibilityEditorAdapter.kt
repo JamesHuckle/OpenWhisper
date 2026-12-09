@@ -4,6 +4,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT
 import com.openwhisper.android.editor.EditableNode
 import com.openwhisper.android.editor.EditorAvailability
 import com.openwhisper.android.editor.EditorSnapshot
@@ -22,26 +23,37 @@ class AccessibilityEditorProvider(
         return AccessibilityEditableNode(node)
     }
 
+    /**
+     * Depth-first search that looks up each child only when it reaches it, so
+     * nothing is fetched after a match or past [MAX_TRAVERSED_NODES].
+     */
     private fun findFocusedEditor(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        return FocusedEditorSearch.find(
-            roots = listOf(root),
-            children = { node ->
-                FocusedEditorSearch.childrenOnDemand(node.childCount, node::getChild)
-            },
-            matches = ::isUsableEditor,
-            maxVisited = MAX_TRAVERSED_NODES,
-        )
+        val pendingSiblings = ArrayDeque<Iterator<AccessibilityNodeInfo>>()
+        pendingSiblings.addLast(listOf(root).iterator())
+        var visited = 0
+
+        while (visited < MAX_TRAVERSED_NODES) {
+            val siblings = pendingSiblings.lastOrNull() ?: return null
+            if (!siblings.hasNext()) {
+                pendingSiblings.removeLast()
+                continue
+            }
+            val node = siblings.next()
+            visited += 1
+            if (isUsableEditor(node)) return node
+            if (visited < MAX_TRAVERSED_NODES) {
+                pendingSiblings.addLast(
+                    (0 until node.childCount).asSequence().mapNotNull(node::getChild).iterator(),
+                )
+            }
+        }
+        return null
     }
 
+    /** The action list is read only for an enabled, focused node that is not editable. */
     private fun isUsableEditor(node: AccessibilityNodeInfo): Boolean =
-        EditorNodeEligibility.isUsable(
-            isEnabled = node.isEnabled,
-            isInputFocused = node.isFocused,
-            isEditable = node.isEditable,
-            supportsSetText = {
-                node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
-            },
-        )
+        node.isEnabled && node.isFocused &&
+            (node.isEditable || node.actionList.any { it.id == ACTION_SET_TEXT })
 
     private companion object {
         // A child lookup that misses Android's cache is a slow call into the other app.
@@ -72,7 +84,7 @@ private class AccessibilityEditableNode(
         val arguments = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+        return node.performAction(ACTION_SET_TEXT, arguments)
     }
 
     override fun setSelection(cursor: Int): Boolean {
