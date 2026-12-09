@@ -132,6 +132,14 @@ class OpenAiRequestFactoryTest {
         )
     }
 
+    @Test
+    fun acceptsOnlyAStringText() {
+        assertEquals("", OpenAiResponseParser.parse(200, "{\"text\":\"\"}"))
+        for (body in listOf("{\"text\":null}", "{\"text\":5}", "{}")) {
+            assertThrows(TranscriptionException::class.java) { OpenAiResponseParser.parse(200, body) }
+        }
+    }
+
     @Test(expected = TranscriptionException::class)
     fun surfacesApiErrorMessageWithoutLeakingKey() {
         OpenAiResponseParser.parse(

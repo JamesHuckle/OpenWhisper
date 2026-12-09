@@ -185,8 +185,9 @@ object OpenAiResponseParser {
             throw TranscriptionHttpException(statusCode, message, code, retryAfterSeconds)
         }
 
-        // An empty text is a valid answer: a silent part of a long recording.
-        return runCatching { JSONObject(body).getString("text") }
+        // An empty text is a valid answer: a silent part of a long recording. Only a real string
+        // counts: Android's getString would turn {"text":null} into the word "null".
+        return runCatching { JSONObject(body).opt("text") as String }
             .getOrElse { throw TranscriptionException("Transcription response did not contain text", it) }
     }
 }
