@@ -538,6 +538,21 @@ async fn insert_final_text(text: String) -> Result<WriteOutcome, String> {
     }
 }
 
+/// macOS: lets the pill take the keyboard, or not, from now on: only while its
+/// menu is open or after "Show Pill". A visible pill that may takes it at once.
+#[tauri::command]
+fn overlay_set_can_take_keyboard(window: Window, allowed: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        mac_overlay_positioner::set_pill_can_take_keyboard(allowed);
+        if allowed {
+            mac_overlay_positioner::keep_pill_above_everything(&window);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, allowed);
+}
+
 #[tauri::command]
 async fn overlay_apply_layout(
     window: Window,
@@ -545,13 +560,7 @@ async fn overlay_apply_layout(
     width: f64,
     height: f64,
     visible: bool,
-    // True while the user may type in the pill (its menu is open); macOS only.
-    can_take_keyboard: Option<bool>,
 ) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    mac_overlay_positioner::set_pill_can_take_keyboard(can_take_keyboard.unwrap_or(false));
-    #[cfg(not(target_os = "macos"))]
-    let _ = can_take_keyboard;
     #[cfg(target_os = "windows")]
     if state.pill.apply_layout(&window, width, height, visible).await? {
         return Ok(());
@@ -995,6 +1004,7 @@ pub fn run() {
             type_to_target,
             insert_final_text,
             overlay_apply_layout,
+            overlay_set_can_take_keyboard,
             native_microphone::native_microphone_start,
             native_microphone::native_microphone_stop,
             native_microphone::native_microphone_list
