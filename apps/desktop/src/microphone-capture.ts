@@ -247,10 +247,19 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
     source.connect(processor);
     processor.connect(silentGain);
     silentGain.connect(context.destination);
-    const stopClockCheck = watchAudioClock(context, (share) => {
+    capture.graph = { context, source, processor, silentGain, stopClockCheck: () => undefined };
+    if (capture.heardSound) checkAudioClock(capture);
+  }
+
+  // Starts the slow-clock check once sound flows. Until then the microphone
+  // and the speaker are still starting, which stalls the clock for a moment on
+  // every Mac recording; that is not the lasting slow clock the check is for.
+  function checkAudioClock(capture: Capture) {
+    const graph = capture.graph;
+    if (!graph) return;
+    graph.stopClockCheck = watchAudioClock(graph.context, (share) => {
       void onSlowAudioClock(capture, share);
     });
-    capture.graph = { context, source, processor, silentGain, stopClockCheck };
   }
 
   // The first slow reading of a recording moves it to a fresh context; a
@@ -326,6 +335,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
           if (capture.audioBytes === 0) deps.log(`first audio chunk after_ms=${sinceStartMs}`);
           if (!capture.heardSound && hasSound(chunk)) {
             capture.heardSound = true;
+            checkAudioClock(capture);
             const silentMs = Math.round((capture.audioBytes / 2 / PCM_SAMPLE_RATE) * 1000);
             deps.log(`first sound after_ms=${sinceStartMs} silent_audio_before_ms=${silentMs}`);
           }

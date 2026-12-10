@@ -415,6 +415,23 @@ describe("microphone capture", () => {
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"] });
     });
+    // The microphone's first sound reaches the page through the newest worklet.
+    function hearSound() {
+      workletNodes[workletNodes.length - 1].port.onmessage?.({ data: new Int16Array([0, 120, -80]).buffer });
+    }
+
+    it("ignores the clock while the microphone has given no sound yet", async () => {
+      // Bug: on 10 Dec 2026 every Mac recording's start-up stall moved it to a
+      // fresh context, which delayed its first sound by about a second more.
+      clockSpeeds = [0.3];
+      const { capture, deps, onAudio } = setup();
+      await capture.start(onAudio);
+
+      await vi.advanceTimersByTimeAsync(FIRST_VERDICT_MS * 4);
+
+      expect(contexts).toHaveLength(1);
+      expect(deps.onSourceChanged).not.toHaveBeenCalled();
+    });
 
     it("moves a recording whose audio clock runs at half speed to a fresh context, keeping its audio", async () => {
       // Bug: on 10 Dec 2026 a Bluetooth headset switch left the shared
@@ -423,6 +440,7 @@ describe("microphone capture", () => {
       clockSpeeds = [0.45];
       const { capture, deps, onAudio } = setup();
       await capture.start(onAudio);
+      hearSound();
       const slowSource = capture.source();
       events = [];
 
@@ -461,6 +479,7 @@ describe("microphone capture", () => {
       clockSpeeds = [0.45, 0.5];
       const { capture, deps, onAudio } = setup();
       await capture.start(onAudio);
+      hearSound();
 
       await vi.advanceTimersByTimeAsync(FIRST_VERDICT_MS * 2);
       await vi.advanceTimersByTimeAsync(5_000);
@@ -477,17 +496,19 @@ describe("microphone capture", () => {
     it("leaves a clock that keeps real time alone", async () => {
       const { capture, deps, onAudio } = setup();
       await capture.start(onAudio);
+      hearSound();
 
       await vi.advanceTimersByTimeAsync(10_000);
 
       expect(contexts).toHaveLength(1);
-      expect(deps.log).not.toHaveBeenCalled();
+      expect(deps.log.mock.calls.flat().filter((line) => line.includes("audio clock"))).toEqual([]);
     });
 
     it("stops checking once the recording stops", async () => {
       clockSpeeds = [1];
       const { capture, onAudio } = setup();
       await capture.start(onAudio);
+      hearSound();
       await capture.stop();
       // A suspended context's clock stands still, which is not a slow clock.
       vi.spyOn(contexts[0], "currentTime", "get").mockReturnValue(0);
@@ -503,6 +524,7 @@ describe("microphone capture", () => {
       clockSpeeds = [0.45];
       const { capture, onAudio } = setup();
       await capture.start(onAudio);
+      hearSound();
       await vi.advanceTimersByTimeAsync(FIRST_VERDICT_MS);
       // Rebuilding: the old worklet is still asked for its tail.
       expect(capture.isActive()).toBe(true);
