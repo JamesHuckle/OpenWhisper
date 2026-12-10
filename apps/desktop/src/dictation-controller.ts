@@ -85,6 +85,12 @@ export function createDictationController(deps: DictationDeps) {
       markCancelled,
       // Sends each chunk to the recording, once its WAV file has opened.
       wav: new AudioUploadQueue((id, chunk) => sendAudioChunk(invoke, id, chunk)),
+      // Set while Stop waits for the microphone's last samples, which whatever
+      // finishes the recording waits for too. It never rejects.
+      stopping: null as Promise<void> | null,
+      // Set when the microphone failed to stop: the recording then fails once
+      // its session is ready, keeping its audio, and is never transcribed.
+      stopError: null as unknown,
       // A cancel's microphone stop, waiting for the last samples.
       stopAtCancel: null as Promise<void> | null,
       // Set until the WAV file has opened and, if the start was cancelled
@@ -119,14 +125,6 @@ export function createDictationController(deps: DictationDeps) {
   // transcript is still being saved, and runOnceIdle's task (the update
   // installing) must not close the app first.
   let recordingsSaving: Promise<unknown> = Promise.resolve();
-  // Set while a stop waits for the microphone's last samples; whatever
-  // finishes the recording waits for them too, so they are saved and sent.
-  // It never rejects: it settles once a failed stop has set captureStopError.
-  let captureStopping: Promise<void> | null = null;
-  // Set when the microphone failed to stop for the current recording. The
-  // recording then fails, keeping the audio it received, once its session is
-  // ready; it is never transcribed.
-  let captureStopError: unknown = null;
   let shouldPasteFinalTranscript = true;
   let pressToTalkHeld = false;
   // The start each shortcut is running, if any. A cancel ends it at once, so
@@ -354,7 +352,6 @@ export function createDictationController(deps: DictationDeps) {
       currentRecordingId = null;
       const audio = newCaptureAudio();
       captureAudio = audio;
-      captureStopError = null;
       shouldPasteFinalTranscript = true;
       audio.backupOpening = new Promise((resolve) => {
         markBackupOpened = () => {
@@ -424,7 +421,7 @@ export function createDictationController(deps: DictationDeps) {
       // finished the backup, so no session opens.
       if (op !== operationId) return;
       // The microphone failed to stop while this started: no session opens.
-      if (captureStopError) throw captureStopError;
+      if (audio.stopError) throw audio.stopError;
       // Live text can arrive before the session's id does. Its events wait for
       // the id; a start that ends without one drops them in endSession.
       let markSessionKnown = () => undefined as void;
@@ -444,15 +441,8 @@ export function createDictationController(deps: DictationDeps) {
       targetWriteQueue = Promise.resolve();
       markSessionKnown();
       log(`session ready startup_ms=${Math.round(performance.now() - startupStartedAt)}`);
-
-      if (currentState() === "transcribing") {
-        // A stop still waiting for the microphone finalizes once it has its
-        // last samples.
-        if (captureStopping) return;
-        await finalizeRecording(sessionId);
-        return;
-      }
-      log(`startRecording ready session=${currentSessionId ?? "none"} held=${pressToTalkHeld}`);
+      log(`startRecording ready session=${sessionId} held=${pressToTalkHeld}`);
+      await finalizeOnceStopped(op, audio);
     } catch (err) {
       // A start that failed before its backup file opened never handed it
       // over; runOnceIdle's task must not wait on it.
@@ -470,15 +460,16 @@ export function createDictationController(deps: DictationDeps) {
     setState("transcribing");
     deps.stopMeter();
     const op = operationId;
+    const audio = captureAudio;
 
-    const stopping = (async () => {
+    audio.stopping = (async () => {
       try {
         if (capture.isActive()) await capture.stop();
       } catch (error) {
         log(`capture stop error=${errorMessage(error)}`);
         // Fails the recording below, once its session is ready.
+        audio.stopError = error;
         if (op === operationId) {
-          captureStopError = error;
           // The microphone is released now, not once the session is ready,
           // and no audio goes to a session this recording never uses. The
           // audio already received is still saved.
@@ -487,24 +478,19 @@ export function createDictationController(deps: DictationDeps) {
         }
       }
     })();
-    captureStopping = stopping;
-    try {
-      await stopping;
-    } finally {
-      if (captureStopping === stopping) captureStopping = null;
-    }
-
-    // A cancel meanwhile already tidied up; the session may now be a newer one.
-    if (op !== operationId) return;
-    if (currentSessionId) await finalizeRecording(currentSessionId);
+    await audio.stopping;
+    audio.stopping = null;
+    await finalizeOnceStopped(op, audio);
   }
 
-  // Finalizes a microphone recording once its microphone has stopped cleanly
-  // and its audio so far is all sent.
-  function finalizeRecording(sessionId: string) {
-    const audio = captureAudio;
+  // Finalizes a stopped recording once its session is ready and its microphone
+  // has stopped: startup and Stop both call this, and the second finalizes. A
+  // failed stop fails it instead; a cancel or failure meanwhile tidied up.
+  function finalizeOnceStopped(op: number, audio: typeof captureAudio) {
+    const sessionId = currentSessionId;
+    if (op !== operationId || !sessionId || state !== "transcribing" || audio.stopping) return;
     return finalizeSessionAudio(sessionId, async () => {
-      if (captureStopError) throw captureStopError;
+      if (audio.stopError) throw audio.stopError;
       await audio.wav.drain();
     });
   }
@@ -561,7 +547,7 @@ export function createDictationController(deps: DictationDeps) {
     stopOpeningLiveAudio();
     deps.stopMeter();
     audio.stopAtCancel = Promise.race([
-      captureStopping ?? stopCapture(),
+      audio.stopping ?? stopCapture(),
       new Promise<void>((resolve) => setTimeout(resolve, CANCEL_STOP_LIMIT_MS)),
     ]);
     audio.markCancelled();
@@ -713,8 +699,6 @@ export function createDictationController(deps: DictationDeps) {
     log(`endSession state=${state} session=${currentSessionId ?? "none"}`);
     deps.stopMeter();
     capture.discard();
-    // A stop still stuck here is never taken for the next recording's.
-    captureStopping = null;
     currentSessionId = null;
     // The next session's events never wait for one of this session's, such as
     // a cancelled dictation's failure still being saved.
