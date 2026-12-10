@@ -62,6 +62,7 @@ mod platform {
     use openwhisper_core::log_line;
     use openwhisper_core::microphone_gain::MicrophoneGain;
     use openwhisper_core::pcm_resampler::{Pcm16Chunker, Resampler};
+    use std::collections::BTreeMap;
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::Mutex;
     use std::time::Duration;
@@ -75,6 +76,9 @@ mod platform {
             done: Sender<()>,
         },
     }
+
+    /// The room noise each microphone's last recording measured, by name.
+    static ROOM_NOISE: Mutex<BTreeMap<String, f32>> = Mutex::new(BTreeMap::new());
 
     /// The running capture's id and the way to reach its thread.
     static RUNNING: Mutex<Option<(u32, Sender<Message>)>> = Mutex::new(None);
@@ -97,9 +101,9 @@ mod platform {
             .name("microphone".into())
             .spawn(move || match open(&microphone, callback_messages) {
                 Ok((stream, started)) => {
-                    let sample_rate = started.sample_rate;
+                    let (sample_rate, device) = (started.sample_rate, started.device.clone());
                     let _ = ready.send(Ok(started));
-                    send_audio(stream, sample_rate, inbox, on_audio);
+                    send_audio(stream, sample_rate, &device, inbox, on_audio);
                 }
                 Err(error) => {
                     let _ = ready.send(Err(error));
@@ -216,8 +220,6 @@ mod platform {
             .map_err(|error| error.to_string())
     }
 
-    // Converts and sends the audio until the capture is stopped, then closes
-    // the microphone, sends the tail if asked and the empty end message.
     /// Turns the microphone's own samples into gained 24 kHz PCM16 chunks.
     struct Converter {
         resampler: Resampler,
@@ -254,12 +256,13 @@ mod platform {
     fn send_audio(
         stream: cpal::Stream,
         sample_rate: u32,
+        device: &str,
         inbox: Receiver<Message>,
         on_audio: Channel<InvokeResponseBody>,
     ) {
         let mut converter = Converter {
             resampler: Resampler::new(sample_rate),
-            gain: MicrophoneGain::default(),
+            gain: MicrophoneGain::new(ROOM_NOISE.lock().unwrap().get(device).copied()),
             chunker: Pcm16Chunker::default(),
             resampled: Vec::new(),
             gained: Vec::new(),
@@ -279,10 +282,15 @@ mod platform {
                         }
                         converter.finish().into_iter().for_each(send);
                     }
+                    let room_noise = converter.gain.room_noise();
+                    if let Some(room_noise) = room_noise {
+                        ROOM_NOISE.lock().unwrap().insert(device.to_string(), room_noise);
+                    }
                     log_line!(
                         "microphone",
-                        "closed gain_db={:.1}",
-                        converter.gain.gain_db()
+                        "closed gain_db={:.1} room_noise_dbfs={:.1}",
+                        converter.gain.gain_db(),
+                        room_noise.map_or(f32::NAN, |noise| 20.0 * noise.log10())
                     );
                     send(Vec::new());
                     let _ = done.send(());

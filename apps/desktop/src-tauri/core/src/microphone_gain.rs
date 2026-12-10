@@ -1,12 +1,25 @@
 //! Brings the macOS native microphone's raw sound up to a steady speech level.
 //!
-//! WebKit's capture used Apple's automatic gain. The raw CoreAudio input
-//! (src-tauri/src/native_microphone.rs) is much quieter: on 10 Dec 2026 the
-//! same spoken sentence measured -53 dBFS raw against -30 dBFS through
-//! Apple's gain (loudest 10% of 50 ms windows), and without a gain James saw
-//! a tiny waveform. Speech is raised toward TARGET_RMS, peaks never pass
-//! PEAK_LIMIT, and room noise between words is left as it is, so a silent
-//! recording still reads as silent (`silent_pcm_peak` in audio_rules.rs).
+//! WebKit's capture used Apple's automatic gain and noise suppression. The raw
+//! CoreAudio input (src-tauri/src/native_microphone.rs) is much quieter: on
+//! 10 Dec 2026 the same spoken sentence measured -53 dBFS raw against -30 dBFS
+//! through Apple's gain (loudest 10% of 50 ms windows), and without a gain
+//! James saw a tiny waveform. Its room noise is loud for that level: 5 s of
+//! silence on the MacBook's built-in microphone measured 10 ms blocks at
+//! p50 -57, p99 -49 dBFS with peaks of -43 dBFS (16-bit 220), already above
+//! `silent_pcm_peak` (100, audio_rules.rs).
+//!
+//! So speech and room noise are told apart against a running noise estimate,
+//! not a fixed level: speech is raised toward TARGET_RMS, peaks never pass
+//! PEAK_LIMIT, and noise between words and in a silent recording is turned
+//! down by NOISE_GAIN, so a silent recording still reads as silent. The
+//! output runs LOOKAHEAD_BLOCKS behind, so the gain is already open when a
+//! word starts. A word spoken the moment recording starts has no quiet
+//! before it to measure, so for the first SEED_BLOCKS the noise estimate is
+//! at most the room noise the last recording measured (or
+//! DEFAULT_ROOM_NOISE).
+
+use std::collections::VecDeque;
 
 /// Speech level aimed for: -20 dBFS.
 const TARGET_RMS: f32 = 0.1;
@@ -15,9 +28,28 @@ const MAX_GAIN: f32 = 31.6;
 /// Gain before any speech is heard: +20 dB, about the measured gap, so the
 /// first word is already near the target.
 pub const START_GAIN: f32 = 10.0;
-/// Blocks quieter than this (-70 dBFS) are room noise: left ungained, and
-/// they do not move the gain.
+/// Room noise is turned down 20 dB: the measured -43 dBFS noise peaks end
+/// near 16-bit 22, well under `silent_pcm_peak`.
+const NOISE_GAIN: f32 = 0.1;
+/// Blocks quieter than this (-70 dBFS) are never speech, and do not count
+/// as room noise: a microphone's first few milliseconds are near zero
+/// (-80 to -109 dBFS measured), far below its room.
 const NOISE_FLOOR_RMS: f32 = 0.000_316;
+/// Sound this far above the noise estimate is speech: 4 times, +12 dB.
+const SPEECH_OVER_NOISE: f32 = 4.0;
+/// Room noise assumed before any recording has measured it: -57 dBFS, the
+/// built-in microphone's level on 10 Dec 2026.
+const DEFAULT_ROOM_NOISE: f32 = 0.0014;
+/// How long the last recording's room noise counts: 500 ms.
+const SEED_BLOCKS: usize = 50;
+/// The noise estimate is the quietest smoothed level of the last 3 s.
+const NOISE_WINDOW_BLOCKS: usize = 300;
+/// How much of each new block's power the smoothed level takes (about 30 ms).
+const LEVEL_SMOOTHING: f32 = 0.3;
+/// The gain stays open 250 ms after the last speech, for word endings.
+const HOLD_BLOCKS: u32 = 25;
+/// The gain opens 30 ms before speech is heard, for soft word starts.
+const LOOKAHEAD_BLOCKS: usize = 3;
 /// No output sample passes this, so speech never clips.
 const PEAK_LIMIT: f32 = 0.9;
 /// 10 ms at the 24 kHz upload rate.
@@ -26,6 +58,14 @@ const BLOCK: usize = 240;
 const RISE_PER_BLOCK: f32 = 1.006_932;
 const FALL_PER_BLOCK: f32 = 0.966_051;
 
+struct Block {
+    samples: Vec<f32>,
+    rms: f32,
+    peak: f32,
+    speech: bool,
+    open: bool,
+}
+
 pub struct MicrophoneGain {
     /// The gain speech gets now.
     gain: f32,
@@ -33,74 +73,150 @@ pub struct MicrophoneGain {
     applied: f32,
     /// Samples waiting to fill a block.
     pending: Vec<f32>,
+    /// Blocks heard but not yet sent out, oldest first.
+    waiting: VecDeque<Block>,
+    /// Smoothed power of the latest blocks.
+    smoothed_power: Option<f32>,
+    /// Smoothed levels above NOISE_FLOOR_RMS, of up to the last
+    /// NOISE_WINDOW_BLOCKS blocks.
+    recent_levels: VecDeque<f32>,
+    /// Blocks the gain stays open for after the last speech.
+    hold: u32,
+    /// The room noise known before this recording.
+    seed_noise: f32,
+    /// Blocks heard so far.
+    blocks_heard: usize,
+    /// The quietest smoothed level of this whole recording.
+    quietest: f32,
 }
 
 impl Default for MicrophoneGain {
     fn default() -> Self {
-        Self {
-            gain: START_GAIN,
-            applied: 1.0,
-            pending: Vec::with_capacity(BLOCK),
-        }
+        Self::new(None)
     }
 }
 
 impl MicrophoneGain {
+    /// `room_noise` is what [`Self::room_noise`] gave for the last recording
+    /// from the same microphone.
+    pub fn new(room_noise: Option<f32>) -> Self {
+        Self {
+            gain: START_GAIN,
+            applied: NOISE_GAIN,
+            pending: Vec::with_capacity(BLOCK),
+            waiting: VecDeque::new(),
+            smoothed_power: None,
+            recent_levels: VecDeque::with_capacity(NOISE_WINDOW_BLOCKS),
+            hold: 0,
+            seed_noise: room_noise.unwrap_or(DEFAULT_ROOM_NOISE),
+            blocks_heard: 0,
+            quietest: f32::MAX,
+        }
+    }
+
+    /// The room noise this recording measured, once it has heard 1 s.
+    pub fn room_noise(&self) -> Option<f32> {
+        (self.blocks_heard >= 100 && self.quietest < f32::MAX).then_some(self.quietest)
+    }
+
     /// The gain speech gets now, in dB.
     pub fn gain_db(&self) -> f32 {
         20.0 * self.gain.log10()
     }
 
-    /// Adds samples and appends every gained sample whose block is complete.
+    /// Adds samples and appends every gained sample whose block is decided.
     pub fn push(&mut self, input: &[f32], output: &mut Vec<f32>) {
         for &sample in input {
             self.pending.push(sample);
             if self.pending.len() == BLOCK {
-                self.gain_block(output);
+                self.hear_block(output);
             }
         }
     }
 
-    /// Appends the samples still waiting for a full block.
+    /// Appends every sample still held back.
     pub fn finish(&mut self, output: &mut Vec<f32>) {
         if !self.pending.is_empty() {
-            self.gain_block(output);
+            self.hear_block(output);
+        }
+        while let Some(block) = self.waiting.pop_front() {
+            self.send_block(block, output);
         }
     }
 
-    fn gain_block(&mut self, output: &mut Vec<f32>) {
-        let block = std::mem::take(&mut self.pending);
-        let rms = (block.iter().map(|s| s * s).sum::<f32>() / block.len() as f32).sqrt();
-        let peak = block.iter().fold(0.0_f32, |most, s| most.max(s.abs()));
-        let target = if rms < NOISE_FLOOR_RMS {
-            1.0
+    fn hear_block(&mut self, output: &mut Vec<f32>) {
+        let samples = std::mem::replace(&mut self.pending, Vec::with_capacity(BLOCK));
+        let power = samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32;
+        let smoothed = match self.smoothed_power {
+            Some(last) => last + LEVEL_SMOOTHING * (power - last),
+            None => power,
+        };
+        self.smoothed_power = Some(smoothed);
+        let level = smoothed.sqrt();
+        if level > NOISE_FLOOR_RMS {
+            if self.recent_levels.len() == NOISE_WINDOW_BLOCKS {
+                self.recent_levels.pop_front();
+            }
+            self.recent_levels.push_back(level);
+            self.quietest = self.quietest.min(level);
+        }
+        self.blocks_heard += 1;
+        let mut noise = self.recent_levels.iter().copied().fold(f32::MAX, f32::min);
+        if self.blocks_heard <= SEED_BLOCKS {
+            noise = noise.min(self.seed_noise);
+        }
+        let speech = level > NOISE_FLOOR_RMS && level > noise * SPEECH_OVER_NOISE;
+        if speech {
+            self.hold = HOLD_BLOCKS;
+            for earlier in &mut self.waiting {
+                earlier.open = true;
+            }
         } else {
-            let wanted = (TARGET_RMS / rms).clamp(1.0, MAX_GAIN);
+            self.hold = self.hold.saturating_sub(1);
+        }
+        self.waiting.push_back(Block {
+            rms: power.sqrt(),
+            peak: samples.iter().fold(0.0_f32, |most, s| most.max(s.abs())),
+            samples,
+            speech,
+            open: speech || self.hold > 0,
+        });
+        if self.waiting.len() > LOOKAHEAD_BLOCKS {
+            let block = self.waiting.pop_front().expect("a waiting block");
+            self.send_block(block, output);
+        }
+    }
+
+    fn send_block(&mut self, block: Block, output: &mut Vec<f32>) {
+        if block.speech {
+            let wanted = (TARGET_RMS / block.rms).clamp(1.0, MAX_GAIN);
             self.gain = if wanted > self.gain {
                 (self.gain * RISE_PER_BLOCK).min(wanted)
             } else {
                 (self.gain * FALL_PER_BLOCK).max(wanted)
             };
-            if peak * self.gain > PEAK_LIMIT {
-                self.gain = PEAK_LIMIT / peak;
+        }
+        let target = if block.open {
+            if block.peak * self.gain > PEAK_LIMIT {
+                self.gain = PEAK_LIMIT / block.peak;
             }
             self.gain
+        } else {
+            NOISE_GAIN
         };
         // Glides from the last block's gain so a change never clicks; a block
         // that would clip starts at its own, lower gain.
-        let start = if peak * self.applied > PEAK_LIMIT {
+        let start = if block.peak * self.applied > PEAK_LIMIT {
             target
         } else {
             self.applied
         };
-        let count = block.len() as f32;
-        output.extend(block.iter().enumerate().map(|(index, sample)| {
+        let count = block.samples.len() as f32;
+        output.extend(block.samples.iter().enumerate().map(|(index, sample)| {
             let gain = start + (target - start) * (index as f32 + 1.0) / count;
             sample * gain
         }));
         self.applied = target;
-        self.pending = block;
-        self.pending.clear();
     }
 }
 
@@ -109,11 +225,40 @@ mod tests {
     use super::*;
 
     const RATE: f32 = 24_000.0;
+    /// About the room noise measured on 10 Dec 2026: -57 dBFS.
+    const ROOM_NOISE: f32 = 0.0014;
 
     fn tone(peak: f32, seconds: f32) -> Vec<f32> {
         (0..(RATE * seconds) as usize)
             .map(|i| peak * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / RATE).sin())
             .collect()
+    }
+
+    /// Steady random room noise with the given RMS level.
+    fn noise(rms: f32, seconds: f32) -> Vec<f32> {
+        let mut state: u32 = 12345;
+        (0..(RATE * seconds) as usize)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                // Uniform noise in -1..1 has an RMS of 1/sqrt(3).
+                rms * 3.0_f32.sqrt() * ((state >> 8) as f32 / (1 << 23) as f32 - 1.0)
+            })
+            .collect()
+    }
+
+    /// Words of `peak` loudness: 300 ms of tone, then 100 ms of room noise.
+    fn speech(peak: f32, seconds: f32) -> Vec<f32> {
+        let words = (seconds / 0.4) as usize;
+        let mut samples = Vec::new();
+        for _ in 0..words {
+            samples.extend(add(&tone(peak, 0.3), &noise(ROOM_NOISE, 0.3)));
+            samples.extend(noise(ROOM_NOISE, 0.1));
+        }
+        samples
+    }
+
+    fn add(one: &[f32], other: &[f32]) -> Vec<f32> {
+        one.iter().zip(other).map(|(a, b)| a + b).collect()
     }
 
     fn gained(input: &[f32], piece: usize) -> Vec<f32> {
@@ -136,27 +281,49 @@ mod tests {
             .log10()
     }
 
+    fn seconds(samples: &[f32], from: f32, to: f32) -> &[f32] {
+        &samples[(from * RATE) as usize..(to * RATE) as usize]
+    }
+
     #[test]
     fn raises_quiet_speech_to_the_target_level() {
-        // About the raw level measured on 10 Dec 2026.
-        let output = gained(&tone(0.02, 4.0), 512);
-        let last_second = &output[output.len() - RATE as usize..];
-        let level = rms_db(last_second);
+        // About the raw speech level measured on 10 Dec 2026, after 1 s of room.
+        let input = [noise(ROOM_NOISE, 1.0), speech(0.02, 4.0)].concat();
+        let output = gained(&input, 512);
+        // The middle of the last word.
+        let level = rms_db(seconds(&output, 4.65, 4.95));
         assert!((-21.0..=-19.0).contains(&level), "level {level} dB");
     }
 
     #[test]
-    fn gives_the_first_word_the_start_gain_at_once() {
-        let output = gained(&tone(0.01, 0.1), 512);
-        let first = &output[BLOCK..];
-        let level = rms_db(first) - rms_db(&tone(0.01, 0.1)[BLOCK..]);
-        assert!((19.0..=21.0).contains(&level), "gain {level} dB");
+    fn gives_the_first_word_the_start_gain_from_its_first_sample() {
+        let input = [noise(ROOM_NOISE, 1.0), speech(0.01, 0.4)].concat();
+        let output = gained(&input, 512);
+        // The first 10 ms of the word, which the look-ahead opens for.
+        let gain = rms_db(seconds(&output, 1.0, 1.01)) - rms_db(seconds(&input, 1.0, 1.01));
+        assert!((19.0..=21.0).contains(&gain), "gain {gain} dB");
+    }
+
+    #[test]
+    fn hears_a_word_spoken_the_moment_recording_starts() {
+        let input = speech(0.01, 0.8);
+        let output = gained(&input, 512);
+        let gain = rms_db(seconds(&output, 0.05, 0.25)) - rms_db(seconds(&input, 0.05, 0.25));
+        assert!(gain > 15.0, "gain {gain} dB");
+    }
+
+    #[test]
+    fn ignores_the_microphones_silent_first_milliseconds() {
+        let input = [vec![0.0; 1200], noise(ROOM_NOISE, 3.0)].concat();
+        let output = gained(&input, 512);
+        let peak_16_bit = peak(&output) * 32768.0;
+        assert!(peak_16_bit < 100.0, "16-bit peak {peak_16_bit}");
     }
 
     #[test]
     fn never_clips_loud_speech() {
         for loudness in [0.1, 0.5, 1.0] {
-            let output = gained(&tone(loudness, 2.0), 300);
+            let output = gained(&speech(loudness, 2.0), 300);
             assert!(
                 peak(&output) <= PEAK_LIMIT + 1e-4,
                 "loudness {loudness}: peak {}",
@@ -166,25 +333,31 @@ mod tests {
     }
 
     #[test]
-    fn leaves_room_noise_as_it_is_so_silence_stays_silent() {
-        let noise: Vec<f32> = (0..(RATE * 3.0) as usize)
-            .map(|i| if i % 2 == 0 { 0.0002 } else { -0.0002 })
-            .collect();
-        let output = gained(&noise, 512);
-        assert!(peak(&output) <= 0.0002 + 1e-7);
+    fn turns_room_noise_down_so_silence_stays_silent() {
+        // Noisier than the loudest room measured: -47 dBFS RMS.
+        let output = gained(&noise(0.0045, 5.0), 512);
         // The silence check: 16-bit peak below 100.
-        assert!(peak(&output) * 32768.0 < 100.0);
+        let peak_16_bit = peak(&output) * 32768.0;
+        assert!(peak_16_bit < 100.0, "16-bit peak {peak_16_bit}");
+    }
+
+    #[test]
+    fn turns_room_noise_down_between_sentences() {
+        let input = [speech(0.02, 2.0), noise(ROOM_NOISE, 2.0)].concat();
+        let output = gained(&input, 512);
+        let pause = rms_db(seconds(&output, 3.0, 4.0)) - rms_db(seconds(&input, 3.0, 4.0));
+        assert!((pause + 20.0).abs() < 0.5, "pause gain {pause} dB");
     }
 
     #[test]
     fn gives_the_same_sound_whatever_the_size_of_the_pieces() {
-        let input = tone(0.03, 1.5);
+        let input = speech(0.03, 1.6);
         assert_eq!(gained(&input, input.len()), gained(&input, 333));
     }
 
     #[test]
     fn keeps_every_sample() {
-        let input = tone(0.03, 1.234);
+        let input = [speech(0.03, 1.2), tone(0.03, 0.034)].concat();
         assert_eq!(gained(&input, 512).len(), input.len());
     }
 }
