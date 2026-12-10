@@ -83,16 +83,22 @@ mod platform {
 
     /// How long `MicrophoneReady::TwoMinutes` keeps the microphone open.
     const READY_FOR: Duration = Duration::from_secs(120);
+    /// An open microphone that has sent only zeros, or nothing, for this
+    /// long has gone quiet (after the Mac slept, for example): it is opened
+    /// afresh rather than reused. A live one sends room noise, never zeros.
+    const QUIET_FOR: Duration = Duration::from_millis(300);
 
     enum Message {
         /// Mono samples at the microphone's own rate, from the audio thread.
         Samples(Vec<f32>),
-        /// Starts sending the sound to `on_audio`; `started` hears back once
-        /// it does.
+        /// Starts sending the sound to `on_audio`; `started` hears true once
+        /// it does, or false when a `reused` microphone has gone quiet and
+        /// closes instead.
         Start {
             capture_id: u32,
+            reused: bool,
             on_audio: Channel<InvokeResponseBody>,
-            started: Sender<()>,
+            started: Sender<bool>,
         },
         Stop {
             capture_id: u32,
@@ -137,7 +143,7 @@ mod platform {
             .as_ref()
             .filter(|open| still_the_microphone(open, microphone));
         if let Some(reused) = reusable {
-            let started = queue_start(&reused.messages, capture_id, on_audio.clone());
+            let started = queue_start(&reused.messages, capture_id, true, on_audio.clone());
             if began(started, capture_id) {
                 log_line!(
                     "microphone",
@@ -152,7 +158,7 @@ mod platform {
         }
         let (messages, inbox) = mpsc::channel();
         // First in the queue, before any sound.
-        let first_start = queue_start(&messages, capture_id, on_audio);
+        let first_start = queue_start(&messages, capture_id, false, on_audio);
         let opened = open_on_its_thread(microphone, messages, inbox)?;
         let started = opened.started.clone();
         if !began(first_start, capture_id) {
@@ -187,21 +193,24 @@ mod platform {
     fn queue_start(
         messages: &Sender<Message>,
         capture_id: u32,
+        reused: bool,
         on_audio: Channel<InvokeResponseBody>,
-    ) -> Receiver<()> {
+    ) -> Receiver<bool> {
         let (started, heard) = mpsc::channel();
         let _ = messages.send(Message::Start {
             capture_id,
+            reused,
             on_audio,
             started,
         });
         heard
     }
 
-    /// Waits for a queued start. False when the thread ended first: one that
-    /// closes as the start arrives drops it, and with it the answer.
-    fn began(heard: Receiver<()>, capture_id: u32) -> bool {
-        let began = heard.recv_timeout(Duration::from_secs(1)).is_ok();
+    /// Waits for a queued start. False when the microphone had gone quiet, or
+    /// its thread ended first: one that closes as the start arrives drops it,
+    /// and with it the answer.
+    fn began(heard: Receiver<bool>, capture_id: u32) -> bool {
+        let began = heard.recv_timeout(Duration::from_secs(1)) == Ok(true);
         if began {
             *RECORDING.lock().unwrap() = Some(capture_id);
         }
@@ -427,6 +436,7 @@ mod platform {
     fn send_audio(stream: cpal::Stream, sample_rate: u32, device: &str, inbox: Receiver<Message>) {
         let mut recording: Option<Recording> = None;
         let mut idle_since = Instant::now();
+        let mut last_sound: Option<Instant> = None;
         let closed_because = loop {
             let message = match recording.is_none().then(|| close_at(idle_since)).flatten() {
                 Some(close) => match inbox.recv_timeout(close.saturating_duration_since(Instant::now())) {
@@ -441,15 +451,23 @@ mod platform {
             };
             match message {
                 Message::Samples(samples) => {
+                    if samples.iter().any(|&sample| sample != 0.0) {
+                        last_sound = Some(Instant::now());
+                    }
                     if let Some(recording) = recording.as_mut() {
                         recording.push(&samples);
                     }
                 }
                 Message::Start {
                     capture_id,
+                    reused,
                     on_audio,
                     started,
                 } => {
+                    if reused && !last_sound.is_some_and(|at| at.elapsed() < QUIET_FOR) {
+                        let _ = started.send(false);
+                        break "it had gone quiet".to_string();
+                    }
                     if let Some(earlier) = recording.take() {
                         earlier.end(false, device);
                     }
@@ -462,7 +480,7 @@ mod platform {
                         resampled: Vec::new(),
                         gained: Vec::new(),
                     });
-                    let _ = started.send(());
+                    let _ = started.send(true);
                 }
                 Message::Stop {
                     capture_id,
