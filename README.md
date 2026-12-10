@@ -99,6 +99,11 @@ npm run tauri:build
 
 That rebuilds the local Tauri desktop app bundle.
 
+On a Mac, `./scripts/install-mac.sh` builds the app, installs it in
+`/Applications`, signs it with the "OpenWhisper Local Signing" certificate
+(Ctrl+Space needs Accessibility and Input Monitoring, which macOS ties to that
+signature), checks the signature and starts it.
+
 ## Android companion (Samsung Keyboard compatible)
 
 `apps/android` is a native Kotlin companion app. Android does not provide a

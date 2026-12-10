@@ -11,7 +11,8 @@ use crate::models::{
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 /// A place that holds one secret: the user's OpenAI API key.
 pub trait SecretStore {
@@ -27,6 +28,49 @@ pub trait SecretStore {
     fn delete(&self) -> Result<(), String>;
 }
 
+/// The key in a file only its owner can read (mode 0600), used on macOS. The
+/// login keychain asks for the keychain password again after every rebuild
+/// of an app without an Apple Team ID: it lets in only the exact code hash
+/// that was allowed (the item's `cdhash:` partition list).
+pub struct PrivateFileSecretStore {
+    pub path: PathBuf,
+}
+
+impl SecretStore for PrivateFileSecretStore {
+    fn read(&self) -> Result<Option<String>, String> {
+        self.read_bytes()?
+            .map(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()))
+            .transpose()
+    }
+
+    fn read_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        match fs::read(&self.path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn write(&self, key: &str) -> Result<(), String> {
+        self.write_bytes(key.as_bytes())
+    }
+
+    fn write_bytes(&self, bytes: &[u8]) -> Result<(), String> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        json_file::write_private_file_atomic(&self.path, bytes).map_err(|e| e.to_string())
+    }
+
+    fn delete(&self) -> Result<(), String> {
+        match fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
 fn default_transcription_prompt() -> String {
     "I was editing @README.md and checking @package.json in my IDE. Let me also look at @tsconfig.json and the @src directory.".to_string()
 }
@@ -36,8 +80,8 @@ fn default_transcription_prompt() -> String {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
-    /// The key in use. It is kept in the OS credential store, never written
-    /// to the settings file.
+    /// The key in use. It is kept in the OS credential store (a private file
+    /// on macOS, see `PrivateFileSecretStore`), never in the settings file.
     #[serde(skip)]
     pub openai_api_key: String,
     /// A plain-text key in the settings file, from versions before the
@@ -279,6 +323,25 @@ pub fn masked_api_key_preview(api_key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_file_store_round_trips_owner_only_and_deletes_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PrivateFileSecretStore { path: dir.path().join("keys").join("openai-api-key") };
+        assert_eq!(store.read().unwrap(), None);
+        store.delete().unwrap();
+        store.write("sk-first").unwrap();
+        store.write("sk-second").unwrap();
+        assert_eq!(store.read().unwrap().as_deref(), Some("sk-second"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&store.path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        store.delete().unwrap();
+        assert_eq!(store.read().unwrap(), None);
+    }
     use serde_json::json;
     use std::cell::{Cell, RefCell};
 

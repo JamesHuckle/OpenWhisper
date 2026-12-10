@@ -15,8 +15,11 @@ WhisperFlow is split into two runtime layers, in one process:
      restore for the final text, UI Automation password check)
    - settings: `settings.json` in the app config folder holds the ordinary
      settings; the OpenAI API key is kept in the OS credential store (Windows
-     Credential Manager, macOS Keychain, Linux Secret Service), never in the
-     file. On start, a plain key left by an older version is moved into the
+     Credential Manager, Linux Secret Service), never in the file. On macOS it
+     is in `openai-api-key` next to `settings.json`, readable only by the user
+     (mode 0600): the login keychain asked for the keychain password after
+     every rebuild, because a self-signed app has no Apple Team ID and the
+     keychain lets in only the exact code hash that was allowed. On start, a plain key left by an older version is moved into the
      credential store and removed from the file only after the move succeeds
      (`src-tauri/core/src/settings.rs`).
    - saved files: `settings.json` and each recording's `metadata.json` are

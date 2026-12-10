@@ -43,10 +43,10 @@ tokio = { version = "1.40.0", features = ["io-util", "sync", "rt-multi-thread", 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
 
-# The OpenAI API key is kept in the OS credential store, never in settings.json
-# (Windows Credential Manager is set up in the windows table below).
+# The OpenAI API key is kept in the OS credential store, never in settings.json:
+# Windows Credential Manager and the Linux Secret Service (tables below). macOS
+# keeps it in a file only the user can read (api_key_store in src/lib.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3", features = ["apple-native"] }
 # The frontmost app and bringing it back for Cmd+V (src/mac_text_inserter.rs).
 objc2 = "0.6"
 # NSGeometry: the screen rectangles that place the pill (src/mac_overlay_positioner.rs).

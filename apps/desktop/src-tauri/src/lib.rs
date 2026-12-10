@@ -308,7 +308,7 @@ async fn app_save_settings(
     let _saving = lock(&SAVING_SETTINGS);
     let path = settings_path(&app_handle).map_err(|e| e.to_string())?;
     let current = lock(&state.settings).clone();
-    let updated = settings::save_change(&path, current, change, &CredentialStore)?;
+    let updated = settings::save_change(&path, current, change, &api_key_store(&path))?;
     *lock(&state.settings) = updated.clone();
 
     CTRL_SPACE.set_hold_to_talk_enabled(updated.hold_to_talk);
@@ -491,21 +491,51 @@ fn settings_path(app_handle: &AppHandle) -> Result<PathBuf> {
 }
 
 /// Loads the settings and the API key, moving a plain-text key from the
-/// settings file into the OS credential store.
+/// settings file into the API key store.
 fn load_settings_and_api_key(app_handle: &AppHandle) -> AppSettings {
-    let path = settings_path(app_handle)
-        .map_err(|e| log_line!("settings", "load failed, using defaults: {e}"))
-        .ok();
-    settings::load_settings_and_key(path.as_deref(), &CredentialStore)
+    match settings_path(app_handle) {
+        Ok(path) => {
+            let started = std::time::Instant::now();
+            let loaded = settings::load_settings_and_key(Some(&path), &api_key_store(&path));
+            log_line!(
+                "settings",
+                "API key present={} read_ms={}",
+                !loaded.openai_api_key.is_empty(),
+                started.elapsed().as_millis()
+            );
+            loaded
+        }
+        Err(e) => {
+            log_line!("settings", "load failed, using defaults: {e}");
+            AppSettings::default()
+        }
+    }
 }
 
+/// Where the OpenAI API key is kept. macOS: a file only the user can read,
+/// next to settings.json, because the login keychain asks for the keychain
+/// password after every rebuild of a self-signed app (no Apple Team ID).
+#[cfg(target_os = "macos")]
+fn api_key_store(settings_path: &Path) -> settings::PrivateFileSecretStore {
+    settings::PrivateFileSecretStore { path: settings_path.with_file_name("openai-api-key") }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn api_key_store(_settings_path: &Path) -> CredentialStore {
+    CredentialStore
+}
+
+#[cfg(not(target_os = "macos"))]
 const API_KEY_CREDENTIAL_SERVICE: &str = "com.openwhisper.app";
+#[cfg(not(target_os = "macos"))]
 const API_KEY_CREDENTIAL_USER: &str = "openai-api-key";
 
-/// The OS credential store: Windows Credential Manager, the macOS Keychain or
-/// the Linux Secret Service.
+/// The OS credential store: Windows Credential Manager or the Linux Secret
+/// Service.
+#[cfg(not(target_os = "macos"))]
 struct CredentialStore;
 
+#[cfg(not(target_os = "macos"))]
 impl CredentialStore {
     fn entry() -> Result<keyring::Entry, String> {
         keyring::Entry::new(API_KEY_CREDENTIAL_SERVICE, API_KEY_CREDENTIAL_USER)
@@ -513,6 +543,7 @@ impl CredentialStore {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 impl settings::SecretStore for CredentialStore {
     fn read(&self) -> Result<Option<String>, String> {
         match Self::entry()?.get_password() {

@@ -14,7 +14,7 @@ use crate::sync::lock;
 use anyhow::{anyhow, Result};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -44,7 +44,7 @@ pub fn write_json_atomic<T: Serialize + DeserializeOwned>(path: &Path, value: &T
         fs::create_dir_all(parent)?;
     }
     let payload = serde_json::to_string_pretty(value)?;
-    write_then_replace(path, payload.as_bytes(), || {
+    write_then_replace(path, payload.as_bytes(), false, || {
         if let Ok(previous) = fs::read(path) {
             if serde_json::from_slice::<T>(&previous).is_ok() {
                 fs::copy(path, backup_path(path))?;
@@ -58,21 +58,40 @@ pub fn write_json_atomic<T: Serialize + DeserializeOwned>(path: &Path, value: &T
 /// Saves `bytes` at `path` the same crash-safe way, with no backup. The
 /// folder must exist already.
 pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_then_replace(path, bytes, || Ok(()))
+    write_then_replace(path, bytes, false, || Ok(()))
 }
 
-/// Writes `bytes` to the `.tmp` file and flushes it to the disk, runs
-/// `before_replace` (which must not save through this file), then renames
-/// the `.tmp` over `path`.
+/// Saves `bytes` at `path` like [`write_file_atomic`], readable and writable
+/// only by its owner (mode 0600 on macOS and Linux) from the moment it is
+/// created, for a secret.
+pub fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_then_replace(path, bytes, true, || Ok(()))
+}
+
+/// Writes `bytes` to the `.tmp` file (owner-only when `owner_only`) and
+/// flushes it to the disk, runs `before_replace` (which must not save through
+/// this file), then renames the `.tmp` over `path`.
 fn write_then_replace(
     path: &Path,
     bytes: &[u8],
+    owner_only: bool,
     before_replace: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let _saving = lock(&SAVING);
     let temp = temp_path(path);
     {
-        let mut file = File::create(&temp)?;
+        // A `.tmp` left by a crash may have other permissions; start afresh.
+        let _ = fs::remove_file(&temp);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if owner_only {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = owner_only;
+        let mut file = options.open(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
     }
