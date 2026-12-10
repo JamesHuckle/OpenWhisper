@@ -12,9 +12,10 @@
 //! So speech and room noise are told apart against a running noise estimate,
 //! not a fixed level: speech is raised toward TARGET_RMS, peaks never pass
 //! PEAK_LIMIT, and noise between words and in a silent recording is turned
-//! down by NOISE_GAIN, so a silent recording still reads as silent. The
-//! output runs LOOKAHEAD_BLOCKS behind, so the gain is already open when a
-//! word starts. A word spoken the moment recording starts has no quiet
+//! down by NOISE_GAIN, so a silent recording still reads as silent. Sound
+//! above LOUD_RMS is never turned down, so a loud room cannot mute speech.
+//! The output runs LOOKAHEAD_BLOCKS behind, so the gain is already open
+//! when a word starts. A word spoken the moment recording starts has no quiet
 //! before it to measure, so for the first SEED_BLOCKS the noise estimate is
 //! at most the room noise the last recording measured (or
 //! DEFAULT_ROOM_NOISE).
@@ -41,6 +42,12 @@ const FADE_IN_BLOCKS: u32 = 10;
 const NOISE_FLOOR_RMS: f32 = 0.000_316;
 /// Sound this far above the noise estimate is speech: 4 times, +12 dB.
 const SPEECH_OVER_NOISE: f32 = 4.0;
+/// Sound louder than this (-40 dBFS) is never turned down. A small fan
+/// blowing on the built-in microphone (10 Dec 2026) measured -26 dBFS with
+/// speech at -16, under the 12 dB margin, so every word was turned down
+/// 20 dB and dictations came back empty. A quiet room (-57 dBFS) still has
+/// its noise turned down, as does the -47 dBFS silence test.
+const LOUD_RMS: f32 = 0.01;
 /// Room noise assumed before any recording has measured it: -57 dBFS, the
 /// built-in microphone's level on 10 Dec 2026.
 const DEFAULT_ROOM_NOISE: f32 = 0.0014;
@@ -67,6 +74,9 @@ struct Block {
     rms: f32,
     peak: f32,
     speech: bool,
+    /// Speech only because it is louder than LOUD_RMS, not by the margin
+    /// over the noise this recording measured.
+    loud_only: bool,
     open: bool,
 }
 
@@ -94,6 +104,8 @@ pub struct MicrophoneGain {
     blocks_live: u32,
     /// The quietest smoothed level of this whole recording.
     quietest: f32,
+    /// Blocks counted as speech so far.
+    speech_blocks: usize,
 }
 
 impl Default for MicrophoneGain {
@@ -118,12 +130,18 @@ impl MicrophoneGain {
             blocks_heard: 0,
             blocks_live: 0,
             quietest: f32::MAX,
+            speech_blocks: 0,
         }
     }
 
     /// The room noise this recording measured, once it has heard 1 s.
     pub fn room_noise(&self) -> Option<f32> {
         (self.blocks_heard >= 100 && self.quietest < f32::MAX).then_some(self.quietest)
+    }
+
+    /// Blocks counted as speech so far, 10 ms each.
+    pub fn speech_blocks(&self) -> usize {
+        self.speech_blocks
     }
 
     /// The gain speech gets now, in dB.
@@ -174,12 +192,16 @@ impl MicrophoneGain {
             self.quietest = self.quietest.min(level);
         }
         self.blocks_heard += 1;
-        let mut noise = self.recent_levels.iter().copied().fold(f32::MAX, f32::min);
-        if self.blocks_heard <= SEED_BLOCKS {
-            noise = noise.min(self.seed_noise);
-        }
-        let speech = level > NOISE_FLOOR_RMS && level > noise * SPEECH_OVER_NOISE;
+        let measured_noise = self.recent_levels.iter().copied().fold(f32::MAX, f32::min);
+        let noise = if self.blocks_heard <= SEED_BLOCKS {
+            measured_noise.min(self.seed_noise)
+        } else {
+            measured_noise
+        };
+        let loud = level > LOUD_RMS;
+        let speech = level > NOISE_FLOOR_RMS && (level > noise * SPEECH_OVER_NOISE || loud);
         if speech {
+            self.speech_blocks += 1;
             self.hold = HOLD_BLOCKS;
             for earlier in &mut self.waiting {
                 earlier.open = true;
@@ -192,6 +214,7 @@ impl MicrophoneGain {
             peak: samples.iter().fold(0.0_f32, |most, s| most.max(s.abs())),
             samples,
             speech,
+            loud_only: loud && level <= measured_noise * SPEECH_OVER_NOISE,
             open: speech || self.hold > 0,
         });
         if self.waiting.len() > LOOKAHEAD_BLOCKS {
@@ -205,6 +228,10 @@ impl MicrophoneGain {
             let wanted = (TARGET_RMS / block.rms).clamp(1.0, MAX_GAIN);
             self.gain = if wanted > self.gain {
                 (self.gain * RISE_PER_BLOCK).min(wanted)
+            } else if block.loud_only {
+                // A loud room is already near the target: no burst while the
+                // start gain falls.
+                wanted
             } else {
                 (self.gain * FALL_PER_BLOCK).max(wanted)
             };
@@ -371,6 +398,34 @@ mod tests {
         let output = gained(&input, 512);
         let pause = rms_db(seconds(&output, 3.0, 4.0)) - rms_db(seconds(&input, 3.0, 4.0));
         assert!((pause + 20.0).abs() < 0.5, "pause gain {pause} dB");
+    }
+
+    #[test]
+    fn keeps_speech_over_a_fan_blowing_on_the_microphone() {
+        // 10 Dec 2026, a small fan by the MacBook: raw room noise -26 dBFS,
+        // speech -16 dBFS, only 10 dB above it.
+        let fan = 0.05;
+        let mut input = noise(fan, 1.0);
+        for _ in 0..10 {
+            input.extend(add(&tone(0.22, 0.3), &noise(fan, 0.3)));
+            input.extend(noise(fan, 0.1));
+        }
+        let mut gain = MicrophoneGain::default();
+        let mut output = Vec::new();
+        gain.push(&input, &mut output);
+        gain.finish(&mut output);
+        // The middle of the last word is not turned down.
+        let change = rms_db(seconds(&output, 4.65, 4.95)) - rms_db(seconds(&input, 4.65, 4.95));
+        assert!(change > -1.0, "last word changed {change} dB");
+        assert!(gain.speech_blocks() > 0, "no block counted as speech");
+    }
+
+    #[test]
+    fn a_fan_alone_is_not_raised_past_the_target() {
+        // Fan noise at -26 dBFS with no speech: no loud burst at the start.
+        let output = gained(&noise(0.05, 2.0), 512);
+        let loudest = output.chunks(240).map(rms_db).fold(f32::MIN, f32::max);
+        assert!(loudest < -19.0, "loudest 10 ms {loudest} dBFS");
     }
 
     #[test]
