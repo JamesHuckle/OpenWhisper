@@ -181,7 +181,7 @@ function setup(model = DEFAULT_TRANSCRIPTION_MODEL, overrides: Partial<Dictation
   const mic = fakeCapture();
   const states: WidgetState[] = [];
   const toasts: string[] = [];
-  const failures: { message: string; recordingSaved: boolean }[] = [];
+  const failures: { message: string; recordingId: string | null }[] = [];
   const logs: string[] = [];
   const changes = { recordings: 0 };
   // What the pill showed as transcript text, and how often it was cleared.
@@ -195,7 +195,7 @@ function setup(model = DEFAULT_TRANSCRIPTION_MODEL, overrides: Partial<Dictation
     apiKeyKnownMissing: () => false,
     setState: (next) => states.push(next),
     showToast: (message) => toasts.push(message),
-    showFailure: (message, recordingSaved) => failures.push({ message, recordingSaved }),
+    showFailure: (message, recordingId) => failures.push({ message, recordingId }),
     clearNotice: () => undefined,
     startMeter: () => undefined,
     stopMeter: () => undefined,
@@ -321,7 +321,7 @@ describe("dictation controller", () => {
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", status: "failed", transcript: "", error: "no target" },
     ]);
-    expect(failures).toEqual([{ message: "no target", recordingSaved: true }]);
+    expect(failures).toEqual([{ message: "no target", recordingId: "rec-1" }]);
     expect(app.commands()).not.toContain("worker_start_session");
     expect(dictation.state).toBe("idle");
   });
@@ -814,11 +814,10 @@ describe("dictation controller", () => {
     await dictation.toggleRecording();
     await settle();
 
-    expect(failures).toEqual([{ message: "Could not connect", recordingSaved: true }]);
+    expect(failures).toEqual([{ message: "Could not connect", recordingId: "rec-1" }]);
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", status: "failed", transcript: "", error: "Could not connect" },
     ]);
-    expect(dictation.lastFailedRecordingId).toBe("rec-1");
     expect(mic.capture.isActive()).toBe(false);
     expect(states.at(-1)).toBe("idle");
     expect(dictation.state).toBe("idle");
@@ -1045,13 +1044,12 @@ describe("dictation controller", () => {
       sessionEvent({ type: "error", text: "OpenAI is unreachable" }),
     );
 
-    expect(failures).toEqual([{ message: "OpenAI is unreachable", recordingSaved: true }]);
+    expect(failures).toEqual([{ message: "OpenAI is unreachable", recordingId: "rec-1" }]);
     expect(toasts).toEqual([]);
     expect(app.named("recording_append_chunk")).toHaveLength(1);
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", status: "failed", transcript: "", error: "OpenAI is unreachable" },
     ]);
-    expect(dictation.lastFailedRecordingId).toBe("rec-1");
     expect(dictation.state).toBe("idle");
   });
 
@@ -1124,8 +1122,7 @@ describe("dictation controller", () => {
       expect(app.named("recording_finish").map((call) => call.args)).toEqual([
         { recordingId: "rec-1", status: "failed", transcript: "", error: "No audio found" },
       ]);
-      expect(failures).toEqual([{ message: "No audio found", recordingSaved: true }]);
-      expect(dictation.lastFailedRecordingId).toBe("rec-1");
+      expect(failures).toEqual([{ message: "No audio found", recordingId: "rec-1" }]);
       expect(pill.cleared).toBe(1);
       // The menu enables Transcribe for a recording once idle and no longer current.
       expect(dictation.state).toBe("idle");
@@ -1157,11 +1154,10 @@ describe("dictation controller", () => {
 
     await dictation.receiveSessionEvent(sessionEvent({ type: "error", text: "" }));
 
-    expect(failures).toEqual([{ message: "Transcription failed", recordingSaved: true }]);
+    expect(failures).toEqual([{ message: "Transcription failed", recordingId: "rec-1" }]);
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", status: "failed", transcript: "", error: "Transcription failed" },
     ]);
-    expect(dictation.lastFailedRecordingId).toBe("rec-1");
     expect(pill.cleared).toBe(1);
     expect(dictation.state).toBe("idle");
   });
@@ -1177,7 +1173,7 @@ describe("dictation controller", () => {
 
     await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello world" }));
 
-    expect(failures).toEqual([{ message: "Pill broke", recordingSaved: true }]);
+    expect(failures).toEqual([{ message: "Pill broke", recordingId: "rec-1" }]);
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", status: "failed", transcript: "", error: "Pill broke" },
     ]);
@@ -1480,7 +1476,7 @@ describe("dictation controller", () => {
     await dictation.toggleRecording();
     await settle();
 
-    expect(failures).toEqual([{ message: "Disk full", recordingSaved: true }]);
+    expect(failures).toEqual([{ message: "Disk full", recordingId: "rec-1" }]);
     expect(app.commands()).not.toContain("worker_finalize_session_audio");
     expect(app.named("worker_stop_session").map((call) => call.args)).toEqual([
       { sessionId: "s-1" },
@@ -1557,7 +1553,7 @@ describe("dictation controller", () => {
     );
 
     expect(app.named("recording_append_chunk")).toHaveLength(1);
-    expect(failures).toEqual([{ message: "OpenAI is unreachable", recordingSaved: true }]);
+    expect(failures).toEqual([{ message: "OpenAI is unreachable", recordingId: "rec-1" }]);
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", status: "failed", transcript: "", error: "OpenAI is unreachable" },
     ]);
@@ -1570,7 +1566,7 @@ describe("dictation controller", () => {
     { app, mic, dictation, failures }: ReturnType<typeof setup>,
     savedAudio: number[],
   ) {
-    expect(failures).toEqual([{ message: "Microphone stop failed", recordingSaved: true }]);
+    expect(failures).toEqual([{ message: "Microphone stop failed", recordingId: "rec-1" }]);
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-1", status: "failed", transcript: "", error: "Microphone stop failed" },
     ]);
@@ -1578,7 +1574,6 @@ describe("dictation controller", () => {
     expect(saved.flat()).toEqual(savedAudio);
     expect(app.commands()).not.toContain("worker_finalize_session_audio");
     expect(mic.capture.isActive()).toBe(false);
-    expect(dictation.lastFailedRecordingId).toBe("rec-1");
     expect(dictation.state).toBe("idle");
   }
 
@@ -1624,7 +1619,7 @@ describe("dictation controller", () => {
       await run.dictation.toggleRecording();
       await settle();
 
-      expect(run.failures).toEqual([{ message: "Microphone stop failed", recordingSaved: true }]);
+      expect(run.failures).toEqual([{ message: "Microphone stop failed", recordingId: "rec-1" }]);
       expect(run.pill.cleared).toBe(1);
       expect(run.dictation.state).toBe("idle");
     });
@@ -2173,7 +2168,7 @@ describe("dictation controller", () => {
 
     expect(app.commands()).not.toContain("worker_finalize_session_audio");
     expect(app.named("worker_start_session")).toHaveLength(1);
-    expect(failures).toEqual([{ message: "Disk full", recordingSaved: true }]);
+    expect(failures).toEqual([{ message: "Disk full", recordingId: "rec-1" }]);
     expect(dictation.state).toBe("idle");
   });
 
@@ -2197,7 +2192,7 @@ describe("dictation controller", () => {
         { sessionId: "s-1" },
       ]);
       expect(app.named("worker_finalize_session_audio")).toHaveLength(1);
-      expect(failures).toEqual([{ message: "Session is already finalizing", recordingSaved: true }]);
+      expect(failures).toEqual([{ message: "Session is already finalizing", recordingId: "rec-1" }]);
       expect(dictation.state).toBe("idle");
     });
 
@@ -2210,7 +2205,7 @@ describe("dictation controller", () => {
       await settle();
 
       expect(app.named("worker_finalize_session_audio")).toHaveLength(1);
-      expect(failures).toEqual([{ message: "No audio found", recordingSaved: true }]);
+      expect(failures).toEqual([{ message: "No audio found", recordingId: "rec-1" }]);
       expect(dictation.state).toBe("idle");
     });
 
@@ -2310,7 +2305,7 @@ describe("dictation controller", () => {
 
     await dictation.transcribeImportedFile();
 
-    expect(failures).toEqual([{ message: "Could not copy the file", recordingSaved: false }]);
+    expect(failures).toEqual([{ message: "Could not copy the file", recordingId: null }]);
     expect(toasts).toEqual([]);
     expect(dictation.state).toBe("idle");
   });
@@ -2335,7 +2330,6 @@ describe("dictation controller", () => {
     expect(failures).toEqual([]);
     expect(dictation.state).toBe("recording");
     expect(mic.capture.isActive()).toBe(true);
-    expect(dictation.lastFailedRecordingId).toBeNull();
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-9", status: "cancelled", transcript: "", error: "Cancelled by user" },
     ]);
@@ -2381,7 +2375,6 @@ describe("dictation controller", () => {
       { recordingId: "rec-9", status: "cancelled", transcript: "", error: "Cancelled by user" },
     ]);
     expect(failures).toEqual([]);
-    expect(dictation.lastFailedRecordingId).toBeNull();
     expect(dictation.state).toBe("idle");
   });
 
@@ -2396,7 +2389,7 @@ describe("dictation controller", () => {
     await retry;
     await settle();
 
-    expect(failures).toEqual([{ message: "OpenAI is unreachable", recordingSaved: true }]);
+    expect(failures).toEqual([{ message: "OpenAI is unreachable", recordingId: "rec-9" }]);
     expect(app.commands()).not.toContain("worker_stop_session");
     expect(dictation.state).toBe("idle");
   });
@@ -2407,11 +2400,10 @@ describe("dictation controller", () => {
 
     await dictation.retranscribeRecording("rec-9");
 
-    expect(failures).toEqual([{ message: "Could not connect", recordingSaved: true }]);
+    expect(failures).toEqual([{ message: "Could not connect", recordingId: "rec-9" }]);
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
       { recordingId: "rec-9", status: "failed", transcript: "", error: "Could not connect" },
     ]);
-    expect(dictation.lastFailedRecordingId).toBe("rec-9");
     expect(dictation.state).toBe("idle");
   });
 
@@ -2422,7 +2414,7 @@ describe("dictation controller", () => {
     await dictation.retranscribeRecording("rec-9");
 
     expect(app.named("worker_stop_session").map((call) => call.args)).toEqual([{ sessionId: "s-1" }]);
-    expect(failures).toEqual([{ message: "Could not read saved recording", recordingSaved: true }]);
+    expect(failures).toEqual([{ message: "Could not read saved recording", recordingId: "rec-9" }]);
     expect(dictation.state).toBe("idle");
   });
 
@@ -2476,11 +2468,10 @@ describe("dictation controller", () => {
           await running;
           await settle();
 
-          expect(failures).toEqual([{ message: "OpenAI is unreachable", recordingSaved: true }]);
+          expect(failures).toEqual([{ message: "OpenAI is unreachable", recordingId }]);
           expect(app.named("recording_finish").map((call) => call.args)).toEqual([
             { recordingId, status: "failed", transcript: "", error: "OpenAI is unreachable" },
           ]);
-          expect(dictation.lastFailedRecordingId).toBe(recordingId);
           expect(dictation.state).toBe("idle");
         });
       }
@@ -2607,7 +2598,7 @@ describe("dictation controller", () => {
     await dictation.retranscribeRecording("rec-9");
 
     expect(failures).toEqual([
-      { message: "Set your OpenAI API key before transcribing saved audio", recordingSaved: false },
+      { message: "Set your OpenAI API key before transcribing saved audio", recordingId: null },
     ]);
     expect(app.calls).toEqual([]);
     expect(dictation.state).toBe("idle");

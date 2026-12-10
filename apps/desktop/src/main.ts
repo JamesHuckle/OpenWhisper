@@ -669,12 +669,17 @@ function drawMeter(history: readonly number[]) {
 // ---------------------------------------------------------------------------
 // Failures
 // ---------------------------------------------------------------------------
-function showFailure(message: string, recordingSaved: boolean) {
+// The recording of the failure the panel shows, which its button opens; null
+// when the failure saved none.
+let failedRecordingId: string | null = null;
+
+function showFailure(message: string, recordingId: string | null) {
+  failedRecordingId = recordingId;
   const sentence = /[.!?]$/.test(message) ? message : `${message}.`;
-  failureMessage.textContent = recordingSaved
+  failureMessage.textContent = recordingId
     ? `${sentence} The raw audio was saved locally and can be opened below.`
     : message;
-  failureOpenRecording.disabled = !recordingSaved || !dictation.lastFailedRecordingId;
+  failureOpenRecording.disabled = !recordingId;
   failurePanel.classList.remove("hidden");
   // Failures never open the menu or steal the flow: the pill briefly shows a
   // short notice in place, and the menu (with the raw audio) stays one click
@@ -709,9 +714,8 @@ function clearWidgetNotice() {
 }
 
 failureOpenRecording.addEventListener("click", () => {
-  const recordingId = dictation.lastFailedRecordingId;
-  if (!recordingId) return;
-  invokeOrToast("recording_open", { recordingId }, "Could not open recording");
+  if (!failedRecordingId) return;
+  invokeOrToast("recording_open", { recordingId: failedRecordingId }, "Could not open recording");
 });
 
 failureDismiss.addEventListener("click", () => {

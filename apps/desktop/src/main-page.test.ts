@@ -731,6 +731,37 @@ describe("pill and menu behaviour once guarded by source text checks", () => {
       commandCalls("recording_open"),
     ]).toEqual(["Could not copy the audio file", true, []]);
   });
+
+  it("opens the shown failure's recording while a newer failure is still saving", async () => {
+    // Bug: the button read the controller's latest failed recording, so a second
+    // failure redirected the first panel's button before its own panel showed.
+    const recordingIds = ["rec-1", "rec-2"];
+    let finishSave!: () => void;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "recording_begin") return recordingIds.shift();
+      if (command === "recording_finish" && args?.recordingId === "rec-2") {
+        return new Promise((resolve) => (finishSave = () => resolve(undefined)));
+      }
+      return answerLikeTheApp(command, args);
+    });
+    const failWithSessionError = async (text: string) => {
+      await startDictation("recording");
+      listeners.get("worker-session-event")!({ payload: { session_id: "session-live", event: { type: "error", text } } });
+      await settled();
+    };
+    const openedAfterClick = () => {
+      invoke.mockClear();
+      document.getElementById("failure-open-recording")!.click();
+      return [document.getElementById("failure-message")!.textContent!.split(".")[0], commandCalls("recording_open")];
+    };
+
+    await failWithSessionError("First failure");
+    await failWithSessionError("Second failure");
+    expect(openedAfterClick()).toEqual(["First failure", [["recording_open", { recordingId: "rec-1" }]]]);
+    finishSave();
+    await settled();
+    expect(openedAfterClick()).toEqual(["Second failure", [["recording_open", { recordingId: "rec-2" }]]]);
+  });
 });
 
 describe("Windows update", () => {

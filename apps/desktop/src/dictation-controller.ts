@@ -44,7 +44,7 @@ export type DictationDeps = {
   setState: (next: WidgetState) => void;
   showToast: (message: string, durationMs?: number) => void;
   /** Shows a failed dictation: the pill notice and the menu's failure panel. */
-  showFailure: (message: string, recordingSaved: boolean) => void;
+  showFailure: (message: string, recordingId: string | null) => void;
   clearNotice: () => void;
   /** Capture runs: start the waveform and the silence check. */
   startMeter: () => void;
@@ -115,7 +115,6 @@ export function createDictationController(deps: DictationDeps) {
   let streamTextToTarget = false;
   let targetWriteQueue: Promise<void> = Promise.resolve();
   let currentRecordingId: string | null = null;
-  let lastFailedRecordingId: string | null = null;
   // The current capture's audio. A capture cancelled before its backup file
   // opened keeps its own, and saves it once the file opens.
   let captureAudio = newCaptureAudio();
@@ -307,13 +306,12 @@ export function createDictationController(deps: DictationDeps) {
       const message = errorMessage(error);
       const recordingId = currentRecordingId;
       if (recordingId) {
-        lastFailedRecordingId = recordingId;
         await finishCurrentRecording("failed", "", message);
         if (!current()) return;
       }
       // Failures never open the menu or steal the flow: the pill briefly shows
       // a short notice in place, and the raw audio stays one click away.
-      deps.showFailure(message, recordingId !== null);
+      deps.showFailure(message, recordingId);
       if (current()) endSession();
     } finally {
       if (failureBeingReported === current) failureBeingReported = null;
@@ -634,7 +632,7 @@ export function createDictationController(deps: DictationDeps) {
         // dictation may have started meanwhile, and stays untouched.
         const message = errorMessage(error);
         log(`import error=${message}`);
-        if (currentState() === "idle") deps.showFailure(message, false);
+        if (currentState() === "idle") deps.showFailure(message, null);
         else deps.showToast(message);
         return;
       }
@@ -677,7 +675,6 @@ export function createDictationController(deps: DictationDeps) {
   // the file from disk, so the audio never loads into this window.
   async function transcribeStoredAudio(recordingId: string, op: number) {
     currentRecordingId = recordingId;
-    lastFailedRecordingId = null;
     shouldPasteFinalTranscript = false;
     targetWriteQueue = Promise.resolve();
     deps.closeMenu();
@@ -846,10 +843,6 @@ export function createDictationController(deps: DictationDeps) {
     /** The recording being made or transcribed now, if any. */
     get currentRecordingId(): string | null {
       return currentRecordingId;
-    },
-    /** The last recording whose transcription failed, kept to open its audio. */
-    get lastFailedRecordingId(): string | null {
-      return lastFailedRecordingId;
     },
     runOnceIdle,
     toggleRecording,
