@@ -1,7 +1,9 @@
 // The macOS app's microphone capture: Rust opens the microphone natively
 // (src-tauri/src/native_microphone.rs) and streams 24 kHz PCM16 chunks here
-// over a channel, ending with an empty message. WebKit's own capture took
-// 1.2-1.9 s to give its first sound; this takes about 50 ms. It does the
+// over a channel, ending with an empty message. WebKit's own capture began
+// with 553-797 ms of silence after a pause; this gives steady sound 210-370
+// ms after opening, and about 20 ms while the microphone is still open from
+// the last dictation (the "Keep microphone ready" setting). It does the
 // same job for the dictation flow as microphone-capture.ts does on Windows.
 import { timeCapture, type CaptureTiming } from "./capture-timing";
 import type { AudioCapture } from "./dictation-controller";

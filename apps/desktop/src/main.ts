@@ -193,6 +193,14 @@ app.innerHTML = `
       <div class="menu-divider"></div>
       <div class="menu-section">Microphone</div>
       <div id="mic-list"></div>
+      ${isMacApp() ? `
+      <div class="menu-section">Keep microphone ready after dictation</div>
+      <select id="menu-microphone-ready-select" class="menu-select" aria-label="Keep microphone ready after dictation">
+        <option value="off">Off</option>
+        <option value="twoMinutes">For 2 minutes</option>
+        <option value="always">Always</option>
+      </select>
+      <div class="menu-prompt-hint">The next dictation starts hearing you at once instead of after about 0.3 s. macOS shows its microphone dot while the microphone is ready; nothing is recorded until you press Ctrl+Space.</div>` : ""}
       <div class="menu-divider"></div>
       <div class="menu-section">Transcription model</div>
       <select id="menu-model-select" class="menu-select" aria-label="Transcription model">

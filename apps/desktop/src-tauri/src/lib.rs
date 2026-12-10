@@ -314,6 +314,7 @@ async fn app_save_settings(
     *lock(&state.settings) = updated.clone();
 
     CTRL_SPACE.set_hold_to_talk_enabled(updated.hold_to_talk);
+    native_microphone::set_microphone_ready(updated.microphone_ready);
 
     // The next dictation reads the new settings when it starts.
     Ok(frontend_settings_from(&updated))
@@ -783,6 +784,7 @@ pub fn run() {
             }
             let loaded = load_settings_and_api_key(app.handle());
             CTRL_SPACE.set_hold_to_talk_enabled(loaded.hold_to_talk);
+            native_microphone::set_microphone_ready(loaded.microphone_ready);
             *lock(&app.state::<Arc<AppState>>().settings) = loaded;
 
             // macOS: the pill shows on every Space (desktop), as on Windows.

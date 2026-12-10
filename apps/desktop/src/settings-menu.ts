@@ -19,6 +19,16 @@ export type AppSettings = {
   refinePrompt: string;
   showIdlePill: boolean;
   holdToTalk: boolean;
+  /** How long the macOS microphone stays open after a dictation. */
+  microphoneReady: MicrophoneReady;
+};
+
+export type MicrophoneReady = "off" | "twoMinutes" | "always";
+
+const MICROPHONE_READY_SAVED: Record<MicrophoneReady, string> = {
+  off: "Microphone closes after each dictation",
+  twoMinutes: "Microphone stays ready for 2 minutes",
+  always: "Microphone stays ready",
 };
 
 /** What the Settings controls need from the page. */
@@ -47,6 +57,10 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
   const menuRefinePromptInput = control<HTMLTextAreaElement>("menu-refine-prompt-input");
   const menuShowIdlePillToggle = control<HTMLInputElement>("menu-show-idle-pill-toggle");
   const menuHoldToTalkToggle = control<HTMLInputElement>("menu-hold-to-talk-toggle");
+  // Only in the macOS app.
+  const menuMicrophoneReadySelect = document.getElementById(
+    "menu-microphone-ready-select",
+  ) as HTMLSelectElement | null;
 
   // The settings the menu shows, null until the first load. Every change passes
   // through applySettingsUi.
@@ -106,6 +120,7 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
     menuModelSelect.value = settings.transcriptionModel;
     menuShowIdlePillToggle.checked = settings.showIdlePill;
     menuHoldToTalkToggle.checked = settings.holdToTalk;
+    if (menuMicrophoneReadySelect) menuMicrophoneReadySelect.value = settings.microphoneReady;
     syncModelHint();
     if (!promptDirty) {
       menuPromptInput.value = settings.transcriptionPrompt;
@@ -167,7 +182,7 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
       const settings = await invoke<AppSettings>("app_get_settings");
       applySettingsUi(settings);
     } catch {
-      applySettingsUi({ hasOpenaiApiKey: false, openaiApiKeyPreview: null, transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL, transcriptionPrompt: "", refineEnabled: true, refinePrompt: "", showIdlePill: true, holdToTalk: true });
+      applySettingsUi({ hasOpenaiApiKey: false, openaiApiKeyPreview: null, transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL, transcriptionPrompt: "", refineEnabled: true, refinePrompt: "", showIdlePill: true, holdToTalk: true, microphoneReady: "twoMinutes" });
       // Those are placeholders, so a recording asks the app again.
       appSettings = null;
     }
@@ -192,6 +207,14 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
     saveSettings({ holdToTalk: menuHoldToTalkToggle.checked }, {
       busy: "holdToTalk",
       done: (updated) => (updated.holdToTalk ? "Hold to talk enabled" : "Press to start and stop enabled"),
+      onError: loadSettings,
+    }),
+  );
+
+  menuMicrophoneReadySelect?.addEventListener("change", () =>
+    saveSettings({ microphoneReady: menuMicrophoneReadySelect.value }, {
+      busy: "microphoneReady",
+      done: (updated) => MICROPHONE_READY_SAVED[updated.microphoneReady],
       onError: loadSettings,
     }),
   );

@@ -95,6 +95,25 @@ pub struct AppSettings {
     pub refine_prompt: String,
     pub show_idle_pill: bool,
     pub hold_to_talk: bool,
+    pub microphone_ready: MicrophoneReady,
+}
+
+/// How long the macOS app keeps the microphone open after a dictation. A
+/// closed built-in microphone gives only zeros for its first 210-370 ms
+/// (measured 10 Dec 2026); an open one starts the next dictation in about
+/// 20 ms. macOS shows its orange microphone dot while it is open.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum MicrophoneReady {
+    /// Closed as each dictation ends.
+    Off,
+    /// Open from the first dictation until OpenWhisper quits.
+    Always,
+    /// Open for two minutes after each dictation. An unknown saved value
+    /// reads as this (serde's `other` must be the last variant).
+    #[default]
+    #[serde(other)]
+    TwoMinutes,
 }
 
 impl Default for AppSettings {
@@ -108,6 +127,7 @@ impl Default for AppSettings {
             refine_prompt: String::new(),
             show_idle_pill: true,
             hold_to_talk: true,
+            microphone_ready: MicrophoneReady::default(),
         }
     }
 }
@@ -144,6 +164,7 @@ pub struct SettingsChange {
     pub refine_prompt: Option<String>,
     pub show_idle_pill: Option<bool>,
     pub hold_to_talk: Option<bool>,
+    pub microphone_ready: Option<MicrophoneReady>,
 }
 
 /// Applies `change` to `settings`, stores a new API key in `store` and saves
@@ -176,6 +197,9 @@ pub fn save_change(
     }
     if let Some(enabled) = change.hold_to_talk {
         settings.hold_to_talk = enabled;
+    }
+    if let Some(ready) = change.microphone_ready {
+        settings.microphone_ready = ready;
     }
     // Last, after every check above, so a rejected save leaves the stored
     // key untouched.
@@ -890,6 +914,19 @@ mod tests {
     }
 
     #[test]
+    fn the_microphone_stays_ready_two_minutes_unless_saved_otherwise() {
+        assert_eq!(AppSettings::default().microphone_ready, MicrophoneReady::TwoMinutes);
+        let off: AppSettings = serde_json::from_value(json!({ "microphoneReady": "off" })).unwrap();
+        assert_eq!(off.microphone_ready, MicrophoneReady::Off);
+        // A value from a later version does not lose the other settings.
+        let unknown: AppSettings =
+            serde_json::from_value(json!({ "microphoneReady": "tenMinutes", "holdToTalk": false }))
+                .unwrap();
+        assert_eq!(unknown.microphone_ready, MicrophoneReady::TwoMinutes);
+        assert!(!unknown.hold_to_talk);
+    }
+
+    #[test]
     fn the_settings_menu_gets_the_preferences_and_a_key_preview_but_no_key() {
         let settings = AppSettings {
             openai_api_key: "sk-active-secret".into(),
@@ -900,6 +937,7 @@ mod tests {
             refine_prompt: "Use British spelling.".into(),
             show_idle_pill: false,
             hold_to_talk: false,
+            microphone_ready: MicrophoneReady::Always,
         };
 
         let menu = serde_json::to_value(frontend_settings_from(&settings)).unwrap();
@@ -914,7 +952,8 @@ mod tests {
                 "refineEnabled": false,
                 "refinePrompt": "Use British spelling.",
                 "showIdlePill": false,
-                "holdToTalk": false
+                "holdToTalk": false,
+                "microphoneReady": "always"
             })
         );
         assert!(!menu.to_string().contains("secret"), "{menu}");
