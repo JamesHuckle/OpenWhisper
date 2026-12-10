@@ -17,7 +17,8 @@
 //! is dropped at once and it sends no more events.
 
 use crate::audio_rules::{
-    echoes_prompt, no_speech_reason, no_speech_reason_from_counters, pcm_is_silent, rules,
+    echoes_prompt, made_of_glossary_entries, no_speech_reason, no_speech_reason_from_counters,
+    pcm_is_silent, rules,
 };
 use crate::log_line;
 use crate::models::{default_transcription_model, live_transcription_model, refine_model};
@@ -478,7 +479,8 @@ impl Sessions {
         if text.trim().is_empty() {
             return self.finish_without_audio(session, "empty_transcript");
         }
-        if echoes_prompt(&text, &session.prompt) {
+        if echoes_prompt(&text, &session.prompt) || made_of_glossary_entries(&text, &session.prompt)
+        {
             return self.finish_without_audio(session, "prompt_echo");
         }
 
@@ -1038,17 +1040,24 @@ mod tests {
         let server = TestServer::start(vec![
             Reply::transcript("OpenWhisper, Tauri, Kotlin."),
             Reply::transcript("Kotlin."),
+            Reply::transcript("Tauri, OpenWhisper."),
+            Reply::transcript("Rewrite it in Kotlin."),
         ])
         .await;
         let h = harness(&server.base_url);
+        let no_audio = ("error".into(), rules().no_audio_message.clone(), true);
 
+        for _ in 0..3 {
+            h.dictate(true, "").await;
+            assert_eq!(h.last(), no_audio);
+        }
         h.dictate(true, "").await;
         assert_eq!(
             h.last(),
-            ("error".into(), rules().no_audio_message.clone(), true)
+            ("final".into(), "Rewrite it in Kotlin.".into(), true)
         );
-        h.dictate(true, "").await;
-        assert_eq!(h.last(), ("final".into(), "Kotlin.".into(), true));
+        // One request a dictation: nothing is sent twice.
+        assert_eq!(server.received().len(), 4);
     }
 
     #[tokio::test]
