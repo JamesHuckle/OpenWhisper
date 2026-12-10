@@ -66,27 +66,34 @@ impl PillPlacement {
         Some((anchor, overlay_placement(anchor, layout)))
     }
 
-    /// Stores the page's layout and places the pill for it; false with no monitor.
+    /// Stores the page's layout (CSS pixels at the page's device pixel ratio)
+    /// and places the pill for it; false with no monitor.
     pub async fn apply_layout(
         &self,
         window: &Window,
         width: f64,
         height: f64,
+        device_pixel_ratio: f64,
         visible: bool,
     ) -> Result<bool, String> {
         let _placing = self.placing.lock().await;
-        *lock(&self.layout) = Some(OverlayLayoutSpec { width, height });
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let window_dpi = unsafe { GetDpiForWindow(to_hwnd(hwnd)) };
+        let layout = OverlayLayoutSpec::from_css_pixels(width, height, device_pixel_ratio, window_dpi);
+        *lock(&self.layout) = Some(layout);
 
         let Some((anchor, placement)) = self.current_placement() else {
             return Ok(false);
         };
         let was_visible = window.is_visible().map_err(|e| e.to_string())?;
-        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
         log_line!(
             "layout",
-            "commit logical={}x{} anchor=({}, {}) dpi={} physical={}x{} position=({}, {}) visible={}",
+            "commit css={}x{} device_pixel_ratio={} logical={}x{} anchor=({}, {}) dpi={} physical={}x{} position=({}, {}) visible={}",
             width,
             height,
+            device_pixel_ratio,
+            layout.width,
+            layout.height,
             anchor.center_x,
             anchor.bottom_y,
             anchor.dpi,

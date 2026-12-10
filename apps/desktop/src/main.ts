@@ -276,6 +276,9 @@ const windowLayoutQueue = createWindowLayoutQueue((layout) =>
   invoke<void>("overlay_apply_layout", {
     width: layout.width,
     height: layout.height,
+    // Windows scales CSS pixels by its text size too; the native side sizes
+    // the window from this ratio, not the monitor's DPI alone.
+    devicePixelRatio: window.devicePixelRatio,
     visible: layout.visible,
   }),
 );

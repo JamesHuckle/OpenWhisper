@@ -72,11 +72,31 @@ pub struct OverlayAnchor {
     pub dpi: u32,
 }
 
-/// The pill window's logical size, as the page asks for it.
+/// The pill window's logical size: physical pixels = logical × DPI / 96.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OverlayLayoutSpec {
     pub width: f64,
     pub height: f64,
+}
+
+impl OverlayLayoutSpec {
+    /// The logical size of a window that shows `width` × `height` CSS pixels
+    /// of the page, at the page's `device_pixel_ratio` on a window at `dpi`.
+    /// WebView2 draws a CSS pixel at the monitor's scale times Windows' text
+    /// size (Settings > Accessibility > Text size), so with text at 114% on a
+    /// 200% monitor a CSS pixel is 2.28 physical pixels, not 2. Sizing the
+    /// window by the DPI alone left it 14% too small, and the centred 312 px
+    /// menu lost 19 px off each side. Rounded up to whole physical pixels so
+    /// the page never gets less than it asked for.
+    pub fn from_css_pixels(width: f64, height: f64, device_pixel_ratio: f64, dpi: u32) -> Self {
+        let monitor_scale = dpi as f64 / 96.0;
+        if !(device_pixel_ratio.is_finite() && device_pixel_ratio > 0.0 && monitor_scale > 0.0) {
+            return Self { width, height };
+        }
+        // The small allowance keeps float noise (624.0000001) from adding a pixel.
+        let logical = |css: f64| (css * device_pixel_ratio - 0.01).ceil() / monitor_scale;
+        Self { width: logical(width), height: logical(height) }
+    }
 }
 
 /// How far below the anchor the window's bottom edge sits, in logical pixels.
@@ -322,6 +342,35 @@ mod tests {
         assert_eq!(at_125.position, Position { x: 943, y: 868 });
         assert_eq!(at_200.size, Size { width: 184, height: 56 });
         assert_eq!(at_200.position, Position { x: 1908, y: 1648 });
+    }
+
+    #[test]
+    fn windows_text_size_grows_the_window_to_the_pages_css_size() {
+        let at_200 = test_anchor(1, 1920, 2054, 192);
+        let size = |device_pixel_ratio: f64| {
+            overlay_placement(
+                at_200,
+                OverlayLayoutSpec::from_css_pixels(312.0, 430.0, device_pixel_ratio, 192),
+            )
+            .size
+        };
+
+        // Text size 114% on a 200% monitor (WINDOWS-DKODV5G, 10 Dec 2026):
+        // the page measured devicePixelRatio 2.2799999713897705. The window was
+        // 624x860, 274x378 CSS pixels, and the 312 px menu lost 19 px each side.
+        let text_114 = size(2.2799999713897705);
+        assert_eq!(text_114, Size { width: 712, height: 981 });
+        assert!(text_114.width as f64 / 2.28 >= 312.0);
+        assert!(text_114.height as f64 / 2.28 >= 430.0);
+
+        // Text size 100%: unchanged.
+        assert_eq!(size(2.0), Size { width: 624, height: 860 });
+        assert_eq!(
+            OverlayLayoutSpec::from_css_pixels(92.0, 28.0, 1.25, 120),
+            OverlayLayoutSpec { width: 92.0, height: 28.0 }
+        );
+        // No usable ratio from the page: the CSS size as before.
+        assert_eq!(size(0.0), Size { width: 624, height: 860 });
     }
 
     #[test]

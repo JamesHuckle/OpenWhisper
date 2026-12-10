@@ -907,7 +907,14 @@ describe("settings the page shows", () => {
   const withoutKey = { ...completeSettings, hasOpenaiApiKey: false, openaiApiKeyPreview: null };
   const field = (id: string) => document.getElementById(id) as HTMLInputElement;
   const bubbleShown = () => !document.getElementById("api-key-bubble")!.classList.contains("hidden");
-  const layouts = () => commandCalls("overlay_apply_layout").map(([, layout]) => layout);
+  // The window size and visibility the page asked for. Every layout also
+  // carries the page's devicePixelRatio, which Windows' text size changes.
+  const layouts = () =>
+    commandCalls("overlay_apply_layout").map(([, layout]) => {
+      expect(layout?.devicePixelRatio).toBe(window.devicePixelRatio);
+      const { devicePixelRatio: _ratio, ...size } = layout ?? {};
+      return size;
+    });
   const answerWith = (overrides: Record<string, () => unknown>) =>
     invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) =>
       command in overrides ? overrides[command]() : answerLikeTheApp(command, args),

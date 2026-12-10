@@ -559,12 +559,17 @@ async fn overlay_apply_layout(
     state: State<'_, Arc<AppState>>,
     width: f64,
     height: f64,
+    device_pixel_ratio: f64,
     visible: bool,
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
-    if state.pill.apply_layout(&window, width, height, visible).await? {
+    if state.pill.apply_layout(&window, width, height, device_pixel_ratio, visible).await? {
         return Ok(());
     }
+    // Windows' text size is the only reason the page's CSS pixels differ from
+    // the window's logical pixels; elsewhere the page's size is used as it is.
+    #[cfg(not(target_os = "windows"))]
+    let _ = device_pixel_ratio;
 
     // Stored and placed on the main thread, in order with reveal_window's
     // placements, so a reveal never puts back an older size.
