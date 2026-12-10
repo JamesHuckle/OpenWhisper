@@ -6,6 +6,8 @@
 pub mod audio_rules;
 // Keeps the UI Automation client the Windows writer reuses.
 pub mod automation_client;
+// The Ctrl+Space hold and toggle gesture both platforms' key hooks report to.
+pub mod ctrl_space_shortcut;
 pub mod debug_log;
 pub mod flac_upload;
 pub mod json_file;

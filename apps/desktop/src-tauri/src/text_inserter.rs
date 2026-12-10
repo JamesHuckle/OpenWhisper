@@ -11,13 +11,14 @@
 //! is pasted through the clipboard, which is put back afterwards; the temporary
 //! text is kept out of clipboard history and cloud sync.
 
+use openwhisper_core::ctrl_space_shortcut::CTRL_SPACE;
 use openwhisper_core::overlay_geometry::cursor_entered_new_monitor;
 use crate::overlay_positioner::{self, to_hwnd};
 use openwhisper_core::paste_target::{self, Blocked, FinalWrite, Observation, WriteOutcome};
 use openwhisper_core::sync::lock;
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -45,27 +46,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowsHookExW, WindowFromPoint, ES_PASSWORD, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND,
     GUITHREADINFO, GWL_STYLE, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG,
     MSLLHOOKSTRUCT, SMTO_ABORTIFHUNG, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE,
-    WM_NULL, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
+    WINEVENT_SKIPOWNPROCESS, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE,
+    WM_NULL, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_XBUTTONDOWN,
 };
 
 static TRACKED_HWND: AtomicIsize = AtomicIsize::new(0);
 static TRACKED_FOCUS_HWND: AtomicIsize = AtomicIsize::new(0);
 static HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
 static MOUSE_HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
-static CTRL_HELD: AtomicBool = AtomicBool::new(false);
-static HOLD_TO_TALK_ENABLED: AtomicBool = AtomicBool::new(true);
-static PRESS_TO_TALK_ACTIVE: AtomicBool = AtomicBool::new(false);
-static SPACE_SWALLOWED: AtomicBool = AtomicBool::new(false);
 /// Counts the keys the user presses and clicks outside OpenWhisper. A
 /// session remembers the count its last check accepted, so a key pressed
 /// while a piece is being typed is still seen at the next check.
 static USER_INPUT_COUNT: AtomicU64 = AtomicU64::new(0);
 static SESSION: Mutex<Option<PasteSession>> = Mutex::new(None);
-/// Carries each Ctrl+Space action to the dispatcher thread in `run()`, in
-/// the order the keys were pressed, so a quick release and re-press is
-/// never reversed or merged.
-static SHORTCUTS: OnceLock<Sender<Shortcut>> = OnceLock::new();
 /// The monitor the cursor was last seen on (0 between displays).
 static LAST_CURSOR_MONITOR: AtomicIsize = AtomicIsize::new(0);
 /// Wakes the thread in `run()` that moves the pill when the cursor enters
@@ -79,17 +72,6 @@ struct PasteSession {
     draft: String,
     live_stopped: Option<Blocked>,
     input_seen: u64,
-}
-
-/// A Ctrl+Space action seen by the keyboard hook.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shortcut {
-    /// Ctrl+Space went down with hold-to-talk on.
-    HoldStart,
-    /// The held Space (`by_space`) or Ctrl was released.
-    HoldStop { by_space: bool },
-    /// Ctrl+Space went down with hold-to-talk off.
-    Toggle,
 }
 
 /// Ctrl+V is only queued: the target reads the clipboard when it handles
@@ -186,10 +168,6 @@ fn process_name(pid: u32) -> Option<String> {
     path.rsplit('\\')
         .next()
         .map(|f| f.strip_suffix(".exe").unwrap_or(f).to_string())
-}
-
-pub fn set_hold_to_talk_enabled(enabled: bool) {
-    HOLD_TO_TALK_ENABLED.store(enabled, Ordering::SeqCst);
 }
 
 // ----- Checking the locked target before a write -----
@@ -547,12 +525,6 @@ fn note_user_input() {
     }
 }
 
-fn send_shortcut(shortcut: Shortcut) {
-    if let Some(shortcuts) = SHORTCUTS.get() {
-        let _ = shortcuts.send(shortcut);
-    }
-}
-
 // The hook procs must stay extremely small to avoid Windows timing them
 // out. They only flip atomics, send shortcuts to the dispatcher and swallow
 // Space while the Ctrl+Space gesture is active.
@@ -568,42 +540,14 @@ unsafe extern "system" fn ll_keyboard_proc(
             let msg = w_param.0 as u32;
             // Virtual-key codes are 1 to 254.
             let vk = VIRTUAL_KEY(info.vkCode as u16);
+            // A low-level hook only sees key-down and key-up messages.
             let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
-            let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
 
             match vk {
-                VK_CONTROL | VK_LCONTROL | VK_RCONTROL => {
-                    if down {
-                        CTRL_HELD.store(true, Ordering::SeqCst);
-                    } else if up {
-                        CTRL_HELD.store(false, Ordering::SeqCst);
-                        if PRESS_TO_TALK_ACTIVE.swap(false, Ordering::SeqCst) {
-                            send_shortcut(Shortcut::HoldStop { by_space: false });
-                        }
-                    }
-                }
+                VK_CONTROL | VK_LCONTROL | VK_RCONTROL => CTRL_SPACE.ctrl_changed(down),
                 VK_SPACE => {
-                    // Check repeat first: if we're already in press-to-talk, subsequent downs are key repeat
-                    if SPACE_SWALLOWED.load(Ordering::SeqCst) && down {
-                        return LRESULT(1);
-                    }
-
-                    if down && CTRL_HELD.load(Ordering::SeqCst) {
-                        SPACE_SWALLOWED.store(true, Ordering::SeqCst);
-                        if HOLD_TO_TALK_ENABLED.load(Ordering::SeqCst) {
-                            if !PRESS_TO_TALK_ACTIVE.swap(true, Ordering::SeqCst) {
-                                send_shortcut(Shortcut::HoldStart);
-                            }
-                        } else {
-                            send_shortcut(Shortcut::Toggle);
-                        }
-                        return LRESULT(1);
-                    }
-
-                    if SPACE_SWALLOWED.swap(false, Ordering::SeqCst) && up {
-                        if PRESS_TO_TALK_ACTIVE.swap(false, Ordering::SeqCst) {
-                            send_shortcut(Shortcut::HoldStop { by_space: true });
-                        }
+                    // Windows has no Ctrl on the event: only the hook's own record.
+                    if CTRL_SPACE.space_key(down, false) {
                         return LRESULT(1);
                     }
                 }
@@ -679,12 +623,10 @@ unsafe extern "system" fn focus_event_proc(
 }
 
 /// Installs the low-level keyboard and mouse hooks and the focus-change
-/// hooks, then runs a blocking message pump. Every Ctrl+Space action goes
-/// to `shortcuts` in order, and `monitor_wake` is signalled whenever the
-/// cursor enters another monitor. Blocks forever — must be called from a
-/// dedicated thread.
-pub fn install_input_hooks(shortcuts: Sender<Shortcut>, monitor_wake: Sender<()>) {
-    let _ = SHORTCUTS.set(shortcuts);
+/// hooks, then runs a blocking message pump. Ctrl and Space go to
+/// `CTRL_SPACE`, and `monitor_wake` is signalled whenever the cursor enters
+/// another monitor. Blocks forever — must be called from a dedicated thread.
+pub fn install_input_hooks(monitor_wake: Sender<()>) {
     let _ = MONITOR_WAKE.set(monitor_wake);
     let h_mod = unsafe { GetModuleHandleW(PCWSTR::null()) }
         .ok()
@@ -824,56 +766,5 @@ mod uia {
             })
             .ok()
             .flatten()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn key(vk: VIRTUAL_KEY, msg: u32) {
-        let info = KBDLLHOOKSTRUCT {
-            vkCode: vk.0 as u32,
-            ..Default::default()
-        };
-        let param = LPARAM(&info as *const KBDLLHOOKSTRUCT as isize);
-        let _ = unsafe { ll_keyboard_proc(0, WPARAM(msg as usize), param) };
-    }
-
-    fn tap_space() {
-        key(VK_SPACE, WM_KEYDOWN);
-        key(VK_SPACE, WM_KEYUP);
-    }
-
-    #[test]
-    fn shortcuts_reach_the_dispatcher_in_key_order_without_merging() {
-        let (sender, shortcuts) = std::sync::mpsc::channel();
-        SHORTCUTS.set(sender).unwrap();
-        key(VK_LCONTROL, WM_KEYDOWN);
-        // A quick release and re-press of Space: the stop comes before the
-        // next start, and auto-repeat sends nothing.
-        tap_space();
-        key(VK_SPACE, WM_KEYDOWN);
-        key(VK_SPACE, WM_KEYDOWN);
-        key(VK_LCONTROL, WM_KEYUP);
-        key(VK_SPACE, WM_KEYUP);
-        // Two toggle presses stay two toggles.
-        set_hold_to_talk_enabled(false);
-        key(VK_LCONTROL, WM_KEYDOWN);
-        tap_space();
-        tap_space();
-        key(VK_LCONTROL, WM_KEYUP);
-        set_hold_to_talk_enabled(true);
-        assert_eq!(
-            shortcuts.try_iter().collect::<Vec<_>>(),
-            [
-                Shortcut::HoldStart,
-                Shortcut::HoldStop { by_space: true },
-                Shortcut::HoldStart,
-                Shortcut::HoldStop { by_space: false },
-                Shortcut::Toggle,
-                Shortcut::Toggle,
-            ]
-        );
     }
 }

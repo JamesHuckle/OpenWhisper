@@ -2,9 +2,10 @@
 //!
 //! The same calls as the Windows `text_inserter.rs`, so `lib.rs` uses either
 //! one as `text_inserter`. A Quartz event tap sees Ctrl+Space anywhere and
-//! turns it into the same `Shortcut`s. When a recording starts,
-//! `capture_target` locks the frontmost app. The final text goes in through
-//! the clipboard and Cmd+V, and the clipboard's earlier contents are put back.
+//! reports it to the gesture shared with Windows (`CTRL_SPACE`). When a
+//! recording starts, `capture_target` locks the frontmost app. The final text
+//! goes in through the clipboard and Cmd+V, and the clipboard's earlier
+//! contents are put back.
 //!
 //! Live typing of partial text is not done on macOS yet: `type_live` reports
 //! `Unsupported`, so the whole transcript is pasted once, at the end.
@@ -20,25 +21,15 @@ use objc2_app_kit::{
     NSPasteboardWriting, NSRunningApplication, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSData};
+use openwhisper_core::ctrl_space_shortcut::CTRL_SPACE;
 use openwhisper_core::paste_target::{self, Blocked, FinalWrite, Observation, WriteOutcome};
 use openwhisper_core::sync::lock;
 use openwhisper_core::log_line;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::Duration;
-
-/// A Ctrl+Space action seen by the event tap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shortcut {
-    /// Ctrl+Space went down with hold-to-talk on.
-    HoldStart,
-    /// The held Space (`by_space`) or Ctrl was released.
-    HoldStop { by_space: bool },
-    /// Ctrl+Space went down with hold-to-talk off.
-    Toggle,
-}
 
 /// The target reads the clipboard when it handles Cmd+V, a moment later.
 const PASTE_SETTLE: Duration = Duration::from_millis(500);
@@ -119,11 +110,6 @@ extern "C" {
 // ----- State -----
 
 static TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static CTRL_HELD: AtomicBool = AtomicBool::new(false);
-static HOLD_TO_TALK_ENABLED: AtomicBool = AtomicBool::new(true);
-static PRESS_TO_TALK_ACTIVE: AtomicBool = AtomicBool::new(false);
-static SPACE_SWALLOWED: AtomicBool = AtomicBool::new(false);
-static SHORTCUTS: OnceLock<Sender<Shortcut>> = OnceLock::new();
 /// The last frontmost app that is not OpenWhisper, as a process id (0: none).
 static TRACKED_PID: AtomicI32 = AtomicI32::new(0);
 /// The app locked for the current recording.
@@ -169,10 +155,6 @@ pub fn foreground_app_name() -> Option<String> {
     #[allow(unused_unsafe)]
     let name = unsafe { app.localizedName() }?;
     Some(name.to_string())
-}
-
-pub fn set_hold_to_talk_enabled(enabled: bool) {
-    HOLD_TO_TALK_ENABLED.store(enabled, Ordering::SeqCst);
 }
 
 // ----- Checking the locked target before a write -----
@@ -323,12 +305,6 @@ fn press_command_v() {
 
 // ----- The event tap -----
 
-fn send_shortcut(shortcut: Shortcut) {
-    if let Some(shortcuts) = SHORTCUTS.get() {
-        let _ = shortcuts.send(shortcut);
-    }
-}
-
 /// Stays small: flips atomics, sends shortcuts and swallows Space while the
 /// Ctrl+Space gesture is active. Returning null drops the event.
 extern "C" fn tap_callback(
@@ -352,35 +328,11 @@ extern "C" fn tap_callback(
     }
     let ctrl = unsafe { CGEventGetFlags(event) } & FLAG_CONTROL != 0;
     match kind {
-        EVENT_FLAGS_CHANGED => {
-            CTRL_HELD.store(ctrl, Ordering::SeqCst);
-            if !ctrl && PRESS_TO_TALK_ACTIVE.swap(false, Ordering::SeqCst) {
-                send_shortcut(Shortcut::HoldStop { by_space: false });
-            }
-        }
+        EVENT_FLAGS_CHANGED => CTRL_SPACE.ctrl_changed(ctrl),
         EVENT_KEY_DOWN | EVENT_KEY_UP
             if unsafe { CGEventGetIntegerValueField(event, FIELD_KEYCODE) } == KEY_SPACE =>
         {
-            let down = kind == EVENT_KEY_DOWN;
-            // Key repeat while the gesture is active.
-            if down && SPACE_SWALLOWED.load(Ordering::SeqCst) {
-                return std::ptr::null_mut();
-            }
-            if down && (ctrl || CTRL_HELD.load(Ordering::SeqCst)) {
-                SPACE_SWALLOWED.store(true, Ordering::SeqCst);
-                if HOLD_TO_TALK_ENABLED.load(Ordering::SeqCst) {
-                    if !PRESS_TO_TALK_ACTIVE.swap(true, Ordering::SeqCst) {
-                        send_shortcut(Shortcut::HoldStart);
-                    }
-                } else {
-                    send_shortcut(Shortcut::Toggle);
-                }
-                return std::ptr::null_mut();
-            }
-            if !down && SPACE_SWALLOWED.swap(false, Ordering::SeqCst) {
-                if PRESS_TO_TALK_ACTIVE.swap(false, Ordering::SeqCst) {
-                    send_shortcut(Shortcut::HoldStop { by_space: true });
-                }
+            if CTRL_SPACE.space_key(kind == EVENT_KEY_DOWN, ctrl) {
                 return std::ptr::null_mut();
             }
         }
@@ -392,11 +344,10 @@ extern "C" fn tap_callback(
 /// How often the tap is tried again while macOS has not allowed it yet.
 const TAP_RETRY: Duration = Duration::from_secs(2);
 
-/// Installs the event tap and runs its run loop. Every Ctrl+Space action
-/// goes to `shortcuts` in order. `_monitor_wake` is for Windows' pill
-/// follower. Blocks forever: call it from a dedicated thread.
-pub fn install_input_hooks(shortcuts: Sender<Shortcut>, _monitor_wake: Sender<()>) {
-    let _ = SHORTCUTS.set(shortcuts);
+/// Installs the event tap and runs its run loop. Ctrl and Space go to
+/// `CTRL_SPACE`. `_monitor_wake` is for Windows' pill follower. Blocks
+/// forever: call it from a dedicated thread.
+pub fn install_input_hooks(_monitor_wake: Sender<()>) {
     // Shows macOS's Accessibility prompt the first time.
     if !unsafe { CGRequestPostEventAccess() } {
         log_line!(

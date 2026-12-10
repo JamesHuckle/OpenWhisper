@@ -12,11 +12,12 @@ mod text_inserter;
 mod text_inserter;
 
 use openwhisper_core::{
-    debug_log, log_line, overlay_geometry, paste_target, recording_store, recordings, settings,
+    ctrl_space_shortcut, debug_log, log_line, overlay_geometry, paste_target, recording_store, recordings, settings,
     sync, transcriber, transcription_sessions,
 };
 
 use anyhow::{anyhow, Result};
+use ctrl_space_shortcut::CTRL_SPACE;
 use overlay_geometry::OverlayRevealIntent;
 #[cfg(target_os = "macos")]
 use overlay_geometry::OverlayLayoutSpec;
@@ -310,8 +311,7 @@ async fn app_save_settings(
     let updated = settings::save_change(&path, current, change, &CredentialStore)?;
     *lock(&state.settings) = updated.clone();
 
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
-    text_inserter::set_hold_to_talk_enabled(updated.hold_to_talk);
+    CTRL_SPACE.set_hold_to_talk_enabled(updated.hold_to_talk);
 
     // The next dictation reads the new settings when it starts.
     Ok(frontend_settings_from(&updated))
@@ -728,8 +728,7 @@ pub fn run() {
                 Err(error) => log_line!("transcriber", "{error}"),
             }
             let loaded = load_settings_and_api_key(app.handle());
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
-            text_inserter::set_hold_to_talk_enabled(loaded.hold_to_talk);
+            CTRL_SPACE.set_hold_to_talk_enabled(loaded.hold_to_talk);
             *lock(&app.state::<Arc<AppState>>().settings) = loaded;
 
             // macOS: the pill shows on every Space (desktop), as on Windows.
@@ -748,19 +747,17 @@ pub fn run() {
 
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             {
-                let (shortcut_sender, shortcuts) =
-                    std::sync::mpsc::channel::<text_inserter::Shortcut>();
+                let (shortcut_sender, shortcuts) = std::sync::mpsc::channel();
+                CTRL_SPACE.set_sender(shortcut_sender);
                 let (monitor_wake, monitor_woken) = std::sync::mpsc::channel::<()>();
-                std::thread::spawn(move || {
-                    text_inserter::install_input_hooks(shortcut_sender, monitor_wake)
-                });
+                std::thread::spawn(move || text_inserter::install_input_hooks(monitor_wake));
 
                 // Handles each shortcut in the order the keys were pressed,
                 // sleeping until the hook thread sends one, so an idle app
                 // does no work here.
                 let shortcut_handle = app.handle().clone();
                 std::thread::spawn(move || {
-                    use text_inserter::Shortcut;
+                    use ctrl_space_shortcut::Shortcut;
                     for shortcut in shortcuts {
                         log_line!("shortcut", "{shortcut:?}");
                         match shortcut {
