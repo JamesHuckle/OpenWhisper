@@ -24,8 +24,9 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$(pwd)/target/desktop-release}"
 export VITE_OPENWHISPER_LOCAL_BUILD=1
 (cd apps/desktop && npm install && npm run tauri:build -- --bundles app)
 
-# Again, in case another agent installed while this one was building.
-"${keep_installed_work[@]}"
+# Again, in case another agent installed while this one was building, and
+# never while James is dictating.
+"${keep_installed_work[@]}" --before-replacing
 pkill -x openwhisper_desktop || true
 rm -rf "$installed_app"
 cp -R "$CARGO_TARGET_DIR/release/bundle/macos/OpenWhisper.app" "$installed_app"

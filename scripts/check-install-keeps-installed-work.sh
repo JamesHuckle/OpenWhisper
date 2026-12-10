@@ -14,11 +14,46 @@
 # warning. --abandon-installed-work skips the history check: only on James's
 # own words.
 #
-# Usage: check-install-keeps-installed-work.sh <installed app> [--abandon-installed-work]
+# --before-replacing (install-mac.sh, just before it quits the app) also waits
+# up to OPENWHISPER_IDLE_WAIT_SECONDS (120) for James to finish dictating: the
+# newest "setState" line in the app's log must end in "-> idle" while the app
+# runs. Still dictating after that: refused.
+#
+# Usage: check-install-keeps-installed-work.sh <installed app> [--abandon-installed-work] [--before-replacing]
 set -euo pipefail
 installed_app="$1"
-abandon="${2:-}"
+shift
+abandon=""
+before_replacing=""
+for argument in "$@"; do
+  case "$argument" in
+    --abandon-installed-work) abandon="$argument" ;;
+    --before-replacing) before_replacing=1 ;;
+    "") ;;
+    *) echo "unknown argument: $argument" >&2; exit 2 ;;
+  esac
+done
 cd "$(dirname "$0")/.."
+
+app_log="${OPENWHISPER_LOG:-$HOME/Library/Logs/com.openwhisper.app/openwhisper.log}"
+app_process="${OPENWHISPER_PROCESS:-openwhisper_desktop}"
+james_is_dictating() {
+  pgrep -xq "$app_process" || return 1
+  local newest
+  newest="$(grep -h 'setState' "$app_log" 2>/dev/null | tail -1)"
+  [ -n "$newest" ] && [[ "$newest" != *"-> idle"* ]]
+}
+if [ -n "$before_replacing" ]; then
+  waited=0
+  while james_is_dictating && [ "$waited" -lt "${OPENWHISPER_IDLE_WAIT_SECONDS:-120}" ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if james_is_dictating; then
+    echo "install refused: James is dictating ($(grep -h 'setState' "$app_log" | tail -1 | cut -c1-120)); install again once he is idle" >&2
+    exit 1
+  fi
+fi
 
 # Untracked app or protocol files would be built in but are not committed.
 # npm install may rewrite package-lock.json while building; that is not work.
