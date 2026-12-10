@@ -811,12 +811,16 @@ pub fn run() {
                 std::thread::spawn(move || {
                     use ctrl_space_shortcut::Shortcut;
                     for shortcut in shortcuts {
+                        // Sent with start events, so the page can log how long they took to reach it.
+                        let pressed_at_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |since| since.as_millis() as u64);
                         log_line!("shortcut", "{shortcut:?}");
                         match shortcut {
                             Shortcut::HoldStart => {
                                 text_inserter::track_foreground();
                                 reveal_window(&shortcut_handle, OverlayRevealIntent::Passive);
-                                let _ = shortcut_handle.emit("press-to-talk-start", ());
+                                let _ = shortcut_handle.emit("press-to-talk-start", pressed_at_ms);
                             }
                             Shortcut::HoldStop { .. } => {
                                 let _ = shortcut_handle.emit("press-to-talk-stop", ());
@@ -824,7 +828,7 @@ pub fn run() {
                             Shortcut::Toggle => {
                                 text_inserter::track_foreground();
                                 reveal_window(&shortcut_handle, OverlayRevealIntent::Passive);
-                                let _ = shortcut_handle.emit("toggle-recording", ());
+                                let _ = shortcut_handle.emit("toggle-recording", pressed_at_ms);
                             }
                         }
                     }

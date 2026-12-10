@@ -783,12 +783,15 @@ async function refreshForegroundApp() {
 // ---------------------------------------------------------------------------
 // Tray / global shortcuts: listen for recording events emitted by Rust
 // ---------------------------------------------------------------------------
-void listen("toggle-recording", () => {
-  logDebug("event toggle-recording");
+// The shortcut sends the time (ms since 1970) the app saw the key go down.
+const keyDelay = (pressedAtMs: number | null) =>
+  typeof pressedAtMs === "number" ? ` event_delay_ms=${Date.now() - pressedAtMs}` : "";
+void listen<number | null>("toggle-recording", (event) => {
+  logDebug(`event toggle-recording${keyDelay(event.payload)}`);
   return void dictation.toggleRecording();
 });
-void listen("press-to-talk-start", () => {
-  logDebug("event press-to-talk-start");
+void listen<number | null>("press-to-talk-start", (event) => {
+  logDebug(`event press-to-talk-start${keyDelay(event.payload)}`);
   return void dictation.pressToTalkStart();
 });
 void listen("press-to-talk-stop", () => {

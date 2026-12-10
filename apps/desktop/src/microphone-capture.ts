@@ -59,6 +59,12 @@ export const SLOW_CLOCK_SHARE = 0.9;
 // One recording's capture, from before its microphone opens until it is torn down.
 type Capture = {
   onAudio: (chunk: ArrayBuffer) => void;
+  /** performance.now() when the recording asked for the microphone. */
+  startedAtMs: number;
+  /** Bytes of 16-bit audio delivered so far. */
+  audioBytes: number;
+  /** Set once a chunk with any sound (a non-zero sample) arrived. */
+  heardSound?: boolean;
   /** Set once the microphone is open. */
   stream?: MediaStream;
   /** Set once the microphone's audio is being captured. */
@@ -109,6 +115,14 @@ function watchAudioClock(context: AudioContext, onSlow: (share: number) => void)
 }
 
 const percent = (share: number) => `${Math.round(share * 100)}%`;
+
+// A real microphone never gives exact zeros, so the first non-zero sample is
+// when sound started to flow. The browser fills the time before with zeros.
+function hasSound(chunk: ArrayBuffer): boolean {
+  const samples = new Int16Array(chunk);
+  for (let i = 0; i < samples.length; i++) if (samples[i] !== 0) return true;
+  return false;
+}
 
 export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): MicrophoneCapture {
   // Built once at the upload rate with the worklet loaded, then suspended
@@ -283,8 +297,24 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
 
   return {
     start(onAudio) {
-      currentCapture = { onAudio };
-      return startCapture(currentCapture);
+      // Logs when audio and then sound first arrive, from this call, so start-up delays are measured.
+      const capture: Capture = {
+        startedAtMs: performance.now(),
+        audioBytes: 0,
+        onAudio: (chunk) => {
+          const sinceStartMs = Math.round(performance.now() - capture.startedAtMs);
+          if (capture.audioBytes === 0) deps.log(`first audio chunk after_ms=${sinceStartMs}`);
+          if (!capture.heardSound && hasSound(chunk)) {
+            capture.heardSound = true;
+            const silentMs = Math.round((capture.audioBytes / 2 / PCM_SAMPLE_RATE) * 1000);
+            deps.log(`first sound after_ms=${sinceStartMs} silent_audio_before_ms=${silentMs}`);
+          }
+          capture.audioBytes += chunk.byteLength;
+          onAudio(chunk);
+        },
+      };
+      currentCapture = capture;
+      return startCapture(capture);
     },
     isActive: () => Boolean(currentCapture?.graph || currentCapture?.rebuilding),
     async stop() {
@@ -296,6 +326,9 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
         if (currentCapture !== capture) return;
       }
       await tearDown(capture);
+      const audioMs = Math.round((capture.audioBytes / 2 / PCM_SAMPLE_RATE) * 1000);
+      const wallMs = Math.round(performance.now() - capture.startedAtMs);
+      deps.log(`audio kept ms=${audioMs} of wall ms=${wallMs}`);
     },
     discard() {
       if (currentCapture) void tearDown(currentCapture);
