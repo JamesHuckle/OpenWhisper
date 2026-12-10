@@ -399,11 +399,10 @@ mod platform {
             }
             log_line!(
                 "microphone",
-                "capture {} ended gain_db={:.1} room_noise_dbfs={:.1} speech_ms={}",
+                "capture {} ended gain_db={:.1} room_noise_dbfs={:.1}",
                 self.capture_id,
                 self.gain.gain_db(),
-                room_noise.map_or(f32::NAN, |noise| 20.0 * noise.log10()),
-                self.gain.speech_blocks() * 10
+                room_noise.map_or(f32::NAN, |noise| 20.0 * noise.log10())
             );
             self.send(Vec::new());
         }
