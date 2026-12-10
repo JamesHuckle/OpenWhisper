@@ -52,6 +52,8 @@ objc2 = "0.6"
 # NSGeometry: the screen rectangles that place the pill (src/mac_overlay_positioner.rs).
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "objc2-core-foundation", "NSArray", "NSData"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace", "NSPasteboard", "NSPasteboardItem"] }
+# The microphone as an input-only CoreAudio stream (src/native_microphone.rs).
+cpal = "0.15"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["async-secret-service", "crypto-rust", "async-io"] }

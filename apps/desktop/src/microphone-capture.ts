@@ -2,6 +2,7 @@
 // through the PCM worklet (pcm-capture.worklet.ts) in one audio context,
 // built once and kept suspended between recordings. main.ts wires it to the
 // dictation flow, the level meter and the microphone menu.
+import { timeCapture, type CaptureTiming } from "./capture-timing";
 import type { AudioCapture } from "./dictation-controller";
 import { errorMessage } from "./error-message";
 import {
@@ -59,12 +60,7 @@ export const SLOW_CLOCK_SHARE = 0.9;
 // One recording's capture, from before its microphone opens until it is torn down.
 type Capture = {
   onAudio: (chunk: ArrayBuffer) => void;
-  /** performance.now() when the recording asked for the microphone. */
-  startedAtMs: number;
-  /** Bytes of 16-bit audio delivered so far. */
-  audioBytes: number;
-  /** Set once a chunk with any sound (a non-zero sample) arrived. */
-  heardSound?: boolean;
+  timing: CaptureTiming;
   /** Set once the microphone is open. */
   stream?: MediaStream;
   /** Set once the microphone's audio is being captured. */
@@ -114,36 +110,7 @@ function watchAudioClock(context: AudioContext, onSlow: (share: number) => void)
   return () => clearInterval(timer);
 }
 
-// A plain { audio: true } makes WebKit (the macOS app) open Apple's voice
-// processing, the echo cancelling meant for calls. On 10 Dec 2026 it took
-// 0.5-0.75 s to start, restarted the speaker (stalling the capture's audio
-// clock) and turned other sound down, so the first sound arrived 1.6-1.9 s
-// after Ctrl+Space. Dictation plays nothing, so there is no echo to cancel:
-// the Mac asks for the microphone's own sound. Windows keeps its default.
-const MAC_MICROPHONE_PROCESSING = {
-  echoCancellation: false,
-  noiseSuppression: false,
-  autoGainControl: false,
-};
-
-/** What to ask getUserMedia for: the picked microphone, or "default" for the system default. */
-export function microphoneConstraints(microphoneId: string): MediaStreamConstraints {
-  const device = microphoneId === "default" ? {} : { deviceId: { exact: microphoneId } };
-  if (/Mac/.test(navigator.userAgent ?? "")) {
-    return { audio: { ...MAC_MICROPHONE_PROCESSING, ...device } };
-  }
-  return { audio: microphoneId === "default" ? true : device };
-}
-
 const percent = (share: number) => `${Math.round(share * 100)}%`;
-
-// A real microphone never gives exact zeros, so the first non-zero sample is
-// when sound started to flow. The browser fills the time before with zeros.
-function hasSound(chunk: ArrayBuffer): boolean {
-  const samples = new Int16Array(chunk);
-  for (let i = 0; i < samples.length; i++) if (samples[i] !== 0) return true;
-  return false;
-}
 
 export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): MicrophoneCapture {
   // Built once at the upload rate with the worklet loaded, then suspended
@@ -158,14 +125,15 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
   async function openMicrophone(): Promise<MediaStream> {
     const selectedMicId = deps.selectedMicrophoneId();
     try {
-      return await navigator.mediaDevices.getUserMedia(microphoneConstraints(selectedMicId));
+      const audio = selectedMicId === "default" ? true : { deviceId: { exact: selectedMicId } };
+      return await navigator.mediaDevices.getUserMedia({ audio });
     } catch (error) {
       const name = error instanceof DOMException ? error.name : "";
       const deviceGone = name === "OverconstrainedError" || name === "NotFoundError";
       if (selectedMicId === "default" || !deviceGone) throw error;
       deps.log(`picked microphone unavailable (${name}); using the system default`);
       deps.onFellBackToDefaultMicrophone();
-      return navigator.mediaDevices.getUserMedia(microphoneConstraints("default"));
+      return navigator.mediaDevices.getUserMedia({ audio: true });
     }
   }
 
@@ -203,8 +171,6 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       return;
     }
     capture.stream = stream;
-    const settings = stream.getAudioTracks?.()[0]?.getSettings?.();
-    if (settings) deps.log(`microphone echoCancellation=${settings.echoCancellation} sampleRate=${settings.sampleRate}`);
     await connectGraph(capture, stream);
   }
 
@@ -248,7 +214,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
     processor.connect(silentGain);
     silentGain.connect(context.destination);
     capture.graph = { context, source, processor, silentGain, stopClockCheck: () => undefined };
-    if (capture.heardSound) checkAudioClock(capture);
+    if (capture.timing.heardSound()) checkAudioClock(capture);
   }
 
   // Starts the slow-clock check once sound flows. Until then the microphone
@@ -326,23 +292,10 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
 
   return {
     start(onAudio) {
-      // Logs when audio and then sound first arrive, from this call, so start-up delays are measured.
-      const capture: Capture = {
-        startedAtMs: performance.now(),
-        audioBytes: 0,
-        onAudio: (chunk) => {
-          const sinceStartMs = Math.round(performance.now() - capture.startedAtMs);
-          if (capture.audioBytes === 0) deps.log(`first audio chunk after_ms=${sinceStartMs}`);
-          if (!capture.heardSound && hasSound(chunk)) {
-            capture.heardSound = true;
-            checkAudioClock(capture);
-            const silentMs = Math.round((capture.audioBytes / 2 / PCM_SAMPLE_RATE) * 1000);
-            deps.log(`first sound after_ms=${sinceStartMs} silent_audio_before_ms=${silentMs}`);
-          }
-          capture.audioBytes += chunk.byteLength;
-          onAudio(chunk);
-        },
-      };
+      // The slow-clock check starts with the first sound (checkAudioClock).
+      let capture: Capture;
+      const timing = timeCapture(onAudio, deps.log, () => checkAudioClock(capture));
+      capture = { onAudio: timing.onAudio, timing };
       currentCapture = capture;
       return startCapture(capture);
     },
@@ -356,9 +309,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
         if (currentCapture !== capture) return;
       }
       await tearDown(capture);
-      const audioMs = Math.round((capture.audioBytes / 2 / PCM_SAMPLE_RATE) * 1000);
-      const wallMs = Math.round(performance.now() - capture.startedAtMs);
-      deps.log(`audio kept ms=${audioMs} of wall ms=${wallMs}`);
+      capture.timing.logKept();
     },
     discard() {
       if (currentCapture) void tearDown(currentCapture);

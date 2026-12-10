@@ -1,0 +1,105 @@
+// The macOS app's microphone capture: Rust opens the microphone natively
+// (src-tauri/src/native_microphone.rs) and streams 24 kHz PCM16 chunks here
+// over a channel, ending with an empty message. WebKit's own capture took
+// 1.2-1.9 s to give its first sound; this takes about 50 ms. It does the
+// same job for the dictation flow as microphone-capture.ts does on Windows.
+import { timeCapture, type CaptureTiming } from "./capture-timing";
+import type { AudioCapture } from "./dictation-controller";
+import { type MeterInput, pcmMeterInput } from "./meter";
+import type { Invoke } from "./recording-pipeline";
+
+export type NativeMicrophoneDeps = {
+  invoke: Invoke;
+  /** Makes the channel Rust sends the chunks on (Tauri's Channel). */
+  openChannel: (onMessage: (chunk: ArrayBuffer) => void) => unknown;
+  /** The picked microphone's name, or "default" for the system default. */
+  selectedMicrophoneId: () => string;
+  /** The picked microphone was gone, so the system default was opened and is now the choice. */
+  onFellBackToDefaultMicrophone: () => void;
+  log: (message: string) => void;
+};
+
+type NativeMicrophoneStarted = { device: string; fellBack: boolean; sampleRate: number };
+
+// How long a stop waits for the last chunks to arrive.
+const TAIL_WAIT_MS = 250;
+
+type Capture = {
+  id: number;
+  timing: CaptureTiming;
+  meter: ReturnType<typeof pcmMeterInput>;
+  /** Set once the microphone is open, until the capture is torn down. */
+  active: boolean;
+  /** Settles when Rust's end message arrives. */
+  ended: Promise<void>;
+};
+
+export function createNativeMicrophoneCapture(deps: NativeMicrophoneDeps) {
+  let nextId = 1;
+  // The latest capture, until it is torn down.
+  let current: Capture | null = null;
+
+  function close(capture: Capture, keepTail: boolean) {
+    return deps.invoke("native_microphone_stop", { captureId: capture.id, keepTail });
+  }
+
+  async function start(onAudio: (chunk: ArrayBuffer) => void) {
+    let markEnded = () => undefined as void;
+    const capture: Capture = {
+      id: nextId++,
+      timing: timeCapture(onAudio, deps.log),
+      meter: pcmMeterInput(),
+      active: false,
+      ended: new Promise((resolve) => {
+        markEnded = resolve;
+      }),
+    };
+    current = capture;
+    const channel = deps.openChannel((chunk) => {
+      if (chunk.byteLength === 0) return markEnded();
+      // Sound after a discard is dropped.
+      if (current !== capture) return;
+      capture.meter.push(chunk);
+      capture.timing.onAudio(chunk);
+    });
+    const started = (await deps.invoke("native_microphone_start", {
+      captureId: capture.id,
+      microphone: deps.selectedMicrophoneId(),
+      onAudio: channel,
+    })) as NativeMicrophoneStarted;
+    // Discarded while the microphone opened: close it now it is open.
+    if (current !== capture) {
+      await close(capture, false);
+      return;
+    }
+    if (started.fellBack) {
+      deps.log("picked microphone unavailable; using the system default");
+      deps.onFellBackToDefaultMicrophone();
+    }
+    deps.log(`native microphone ${started.device} rate=${started.sampleRate}`);
+    capture.active = true;
+  }
+
+  return {
+    start,
+    isActive: () => Boolean(current?.active),
+    async stop() {
+      const capture = current;
+      if (!capture?.active) return;
+      capture.active = false;
+      await close(capture, true);
+      await Promise.race([capture.ended, new Promise((resolve) => setTimeout(resolve, TAIL_WAIT_MS))]);
+      if (current === capture) current = null;
+      capture.timing.logKept();
+    },
+    discard() {
+      const capture = current;
+      if (!capture) return;
+      current = null;
+      // Still opening: start closes it once it is open.
+      if (capture.active) void close(capture, false).catch(() => undefined);
+      capture.active = false;
+    },
+    meterInput: (): MeterInput | null => (current?.active ? current.meter : null),
+  } satisfies AudioCapture & { meterInput: () => MeterInput | null };
+}

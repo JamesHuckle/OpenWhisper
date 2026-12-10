@@ -1,5 +1,7 @@
 #[cfg(target_os = "windows")]
 mod overlay_positioner;
+// The macOS microphone, opened natively rather than through WebKit.
+mod native_microphone;
 // macOS: the pill's place above the Dock or taskbar (mac_overlay_positioner.rs).
 #[cfg(target_os = "macos")]
 mod mac_overlay_positioner;
@@ -872,7 +874,10 @@ pub fn run() {
             copy_to_clipboard,
             type_to_target,
             insert_final_text,
-            overlay_apply_layout
+            overlay_apply_layout,
+            native_microphone::native_microphone_start,
+            native_microphone::native_microphone_stop,
+            native_microphone::native_microphone_list
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

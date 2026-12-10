@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { METER_SLICES, SILENT_THRESHOLD, sampleRange, startMeter } from "./meter";
+import { METER_SLICES, SILENT_THRESHOLD, analyserMeterInput, pcmMeterInput, sampleRange, startMeter } from "./meter";
 
 // A fake analyser with the browser's default 2048-sample window. Each frame
 // fills it from `frame`: the bars must read only the oldest 1024 samples and
@@ -59,7 +59,7 @@ function start(recording = () => true) {
   const fake = fakeSource();
   const drawn: number[][] = [];
   const silent: boolean[] = [];
-  const stop = startMeter(fake.source as unknown as AudioNode, {
+  const stop = startMeter(analyserMeterInput(fake.source as unknown as AudioNode), {
     draw: (history) => drawn.push([...history]),
     isRecording: recording,
     setSilent: (value) => silent.push(value),
@@ -156,5 +156,18 @@ describe("recording meter", () => {
 
     expect(() => meter.stop()).not.toThrow();
     expect(frames.size).toBe(0);
+  });
+
+  it("reads the macOS microphone's newest samples from its PCM chunks", () => {
+    const input = pcmMeterInput();
+    const samples = new Uint8Array(2048);
+
+    input.read(samples);
+    expect(sampleRange(samples)).toBe(0);
+
+    input.push(Int16Array.from([0, 32767, -32768, 256]).buffer);
+    input.read(samples);
+    expect([...samples.slice(-4)]).toEqual([128, 255, 0, 129]);
+    expect(samples[0]).toBe(128);
   });
 });
