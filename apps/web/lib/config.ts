@@ -13,7 +13,7 @@ export const OPENPROOF_MAC_DOWNLOAD_URL = "https://github.com/JamesHuckle/OpenPr
  * Whether each app's Mac download is linked. Turn one on only after its URL answers HTTP 200
  * with a real file (`npm run check-downloads`); until then the site says "Mac coming soon".
  */
-export const MAC_DOWNLOAD_LIVE = { openwhisper: false, openproof: false };
+export const MAC_DOWNLOAD_LIVE = { openwhisper: true, openproof: false };
 
 export const GITHUB_URL = `https://github.com/${GITHUB_REPO}`;
 

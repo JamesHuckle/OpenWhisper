@@ -46,11 +46,14 @@ const GITHUB_LINK = normalize(
   'class="inline-flex items-center gap-2 rounded-xl border border-border px-6 py-4 text-sm font-medium text-text-muted transition-colors hover:border-text-muted hover:text-text"',
 );
 
+const WINDOWS = [config.WINDOWS_DOWNLOAD_URL, "Download for Windows"];
+const MAC = [config.MAC_DOWNLOAD_URL, "Download for Mac"];
+
 for (const [name, component, row, label, otherLabel] of [
   ["hero", Hero, HERO_DOWNLOAD_ROW, "View on GitHub", "Star on GitHub"],
   ["bottom section", CTASection, DOWNLOAD_ROW, "Star on GitHub", "View on GitHub"],
 ]) {
-  test(`the ${name}'s download row offers Windows, Android and "${label}"`, () => {
+  test(`the ${name}'s download row offers Windows, Mac (once live), Android and "${label}"`, () => {
     const html = render(component);
     assert.equal(occurrences(html, `<div ${row}>`), 1);
     const inRow = between(html, `<div ${row}>`, "</div>");
@@ -59,14 +62,16 @@ for (const [name, component, row, label, otherLabel] of [
     assert.deepEqual(
       links.map((a) => [a.match(/href="([^"]*)"/)[1], a.replace(/<[^>]*>/g, "").trim()]),
       [
-        [config.WINDOWS_DOWNLOAD_URL, "Download for Windows"],
+        // Mac visitors see the second Windows and Mac pair, the others the first (mac-download.test.mjs).
+        ...(config.MAC_DOWNLOAD_LIVE.openwhisper ? [WINDOWS, MAC, WINDOWS, MAC] : [WINDOWS]),
         [config.ANDROID_DOWNLOAD_URL, "Download for Android"],
         [config.GITHUB_URL, label],
       ],
     );
-    assert.match(links[2], /target="_blank" rel="noopener noreferrer"/);
-    assert.ok(links[2].includes(GITHUB_LINK));
-    assert.match(links[2], /<svg class="h-5 w-5"/);
+    const github = links.at(-1);
+    assert.match(github, /target="_blank" rel="noopener noreferrer"/);
+    assert.ok(github.includes(GITHUB_LINK));
+    assert.match(github, /<svg class="h-5 w-5"/);
     assert.doesNotMatch(html, new RegExp(otherLabel));
   });
 }
