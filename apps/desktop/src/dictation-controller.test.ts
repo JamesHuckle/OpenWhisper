@@ -2056,6 +2056,21 @@ describe("dictation controller", () => {
     expect(bytesSent(saved)).toEqual(Array(50).fill(4));
   });
 
+  it("leaves the next recording alone when a cancelled recording's stuck stop fails late", async () => {
+    const { app, mic, dictation, failures } = setup();
+    await startRecording(dictation);
+    mic.holdStop();
+    void dictation.stopRecording();
+    await settle();
+    await dictation.cancelTranscription();
+    await startRecording(dictation);
+    mic.failStop(new Error("Microphone stop failed"));
+    await settle();
+    await dictation.stopRecording();
+    expect(failures).toEqual([]);
+    expect(app.named("worker_finalize_session_audio")).toHaveLength(1);
+  });
+
   it("opens the next recording after cancelling a hold released while the microphone opened, whose stop never ends", async () => {
     const { app, mic, dictation } = setup();
     const micOpens = mic.holdNextStart();
