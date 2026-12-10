@@ -207,6 +207,12 @@ app.innerHTML = `
         ${transcriptionModelOptionsHtml()}
       </select>
       <div id="menu-model-hint" class="menu-prompt-hint"></div>
+      <div class="menu-section">Spoken language</div>
+      <select id="menu-language-select" class="menu-select" aria-label="Spoken language">
+        <option value="">Detect automatically</option>
+        <option value="en">English</option>
+      </select>
+      <div class="menu-prompt-hint">English hears speech over background noise more often than detecting the language.</div>
       <div class="menu-divider"></div>
       <div class="menu-section">OpenAI API Key</div>
       <div class="menu-item" id="menu-key-status">Not configured</div>

@@ -15,6 +15,8 @@ export type AppSettings = {
   openaiApiKeyPreview: string | null;
   transcriptionModel: TranscriptionModel;
   transcriptionPrompt: string;
+  /** The spoken language sent with each recording ("en"), or "" to detect it. */
+  transcriptionLanguage: string;
   refineEnabled: boolean;
   refinePrompt: string;
   showIdlePill: boolean;
@@ -57,6 +59,7 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
   const menuRefinePromptInput = control<HTMLTextAreaElement>("menu-refine-prompt-input");
   const menuShowIdlePillToggle = control<HTMLInputElement>("menu-show-idle-pill-toggle");
   const menuHoldToTalkToggle = control<HTMLInputElement>("menu-hold-to-talk-toggle");
+  const menuLanguageSelect = control<HTMLSelectElement>("menu-language-select");
   // Only in the macOS app.
   const menuMicrophoneReadySelect = document.getElementById(
     "menu-microphone-ready-select",
@@ -118,6 +121,7 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
     menuKeyStatus.textContent = settings.hasOpenaiApiKey ? configuredLabel : "Not configured";
     menuKeyStatus.className = `menu-item ${settings.hasOpenaiApiKey ? "key-ok" : "key-missing"}`;
     menuModelSelect.value = settings.transcriptionModel;
+    menuLanguageSelect.value = settings.transcriptionLanguage;
     menuShowIdlePillToggle.checked = settings.showIdlePill;
     menuHoldToTalkToggle.checked = settings.holdToTalk;
     if (menuMicrophoneReadySelect) menuMicrophoneReadySelect.value = settings.microphoneReady;
@@ -182,7 +186,7 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
       const settings = await invoke<AppSettings>("app_get_settings");
       applySettingsUi(settings);
     } catch {
-      applySettingsUi({ hasOpenaiApiKey: false, openaiApiKeyPreview: null, transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL, transcriptionPrompt: "", refineEnabled: true, refinePrompt: "", showIdlePill: true, holdToTalk: true, microphoneReady: "twoMinutes" });
+      applySettingsUi({ hasOpenaiApiKey: false, openaiApiKeyPreview: null, transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL, transcriptionPrompt: "", transcriptionLanguage: "", refineEnabled: true, refinePrompt: "", showIdlePill: true, holdToTalk: true, microphoneReady: "twoMinutes" });
       // Those are placeholders, so a recording asks the app again.
       appSettings = null;
     }
@@ -207,6 +211,14 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
     saveSettings({ holdToTalk: menuHoldToTalkToggle.checked }, {
       busy: "holdToTalk",
       done: (updated) => (updated.holdToTalk ? "Hold to talk enabled" : "Press to start and stop enabled"),
+      onError: loadSettings,
+    }),
+  );
+
+  menuLanguageSelect.addEventListener("change", () =>
+    saveSettings({ transcriptionLanguage: menuLanguageSelect.value }, {
+      busy: "transcriptionLanguage",
+      done: (updated) => (updated.transcriptionLanguage ? "Spoken language: English" : "Spoken language detected automatically"),
       onError: loadSettings,
     }),
   );

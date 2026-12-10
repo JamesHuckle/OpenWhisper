@@ -190,6 +190,8 @@ pub struct HttpApi {
     client: Client,
     base_url: String,
     api_key: String,
+    /// Sent with each transcription when not empty (AppSettings).
+    language: String,
 }
 
 impl HttpApi {
@@ -198,7 +200,14 @@ impl HttpApi {
             client,
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key: api_key.trim().to_string(),
+            language: String::new(),
         }
+    }
+
+    /// Transcribes as `language` ("en"), or detects it when empty.
+    pub fn with_language(mut self, language: &str) -> Self {
+        self.language = language.to_string();
+        self
     }
 
     fn key(&self) -> Result<&str, ApiError> {
@@ -235,6 +244,9 @@ impl HttpApi {
             .part("file", file);
         if !prompt.is_empty() {
             form = form.text("prompt", prompt.to_string());
+        }
+        if !self.language.is_empty() {
+            form = form.text("language", self.language.clone());
         }
         let response = self
             .client

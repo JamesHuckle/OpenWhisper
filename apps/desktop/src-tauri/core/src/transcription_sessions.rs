@@ -88,6 +88,8 @@ pub type EventSink = Arc<dyn Fn(Value) + Send + Sync>;
 struct Session {
     id: String,
     prompt: String,
+    /// AppSettings::transcription_language.
+    language: String,
     refine_enabled: bool,
     refine_prompt: String,
     api_key: String,
@@ -247,7 +249,8 @@ impl Sessions {
 
     fn transcriber_for(&self, session: &Session) -> Transcriber<HttpApi> {
         Transcriber::new(
-            HttpApi::new(self.client.clone(), &self.base_url, &session.api_key),
+            HttpApi::new(self.client.clone(), &self.base_url, &session.api_key)
+                .with_language(&session.language),
             &session.model,
             self.polish.clone(),
         )
@@ -296,9 +299,10 @@ impl Sessions {
         log_line!(
             "transcriber",
             "start_session model={chosen} live_audio={} \
-             transcription_prompt_chars={} refine_enabled={} refine_prompt_chars={}",
+             transcription_prompt_chars={} language={:?} refine_enabled={} refine_prompt_chars={}",
             live_audio.is_some(),
             settings.transcription_prompt.chars().count(),
+            settings.transcription_language,
             settings.refine_enabled,
             settings.refine_prompt.chars().count()
         );
@@ -306,6 +310,7 @@ impl Sessions {
         let session = Session {
             id: Uuid::new_v4().to_string(),
             prompt: settings.transcription_prompt,
+            language: settings.transcription_language,
             refine_enabled: settings.refine_enabled,
             refine_prompt: settings.refine_prompt,
             // Trimmed where it is sent (HttpApi::new, RealtimeStream::connect).
@@ -1033,6 +1038,37 @@ mod tests {
         // Each ends with its no-audio error alone: no text reaches the window.
         assert_eq!(h.events(), vec![("error".into(), no_audio, true); 3]);
         assert!(server.received().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_chosen_language_is_sent_with_the_glossary_and_auto_sends_none() {
+        let server =
+            TestServer::start(vec![Reply::transcript("One."), Reply::transcript("Two.")]).await;
+        let h = harness(&server.base_url);
+        for language in ["en", ""] {
+            let id = h
+                .sessions
+                .start(
+                    AppSettings {
+                        openai_api_key: "sk-test".into(),
+                        transcription_model: "gpt-transcribe".into(),
+                        transcription_prompt: PROMPT.into(),
+                        transcription_language: language.into(),
+                        refine_enabled: false,
+                        ..AppSettings::default()
+                    },
+                    None,
+                )
+                .await
+                .unwrap()
+                .session_id;
+            h.finalize_saved(&id, h.wav(1.0, 6_000)).await;
+        }
+        let sent = server.received();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].field("language").as_deref(), Some("en"));
+        assert_eq!(sent[0].field("prompt").as_deref(), Some(PROMPT));
+        assert_eq!(sent[1].field("language"), None);
     }
 
     #[tokio::test]
