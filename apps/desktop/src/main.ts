@@ -16,7 +16,7 @@ import {
   isOverlayVisible,
 } from "./overlay-layout";
 import { REFINE_MODEL, transcriptionModelOptionsHtml } from "./models";
-import { createMicrophoneCapture } from "./microphone-capture";
+import { createMicrophoneCapture, microphoneConstraints } from "./microphone-capture";
 import {
   createDictationController,
   type WidgetState,
@@ -452,7 +452,7 @@ async function refreshMicDevices() {
   // Names stay hidden until the microphone is allowed; opening one asks for that.
   if (microphones.some((d) => !d.label)) {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia(microphoneConstraints("default"));
       stream.getTracks().forEach((t) => t.stop());
     } catch {
       // permission denied — unnamed microphones are numbered

@@ -114,6 +114,27 @@ function watchAudioClock(context: AudioContext, onSlow: (share: number) => void)
   return () => clearInterval(timer);
 }
 
+// A plain { audio: true } makes WebKit (the macOS app) open Apple's voice
+// processing, the echo cancelling meant for calls. On 10 Dec 2026 it took
+// 0.5-0.75 s to start, restarted the speaker (stalling the capture's audio
+// clock) and turned other sound down, so the first sound arrived 1.6-1.9 s
+// after Ctrl+Space. Dictation plays nothing, so there is no echo to cancel:
+// the Mac asks for the microphone's own sound. Windows keeps its default.
+const MAC_MICROPHONE_PROCESSING = {
+  echoCancellation: false,
+  noiseSuppression: false,
+  autoGainControl: false,
+};
+
+/** What to ask getUserMedia for: the picked microphone, or "default" for the system default. */
+export function microphoneConstraints(microphoneId: string): MediaStreamConstraints {
+  const device = microphoneId === "default" ? {} : { deviceId: { exact: microphoneId } };
+  if (/Mac/.test(navigator.userAgent ?? "")) {
+    return { audio: { ...MAC_MICROPHONE_PROCESSING, ...device } };
+  }
+  return { audio: microphoneId === "default" ? true : device };
+}
+
 const percent = (share: number) => `${Math.round(share * 100)}%`;
 
 // A real microphone never gives exact zeros, so the first non-zero sample is
@@ -136,18 +157,15 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
   // unplugged) falls back to the Windows default, which becomes the choice.
   async function openMicrophone(): Promise<MediaStream> {
     const selectedMicId = deps.selectedMicrophoneId();
-    const constraints: MediaStreamConstraints = {
-      audio: selectedMicId === "default" ? true : { deviceId: { exact: selectedMicId } },
-    };
     try {
-      return await navigator.mediaDevices.getUserMedia(constraints);
+      return await navigator.mediaDevices.getUserMedia(microphoneConstraints(selectedMicId));
     } catch (error) {
       const name = error instanceof DOMException ? error.name : "";
       const deviceGone = name === "OverconstrainedError" || name === "NotFoundError";
       if (selectedMicId === "default" || !deviceGone) throw error;
       deps.log(`picked microphone unavailable (${name}); using the system default`);
       deps.onFellBackToDefaultMicrophone();
-      return navigator.mediaDevices.getUserMedia({ audio: true });
+      return navigator.mediaDevices.getUserMedia(microphoneConstraints("default"));
     }
   }
 
@@ -185,6 +203,8 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       return;
     }
     capture.stream = stream;
+    const settings = stream.getAudioTracks?.()[0]?.getSettings?.();
+    if (settings) deps.log(`microphone echoCancellation=${settings.echoCancellation} sampleRate=${settings.sampleRate}`);
     await connectGraph(capture, stream);
   }
 

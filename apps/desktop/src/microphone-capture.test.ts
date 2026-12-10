@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CLOCK_CHECK_INTERVAL_MS,
   createMicrophoneCapture,
+  microphoneConstraints,
 } from "./microphone-capture";
 import { PCM_FLUSH_REQUEST, PCM_FLUSHED, PCM_SAMPLE_RATE } from "./pcm-capture";
 
@@ -385,6 +386,27 @@ describe("microphone capture", () => {
     expect(contexts).toHaveLength(2);
     expect(contexts[1].state).toBe("running");
     expect(capture.isActive()).toBe(true);
+  });
+
+  describe("microphone request", () => {
+    const macUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+    const windowsUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+
+    it("asks the Mac for the microphone's own sound, with no call echo cancelling", () => {
+      // Bug: on 10 Dec 2026 WebKit's echo cancelling held up the first sound for 1.6-1.9 s.
+      vi.stubGlobal("navigator", { userAgent: macUserAgent });
+      const raw = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+
+      expect(microphoneConstraints("default")).toEqual({ audio: raw });
+      expect(microphoneConstraints("usb-mic")).toEqual({ audio: { ...raw, deviceId: { exact: "usb-mic" } } });
+    });
+
+    it("leaves Windows' request as it was", () => {
+      vi.stubGlobal("navigator", { userAgent: windowsUserAgent });
+
+      expect(microphoneConstraints("default")).toEqual({ audio: true });
+      expect(microphoneConstraints("usb-mic")).toEqual({ audio: { deviceId: { exact: "usb-mic" } } });
+    });
   });
 
   describe("audio clock check", () => {
