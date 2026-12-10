@@ -92,10 +92,17 @@ export type WindowLayout = {
   width: number;
   height: number;
   visible: boolean;
+  // macOS: the pill may take the keyboard (its menu is open, or "Show Pill").
+  canTakeKeyboard?: boolean;
 };
 
 function sameWindowLayout(a: WindowLayout, b: WindowLayout): boolean {
-  return a.width === b.width && a.height === b.height && a.visible === b.visible;
+  return (
+    a.width === b.width &&
+    a.height === b.height &&
+    a.visible === b.visible &&
+    a.canTakeKeyboard === b.canTakeKeyboard
+  );
 }
 
 /**

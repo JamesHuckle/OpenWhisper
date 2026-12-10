@@ -271,6 +271,7 @@ const windowLayoutQueue = createWindowLayoutQueue((layout) =>
     width: layout.width,
     height: layout.height,
     visible: layout.visible,
+    canTakeKeyboard: layout.canTakeKeyboard ?? false,
   }),
 );
 
@@ -464,7 +465,8 @@ async function applyOverlayLayout(force = false) {
     manualReveal: manualOverlayReveal,
     noticeShowing: noticeWidth > 0 || toastHeight > 0,
   });
-  await windowLayoutQueue.apply({ ...layout, visible }, force);
+  const canTakeKeyboard = menuOpen || manualOverlayReveal;
+  await windowLayoutQueue.apply({ ...layout, visible, canTakeKeyboard }, force);
 }
 
 // ---------------------------------------------------------------------------

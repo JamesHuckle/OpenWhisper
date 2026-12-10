@@ -10,6 +10,11 @@
 //! Live typing of partial text is not done on macOS yet: `type_live` reports
 //! `Unsupported`, so the whole transcript is pasted once, at the end.
 //!
+//! A second, listen-only tap sees the cursor move and wakes the pill's
+//! follower when it enters another screen (`follow_cursor_screen` in
+//! `lib.rs`), as Windows' mouse hook does. It can only watch, so a mouse move
+//! never waits on OpenWhisper.
+//!
 //! macOS asks once for Accessibility access (System Settings > Privacy &
 //! Security > Accessibility > OpenWhisper): until then Ctrl+Space does
 //! nothing and the text is left on the clipboard.
@@ -22,13 +27,14 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSData};
 use openwhisper_core::ctrl_space_shortcut::CTRL_SPACE;
+use openwhisper_core::overlay_geometry::cursor_entered_new_monitor;
 use openwhisper_core::paste_target::{self, Blocked, FinalWrite, Observation, WriteOutcome};
 use openwhisper_core::sync::lock;
 use openwhisper_core::log_line;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicIsize, AtomicPtr, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// The target reads the clipboard when it handles Cmd+V, a moment later.
@@ -43,16 +49,27 @@ type CFMachPortRef = *mut c_void;
 type CFRunLoopSourceRef = *mut c_void;
 type CFRunLoopRef = *mut c_void;
 type CFStringRef = *const c_void;
+#[repr(C)]
+struct CGPoint {
+    x: f64,
+    y: f64,
+}
 type CGEventTapCallBack =
     extern "C" fn(proxy: *mut c_void, kind: u32, event: CGEventRef, info: *mut c_void) -> CGEventRef;
 
 const SESSION_EVENT_TAP: u32 = 1;
 const HEAD_INSERT_EVENT_TAP: u32 = 0;
 const TAP_OPTION_DEFAULT: u32 = 0;
+const TAP_OPTION_LISTEN_ONLY: u32 = 1;
 const HID_EVENT_TAP: u32 = 0;
 const EVENT_KEY_DOWN: u32 = 10;
 const EVENT_KEY_UP: u32 = 11;
 const EVENT_FLAGS_CHANGED: u32 = 12;
+// IOLLEvent.h: NX_MOUSEMOVED and the left, right and other mouse drags.
+const EVENT_MOUSE_MOVED: u32 = 5;
+const EVENT_LEFT_MOUSE_DRAGGED: u32 = 6;
+const EVENT_RIGHT_MOUSE_DRAGGED: u32 = 7;
+const EVENT_OTHER_MOUSE_DRAGGED: u32 = 27;
 const EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
 const EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 const FIELD_KEYCODE: u32 = 9;
@@ -77,6 +94,8 @@ extern "C" {
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
     fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     fn CGEventGetFlags(event: CGEventRef) -> u64;
+    fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
+    fn CGGetDisplaysWithPoint(point: CGPoint, max: u32, displays: *mut u32, count: *mut u32) -> i32;
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> CGEventRef;
     fn CGEventSetFlags(event: CGEventRef, flags: u64);
     fn CGEventPost(tap: u32, event: CGEventRef);
@@ -110,6 +129,11 @@ extern "C" {
 // ----- State -----
 
 static TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static MOUSE_TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+/// Woken when the cursor enters another screen (the pill's follower).
+static MONITOR_WAKE: OnceLock<Sender<()>> = OnceLock::new();
+/// The display the cursor was last on (0: none yet, or between displays).
+static LAST_CURSOR_MONITOR: AtomicIsize = AtomicIsize::new(0);
 /// The last frontmost app that is not OpenWhisper, as a process id (0: none).
 static TRACKED_PID: AtomicI32 = AtomicI32::new(0);
 /// The app locked for the current recording.
@@ -313,11 +337,7 @@ extern "C" fn tap_callback(
     event: CGEventRef,
     _info: *mut c_void,
 ) -> CGEventRef {
-    if kind == EVENT_TAP_DISABLED_BY_TIMEOUT || kind == EVENT_TAP_DISABLED_BY_USER_INPUT {
-        let tap = TAP.load(Ordering::Relaxed);
-        if !tap.is_null() {
-            unsafe { CGEventTapEnable(tap, true) };
-        }
+    if reenable_if_disabled(&TAP, kind, "Ctrl+Space") {
         return event;
     }
     // Our own Cmd+V is not the user's input.
@@ -341,13 +361,76 @@ extern "C" fn tap_callback(
     event
 }
 
+/// Turns a tap macOS switched off back on; true when `kind` said it was off.
+fn reenable_if_disabled(tap: &AtomicPtr<c_void>, kind: u32, name: &str) -> bool {
+    if kind != EVENT_TAP_DISABLED_BY_TIMEOUT && kind != EVENT_TAP_DISABLED_BY_USER_INPUT {
+        return false;
+    }
+    log_line!("shortcut", "{name} tap disabled by macOS (kind={kind:#x}): turning it back on");
+    let tap = tap.load(Ordering::Relaxed);
+    if !tap.is_null() {
+        unsafe { CGEventTapEnable(tap, true) };
+    }
+    true
+}
+
+/// Sees every cursor move: finds its display and wakes the pill's follower
+/// only when that changes, so it stays cheap. Listen-only: never delays or
+/// changes the event.
+extern "C" fn mouse_tap_callback(
+    _proxy: *mut c_void,
+    kind: u32,
+    event: CGEventRef,
+    _info: *mut c_void,
+) -> CGEventRef {
+    if reenable_if_disabled(&MOUSE_TAP, kind, "cursor") {
+        return event;
+    }
+    let (mut display, mut count) = (0u32, 0u32);
+    unsafe { CGGetDisplaysWithPoint(CGEventGetLocation(event), 1, &mut display, &mut count) };
+    let monitor = if count > 0 { display as isize } else { 0 };
+    if cursor_entered_new_monitor(&LAST_CURSOR_MONITOR, monitor) {
+        if let Some(wake) = MONITOR_WAKE.get() {
+            let _ = wake.send(());
+        }
+    }
+    event
+}
+
+/// Adds the listen-only cursor tap to the current thread's run loop. Without
+/// it the follower still checks every 5 s.
+unsafe fn install_cursor_tap() {
+    let mask = (1u64 << EVENT_MOUSE_MOVED)
+        | (1u64 << EVENT_LEFT_MOUSE_DRAGGED)
+        | (1u64 << EVENT_RIGHT_MOUSE_DRAGGED)
+        | (1u64 << EVENT_OTHER_MOUSE_DRAGGED);
+    let tap = CGEventTapCreate(
+        SESSION_EVENT_TAP,
+        HEAD_INSERT_EVENT_TAP,
+        TAP_OPTION_LISTEN_ONLY,
+        mask,
+        mouse_tap_callback,
+        std::ptr::null_mut(),
+    );
+    if tap.is_null() {
+        log_line!("shortcut", "cursor tap refused: the pill checks the cursor's screen every 5 s");
+        return;
+    }
+    MOUSE_TAP.store(tap, Ordering::Relaxed);
+    let source = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
+    CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
+    CGEventTapEnable(tap, true);
+    log_line!("shortcut", "cursor event tap running");
+}
+
 /// How often the tap is tried again while macOS has not allowed it yet.
 const TAP_RETRY: Duration = Duration::from_secs(2);
 
 /// Installs the event tap and runs its run loop. Ctrl and Space go to
-/// `CTRL_SPACE`. `_monitor_wake` is for Windows' pill follower. Blocks
-/// forever: call it from a dedicated thread.
-pub fn install_input_hooks(_monitor_wake: Sender<()>) {
+/// `CTRL_SPACE`; `monitor_wake` is signalled whenever the cursor enters
+/// another screen. Blocks forever: call it from a dedicated thread.
+pub fn install_input_hooks(monitor_wake: Sender<()>) {
+    let _ = MONITOR_WAKE.set(monitor_wake);
     // Shows macOS's Accessibility prompt the first time.
     if !unsafe { CGRequestPostEventAccess() } {
         log_line!(
@@ -393,6 +476,7 @@ pub fn install_input_hooks(_monitor_wake: Sender<()>) {
         CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
         CGEventTapEnable(tap, true);
         log_line!("shortcut", "Ctrl+Space event tap running");
+        install_cursor_tap();
         CFRunLoopRun();
     }
 }

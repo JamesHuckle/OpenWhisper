@@ -236,6 +236,24 @@ with the write rules in `paste_target.rs`:
 Not built yet: writing through UI Automation `ValuePattern` / `TextPattern`
 and app-specific adapters.
 
+## The pill on macOS
+
+As on Windows, the pill is above every other window and follows the cursor
+to the screen it is on (`mac_overlay_positioner.rs`, `follow_cursor_screen`
+in `lib.rs`):
+
+- Its window is at the screen-saver level (1000), above the Dock, the menu
+  bar and other apps' floating windows, on every Space and over full-screen
+  apps (collection behaviour CanJoinAllSpaces, Stationary, IgnoresCycle and
+  FullScreenAuxiliary). It is brought to the front of that level each time
+  it is shown or its layout is committed while visible.
+- A second, listen-only event tap in `mac_text_inserter.rs` sees cursor
+  moves and wakes the follower only when the cursor enters another screen.
+  The follower then needs the cursor on that screen for two checks 100 ms
+  apart and moves the pill there, at the bottom centre above the Dock;
+  otherwise it checks once every 5 s for display changes. A pill hidden on
+  purpose moves but stays hidden.
+
 ## Build milestones
 
 ### Milestone 1: Core MVP
