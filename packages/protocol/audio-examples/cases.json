@@ -45,6 +45,68 @@
       "about": "An empty transcript is handled on its own"
     }
   ],
+  "glossary_entries": [
+    {
+      "text": "Zoon.",
+      "prompt": "Glossary:\nZoon\nZoon Robotics\nEuphoric",
+      "expected": true,
+      "about": "One glossary entry alone"
+    },
+    {
+      "text": "Euphoric, Zoon.",
+      "prompt": "Glossary:\nZoon\nZoon Robotics\nEuphoric",
+      "expected": true,
+      "about": "Glossary entries in another order"
+    },
+    {
+      "text": "Euphoric Zoon Robotics",
+      "prompt": "Glossary:\nZoon\nZoon Robotics\nEuphoric",
+      "expected": true,
+      "about": "Entries run together, one of two words"
+    },
+    {
+      "text": "Zoon Robotics, Zoon Robotics.",
+      "prompt": "Glossary:\nZoon\nZoon Robotics\nEuphoric",
+      "expected": true,
+      "about": "An entry said back twice"
+    },
+    {
+      "text": "Robotics.",
+      "prompt": "Glossary:\nZoon\nZoon Robotics\nEuphoric",
+      "expected": false,
+      "about": "Part of an entry is not an entry"
+    },
+    {
+      "text": "Send it to Zoon Robotics.",
+      "prompt": "Glossary:\nZoon\nZoon Robotics\nEuphoric",
+      "expected": false,
+      "about": "Speech that names a glossary entry"
+    },
+    {
+      "text": "Let me look at the README.",
+      "prompt": "I was editing @README.md and checking @package.json in my IDE. Let me also look at @tsconfig.json and the @src directory.",
+      "expected": false,
+      "about": "Speech using words from a sentence prompt"
+    },
+    {
+      "text": "Let me also look at @tsconfig.json and the @src directory.",
+      "prompt": "I was editing @README.md and checking @package.json in my IDE. Let me also look at @tsconfig.json and the @src directory.",
+      "expected": true,
+      "about": "A whole sentence of the prompt said back"
+    },
+    {
+      "text": "Zoon.",
+      "prompt": "",
+      "expected": false,
+      "about": "No glossary was sent"
+    },
+    {
+      "text": "",
+      "prompt": "Glossary:\nZoon\nZoon Robotics\nEuphoric",
+      "expected": false,
+      "about": "An empty transcript is handled on its own"
+    }
+  ],
   "long_recording_parts": [
     {
       "about": "Every part holds speech; each prompt quotes the part before it",

@@ -34,7 +34,12 @@ sends a recording to OpenAI. The desktop builds it into the app
   is at least this share of the prompt's length, is treated as no speech.
   The desktop compares the whole transcript with the user's vocabulary
   prompt; Android, which sends only the previous part's text as a prompt,
-  compares each part with that.
+  compares each part with that. The desktop also treats a transcript made
+  only of whole glossary entries, in any order, as no speech ("Zoon.",
+  "Euphoric, Zoon."): entries are the prompt split at commas, semicolons,
+  colons, new lines and sentence ends (examples: `glossary_entries` in
+  audio-examples/cases.json). A dictation that is only a glossary name is
+  dropped with them. Each dictation is still sent once.
 - `max_upload_bytes`: the largest file sent in one request. Longer PCM and
   WAV recordings are split into parts this size or smaller.
 - `no_audio_message`: what the user sees for any of the cases above, or for
