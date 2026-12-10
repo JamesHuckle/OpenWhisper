@@ -301,8 +301,30 @@ const microphoneCapture = createMicrophoneCapture({
     selectedMicId = "default";
     renderMicList();
   },
+  onSourceChanged() {
+    if (meterStop) startLevelMeter();
+  },
+  onAudioLost(keptShare) {
+    showToast(
+      `Only ${Math.round(keptShare * 100)}% of your sound is being recorded. Switch your speaker or headphones, then record again.`,
+      8000,
+    );
+  },
   log: logDebug,
 });
+
+function startLevelMeter() {
+  widget.dataset.silent = "true";
+  meterStop?.();
+  const source = microphoneCapture.source();
+  meterStop = source && startMeter(source, {
+    draw: drawMeter,
+    isRecording: () => dictation.state === "recording",
+    setSilent: (silent) => {
+      widget.dataset.silent = String(silent);
+    },
+  });
+}
 // Development builds can play test audio in place of the microphone (the
 // smoke hook below).
 const realtimeSmokeRun = import.meta.env.DEV
@@ -318,18 +340,7 @@ const dictation = createDictationController({
   showToast,
   showFailure,
   clearNotice: clearWidgetNotice,
-  startMeter() {
-    widget.dataset.silent = "true";
-    meterStop?.();
-    const source = microphoneCapture.source();
-    meterStop = source && startMeter(source, {
-      draw: drawMeter,
-      isRecording: () => dictation.state === "recording",
-      setSilent: (silent) => {
-        widget.dataset.silent = String(silent);
-      },
-    });
-  },
+  startMeter: startLevelMeter,
   stopMeter() {
     if (meterStop) {
       meterStop();

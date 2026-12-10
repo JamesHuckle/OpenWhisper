@@ -17,6 +17,10 @@ export type MicrophoneCaptureDeps = {
   selectedMicrophoneId: () => string;
   /** The picked microphone was gone, so the system default was opened and is now the choice. */
   onFellBackToDefaultMicrophone: () => void;
+  /** A running capture moved to a new audio context, so `source()` is a new node. */
+  onSourceChanged: () => void;
+  /** The audio clock still runs slow after a rebuild: only this share (0-1) of the sound is kept. */
+  onAudioLost: (keptShare: number) => void;
   log: (message: string) => void;
 };
 
@@ -40,23 +44,71 @@ const CAPTURE_CONTEXT_OPTIONS = {
   sinkId: { type: "none" },
 } as AudioContextOptions & { sinkId: { type: "none" } };
 
+// WebKit (the macOS app) ignores the "none" sink, so the context plays silence
+// into the default speaker and runs on that speaker's clock. Bluetooth
+// headphones switching between music and headset mode can leave that clock
+// running at about half speed, and the worklet then gets only part of the
+// microphone's audio: on 10 Dec 2026 every recording for 30 minutes kept
+// 44-48% of its sound, until the headphones disconnected. So while recording,
+// the capture compares the audio clock with real time over each half second,
+// and moves to a fresh context (a fresh speaker clock) once when it runs slow.
+export const CLOCK_CHECK_INTERVAL_MS = 250;
+const CLOCK_CHECK_WINDOW_TICKS = 2;
+export const SLOW_CLOCK_SHARE = 0.9;
+
 // One recording's capture, from before its microphone opens until it is torn down.
 type Capture = {
   onAudio: (chunk: ArrayBuffer) => void;
   /** Set once the microphone is open. */
   stream?: MediaStream;
   /** Set once the microphone's audio is being captured. */
-  graph?: {
-    context: AudioContext;
-    source: MediaStreamAudioSourceNode;
-    processor: AudioWorkletNode;
-    silentGain: GainNode;
-  };
+  graph?: CaptureGraph;
+  /** Set once this recording has moved to a fresh context after a slow clock. */
+  rebuiltAfterSlowClock?: boolean;
+  /** True while it moves to the fresh context, when it has no graph but still records. */
+  rebuilding?: boolean;
+};
+
+type CaptureGraph = {
+  context: AudioContext;
+  source: MediaStreamAudioSourceNode;
+  processor: AudioWorkletNode;
+  silentGain: GainNode;
+  /** Stops the audio clock check. */
+  stopClockCheck: () => void;
 };
 
 function closeMicrophone(stream: MediaStream | undefined) {
   stream?.getTracks().forEach((track) => track.stop());
 }
+
+function disconnectGraph(graph: CaptureGraph) {
+  graph.stopClockCheck();
+  graph.processor.port.onmessage = null;
+  graph.source.disconnect();
+  graph.processor.disconnect();
+  graph.silentGain.disconnect();
+}
+
+/**
+ * Calls `onSlow` with the share of real time the audio clock advanced over the
+ * last half second, when that share is below SLOW_CLOCK_SHARE. The first
+ * reading is taken one interval in, so the speaker's start-up is not counted.
+ */
+function watchAudioClock(context: AudioContext, onSlow: (share: number) => void): () => void {
+  const readings: { audioSeconds: number; wallMs: number }[] = [];
+  const timer = setInterval(() => {
+    readings.push({ audioSeconds: context.currentTime, wallMs: performance.now() });
+    if (readings.length <= CLOCK_CHECK_WINDOW_TICKS) return;
+    const first = readings.shift()!;
+    const last = readings[readings.length - 1];
+    const share = ((last.audioSeconds - first.audioSeconds) * 1000) / (last.wallMs - first.wallMs);
+    if (share < SLOW_CLOCK_SHARE) onSlow(share);
+  }, CLOCK_CHECK_INTERVAL_MS);
+  return () => clearInterval(timer);
+}
+
+const percent = (share: number) => `${Math.round(share * 100)}%`;
 
 export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): MicrophoneCapture {
   // Built once at the upload rate with the worklet loaded, then suspended
@@ -119,6 +171,11 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       return;
     }
     capture.stream = stream;
+    await connectGraph(capture, stream);
+  }
+
+  // Runs the open microphone through the worklet in the shared context.
+  async function connectGraph(capture: Capture, stream: MediaStream) {
     let context = await pcmCaptureContext();
     if (context.state === "closed") {
       pcmContextReady = null;
@@ -156,7 +213,43 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
     source.connect(processor);
     processor.connect(silentGain);
     silentGain.connect(context.destination);
-    capture.graph = { context, source, processor, silentGain };
+    const stopClockCheck = watchAudioClock(context, (share) => {
+      void onSlowAudioClock(capture, share);
+    });
+    capture.graph = { context, source, processor, silentGain, stopClockCheck };
+  }
+
+  // The first slow reading of a recording moves it to a fresh context; a
+  // second one is reported, since a rebuild did not help.
+  async function onSlowAudioClock(capture: Capture, share: number) {
+    const graph = capture.graph;
+    if (!graph || currentCapture !== capture || !capture.stream) return;
+    graph.stopClockCheck();
+    if (capture.rebuiltAfterSlowClock) {
+      deps.log(`audio clock still at ${percent(share)} of real time after a rebuild; audio is being lost`);
+      deps.onAudioLost(share);
+      return;
+    }
+    capture.rebuiltAfterSlowClock = true;
+    capture.rebuilding = true;
+    deps.log(`audio clock at ${percent(share)} of real time; moving the recording to a fresh audio context`);
+    try {
+      await flushPcmWorklet(graph.processor, capture.onAudio);
+      // Stopped or discarded while the tail was on its way: it tore this graph down.
+      if (currentCapture !== capture) return;
+      disconnectGraph(graph);
+      capture.graph = undefined;
+      pcmContextReady = null;
+      void graph.context.close();
+      await connectGraph(capture, capture.stream);
+    } catch (error) {
+      deps.log(`audio capture rebuild failed=${errorMessage(error)}`);
+      deps.onAudioLost(share);
+      return;
+    } finally {
+      capture.rebuilding = false;
+    }
+    if (capture.graph) deps.onSourceChanged();
   }
 
   // Asks the worklet for the samples that did not yet fill a chunk, so the end
@@ -181,12 +274,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
 
   async function tearDown({ stream, graph }: Capture) {
     currentCapture = null;
-    if (graph) {
-      graph.processor.port.onmessage = null;
-      graph.source.disconnect();
-      graph.processor.disconnect();
-      graph.silentGain.disconnect();
-    }
+    if (graph) disconnectGraph(graph);
     closeMicrophone(stream);
     // Kept for the next recording; suspended, it does no work meanwhile. One
     // the system closed is rebuilt when the next recording starts.
@@ -198,7 +286,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       currentCapture = { onAudio };
       return startCapture(currentCapture);
     },
-    isActive: () => Boolean(currentCapture?.graph),
+    isActive: () => Boolean(currentCapture?.graph || currentCapture?.rebuilding),
     async stop() {
       const capture = currentCapture;
       if (!capture) return;

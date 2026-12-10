@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createMicrophoneCapture } from "./microphone-capture";
+import {
+  CLOCK_CHECK_INTERVAL_MS,
+  createMicrophoneCapture,
+} from "./microphone-capture";
 import { PCM_FLUSH_REQUEST, PCM_FLUSHED, PCM_SAMPLE_RATE } from "./pcm-capture";
 
 // Runs the page's microphone capture against small stand-ins for the browser's
@@ -12,6 +15,9 @@ let failNextWorkletLoad: boolean;
 // What the worklet does when the page asks for the tail: reply with it, or
 // never answer (a stalled audio thread).
 let workletAnswersFlush: boolean;
+// How fast each new context's audio clock runs against real time (1 = real
+// time), in order of creation; contexts past the list run at real time.
+let clockSpeeds: number[];
 const getUserMedia = vi.fn();
 
 const audioNode = (name: string) => ({
@@ -22,6 +28,10 @@ const audioNode = (name: string) => ({
 class FakeAudioContext {
   state: AudioContextState = "running";
   sampleRate: number;
+  readonly clockSpeed = clockSpeeds.shift() ?? 1;
+  get currentTime() {
+    return (performance.now() / 1000) * this.clockSpeed;
+  }
   destination = audioNode("speaker");
   audioWorklet = {
     addModule: vi.fn(async () => {
@@ -77,6 +87,8 @@ function setup(selectedMicrophoneId = "default") {
     onFellBackToDefaultMicrophone: vi.fn(() => {
       selectedMicrophoneId = "default";
     }),
+    onSourceChanged: vi.fn(),
+    onAudioLost: vi.fn(),
     log: vi.fn(),
   };
   const onAudio = (chunk: ArrayBuffer) => events.push(`audio ${chunk.byteLength} bytes`);
@@ -89,6 +101,7 @@ beforeEach(() => {
   workletNodes = [];
   failNextWorkletLoad = false;
   workletAnswersFlush = true;
+  clockSpeeds = [];
   getUserMedia.mockReset().mockImplementation(async () => microphone());
   vi.stubGlobal("AudioContext", FakeAudioContext);
   vi.stubGlobal("AudioWorkletNode", FakeAudioWorkletNode);
@@ -372,5 +385,113 @@ describe("microphone capture", () => {
     expect(contexts).toHaveLength(2);
     expect(contexts[1].state).toBe("running");
     expect(capture.isActive()).toBe(true);
+  });
+
+  describe("audio clock check", () => {
+    // Three checks: the first sets the start, the next two cover half a second.
+    const FIRST_VERDICT_MS = CLOCK_CHECK_INTERVAL_MS * 3;
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"] });
+    });
+
+    it("moves a recording whose audio clock runs at half speed to a fresh context, keeping its audio", async () => {
+      // Bug: on 10 Dec 2026 a Bluetooth headset switch left the shared
+      // context's clock at about 45% speed, and every recording for 30 minutes
+      // kept 44-48% of its sound.
+      clockSpeeds = [0.45];
+      const { capture, deps, onAudio } = setup();
+      await capture.start(onAudio);
+      const slowSource = capture.source();
+      events = [];
+
+      await vi.advanceTimersByTimeAsync(FIRST_VERDICT_MS);
+
+      expect(deps.log).toHaveBeenCalledWith(
+        "audio clock at 45% of real time; moving the recording to a fresh audio context",
+      );
+      expect(events).toEqual([
+        `asked for ${PCM_FLUSH_REQUEST}`,
+        "audio 512 bytes",
+        "source disconnected",
+        "worklet disconnected",
+        "gain disconnected",
+      ]);
+      expect(contexts).toHaveLength(2);
+      expect(contexts[0].state).toBe("closed");
+      expect(contexts[1].state).toBe("running");
+      expect(capture.isActive()).toBe(true);
+      expect(capture.source()).not.toBe(slowSource);
+      expect(deps.onSourceChanged).toHaveBeenCalledTimes(1);
+
+      // The fresh context runs at real time: nothing more happens.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(contexts).toHaveLength(2);
+      expect(deps.onAudioLost).not.toHaveBeenCalled();
+
+      // The next recording uses the fresh context.
+      await capture.stop();
+      await capture.start(onAudio);
+      expect(contexts).toHaveLength(2);
+      expect(contexts[1].state).toBe("running");
+    });
+
+    it("reports the lost sound once when the fresh context runs slow too", async () => {
+      clockSpeeds = [0.45, 0.5];
+      const { capture, deps, onAudio } = setup();
+      await capture.start(onAudio);
+
+      await vi.advanceTimersByTimeAsync(FIRST_VERDICT_MS * 2);
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(contexts).toHaveLength(2);
+      expect(deps.onAudioLost).toHaveBeenCalledTimes(1);
+      expect(deps.onAudioLost.mock.calls[0][0]).toBeCloseTo(0.5);
+      expect(deps.log).toHaveBeenCalledWith(
+        "audio clock still at 50% of real time after a rebuild; audio is being lost",
+      );
+      expect(capture.isActive()).toBe(true);
+    });
+
+    it("leaves a clock that keeps real time alone", async () => {
+      const { capture, deps, onAudio } = setup();
+      await capture.start(onAudio);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(contexts).toHaveLength(1);
+      expect(deps.log).not.toHaveBeenCalled();
+    });
+
+    it("stops checking once the recording stops", async () => {
+      clockSpeeds = [1];
+      const { capture, onAudio } = setup();
+      await capture.start(onAudio);
+      await capture.stop();
+      // A suspended context's clock stands still, which is not a slow clock.
+      vi.spyOn(contexts[0], "currentTime", "get").mockReturnValue(0);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(contexts).toHaveLength(1);
+      expect(contexts[0].state).toBe("suspended");
+    });
+
+    it("closes the microphone once when stopped while moving to the fresh context", async () => {
+      workletAnswersFlush = false;
+      clockSpeeds = [0.45];
+      const { capture, onAudio } = setup();
+      await capture.start(onAudio);
+      await vi.advanceTimersByTimeAsync(FIRST_VERDICT_MS);
+      // Rebuilding: the old worklet is still asked for its tail.
+      expect(capture.isActive()).toBe(true);
+
+      const stopped = capture.stop();
+      await vi.advanceTimersByTimeAsync(500);
+      await stopped;
+
+      expect(events.filter((event) => event === "microphone closed")).toHaveLength(1);
+      expect(capture.isActive()).toBe(false);
+      expect(contexts.filter((context) => context.state === "running")).toHaveLength(0);
+    });
   });
 });
