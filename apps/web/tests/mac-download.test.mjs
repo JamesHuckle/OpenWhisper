@@ -120,6 +120,8 @@ test("the head script marks Macs, and Intel Macs when the browser says the chip,
   assert.deepEqual(await run(MAC, { architecture: "arm" }), { os: "mac" });
   assert.deepEqual(await run(MAC, { architecture: "x86" }), { os: "mac", chip: "intel" });
   assert.deepEqual(await run(MAC, { maxTouchPoints: 5 }), {}, "an iPad");
+  const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+  assert.deepEqual(await run(IPHONE), {}, "an iPhone, even without touch points");
   assert.deepEqual(await run("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0"), {});
   assert.deepEqual(await run("Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/131.0"), {});
 });
