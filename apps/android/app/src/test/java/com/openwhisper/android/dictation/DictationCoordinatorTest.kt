@@ -1,10 +1,15 @@
 package com.openwhisper.android.dictation
 
+import com.openwhisper.android.audio.ActiveRecording
 import com.openwhisper.android.editor.EditorCommitResult
 import com.openwhisper.android.editor.EditorSession
 import com.openwhisper.android.editor.EditorSessionChannel
 import com.openwhisper.android.editor.EditorSessionPort
 import com.openwhisper.android.editor.EditorSnapshot
+import com.openwhisper.android.recordings.RecordingStore
+import com.openwhisper.android.transcription.TranscriptionManager
+import java.io.File
+import java.util.concurrent.Executor
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -178,18 +183,36 @@ class DictationCoordinatorTest {
     }
 
     @Test
-    fun aStartThatFailsWhileRenderingListeningNeverStartsTheBackend() {
-        val backend = FakeDictationBackend()
-        lateinit var coordinator: DictationCoordinator
-        // As the service does when Android refuses the microphone foreground service.
-        coordinator = DictationCoordinator({ backend }, FakeEditorSessionPort(), { state ->
-            if (state == DictationState.Listening) coordinator.onError("Microphone permission is required")
-        })
+    fun aRefusedMicrophoneForegroundServiceFailsTheStartWithoutOpeningTheMicrophone() {
+        var refusal: Exception? = SecurityException("Microphone permission is required")
+        var opens = 0
+        val unused = Executor { error("Nothing runs before a stop") }
+        // As the service's live recorder: the foreground service first, then the microphone.
+        val live = BufferedDictationBackend(
+            recorder = {
+                refusal?.let { throw it }
+                opens += 1
+                object : ActiveRecording {
+                    override fun stop() = error("Not stopped in this test")
+                    override fun cancel() = Unit
+                }
+            },
+            transcriptions = TranscriptionManager(
+                RecordingStore.forDirectory(File("unused")), { error("No upload") }, unused, unused, unused,
+            ),
+            background = unused,
+            callbacks = unused,
+        )
+        val coordinator = DictationCoordinator({ live }, FakeEditorSessionPort(), {})
 
         coordinator.onMicPressed()
-
-        assertEquals(0, backend.startCount)
+        assertEquals(0, opens)
         assertEquals(DictationState.Failed("Microphone permission is required"), coordinator.currentState)
+
+        refusal = null
+        coordinator.onMicPressed()
+        assertEquals(1, opens)
+        assertEquals(DictationState.Listening, coordinator.currentState)
     }
 
     @Test

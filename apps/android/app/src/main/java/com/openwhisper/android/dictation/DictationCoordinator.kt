@@ -79,9 +79,6 @@ class DictationCoordinator(
         session = captured
         transition(DictationState.Listening)
         backend?.cancel()
-        backend = null
-        // Rendering Listening may have failed this start (no microphone foreground service).
-        if (state != DictationState.Listening) return
         backend = selectBackend().also { it.start(this) }
     }
 

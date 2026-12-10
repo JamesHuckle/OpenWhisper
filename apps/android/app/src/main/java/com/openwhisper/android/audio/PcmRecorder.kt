@@ -2,7 +2,7 @@ package com.openwhisper.android.audio
 
 import com.openwhisper.android.recordings.StoredRecording
 
-interface PcmRecorder {
+fun interface PcmRecorder {
     /** Starts a recording; only the returned handle stops or cancels it. */
     fun start(): ActiveRecording
 }

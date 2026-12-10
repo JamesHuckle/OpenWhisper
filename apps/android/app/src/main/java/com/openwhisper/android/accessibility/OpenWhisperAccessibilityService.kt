@@ -76,11 +76,13 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
             inputConnection = { inputConnectionEditor() },
         )
         val recordingStore = OpenWhisperApplication.recordings(this)
+        val microphone = AndroidAudioRecorder(this, recordingStore) { level ->
+            // Deliver live mic levels to the overlay's equalizer on the UI thread.
+            handler.post { if (::overlay.isInitialized) overlay.onAmplitude(level) }
+        }
         val liveBackend = BufferedDictationBackend(
-            recorder = AndroidAudioRecorder(this, recordingStore) { level ->
-                // Deliver live mic levels to the overlay's equalizer on the UI thread.
-                handler.post { if (::overlay.isInitialized) overlay.onAmplitude(level) }
-            },
+            // If Android refuses the microphone foreground service, the microphone never opens.
+            recorder = { startMicrophoneForeground(); microphone.start() },
             transcriptions = OpenWhisperApplication.transcriptions(this),
             background = backgroundExecutor,
             // Posted on the service's handler, whose queue onDestroy clears.
@@ -190,20 +192,15 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
 
     private fun render(state: DictationState) {
         overlay.render(state)
-        if (!settings.demoMode && state is DictationState.Listening) {
-            startMicrophoneForeground()
-        } else if (state is DictationState.Idle || state is DictationState.Failed) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        }
+        if (state is DictationState.Idle || state is DictationState.Failed) stopForeground(STOP_FOREGROUND_REMOVE)
         scheduleRefresh(0)
     }
 
-    /** On failure the coordinator fails this start, so the recorder never opens. */
+    /** Throws when Android refuses it; the live backend then reports the message. */
     private fun startMicrophoneForeground() {
         // Android 14 and newer refuse a microphone foreground service without the permission.
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            coordinator.onError("Microphone permission is required")
-            return
+            throw SecurityException("Microphone permission is required")
         }
         val launch = PendingIntent.getActivity(
             this,
@@ -226,7 +223,7 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
             }
         } catch (error: RuntimeException) {
             Log.e("OpenWhisperService", "Unable to start the microphone foreground service", error)
-            coordinator.onError("Unable to start microphone")
+            throw IllegalStateException("Unable to start microphone", error)
         }
     }
 
