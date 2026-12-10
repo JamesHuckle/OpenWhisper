@@ -1,10 +1,14 @@
 import type { Metadata } from "next";
 import { AppPage } from "@/components/app-page";
+import { DownloadButton } from "@/components/download-button";
+import { MacInstallSteps } from "@/components/mac-install-steps";
+import { MAC_DOWNLOAD_LIVE, OPENPROOF_MAC_DOWNLOAD_URL } from "@/lib/config";
 
-// OpenProof (JamesHuckle/OpenProof): not packaged for download yet, so this page describes it.
+// OpenProof (JamesHuckle/OpenProof): the Mac app is downloaded from its GitHub releases once
+// MAC_DOWNLOAD_LIVE.openproof is on; the Windows app is not packaged for download yet.
 export const metadata: Metadata = {
   title: "OpenProof: spelling and grammar in every app",
-  description: "Underlines spelling and grammar mistakes as you write, in any Windows app. Never rewrites your wording.",
+  description: "Underlines spelling and grammar mistakes as you write, in any app on Mac or Windows. Never rewrites your wording.",
 };
 
 const POINTS = [
@@ -18,7 +22,7 @@ const POINTS = [
   },
   {
     title: "Never in the way",
-    body: "Each sentence is checked as you finish it, in the background. A small badge on the text box shows the count; Ctrl+Alt+Q lists every fix and Enter accepts them all.",
+    body: "Each sentence is checked as you finish it, in the background. A small badge on the text box shows the count; Ctrl+Alt+Q (Ctrl+Option+Q on a Mac) lists every fix and Enter accepts them all.",
   },
   {
     title: "Made for OpenWhisper",
@@ -28,16 +32,31 @@ const POINTS = [
 
 export default function OpenProofPage() {
   return (
-    <AppPage id="openproof" title="OpenProof" subtitle="Windows · coming soon">
+    <AppPage
+      id="openproof"
+      title="OpenProof"
+      subtitle={MAC_DOWNLOAD_LIVE.openproof ? "Mac · Windows coming soon" : "Mac and Windows · coming soon"}
+    >
       <p className="mt-8 text-lg leading-relaxed text-text-muted">
         Spelling and grammar checked as you write, in every app you write in. Like Grammarly, but it only fixes{" "}
         <span className="text-text">mistakes</span>, never the way you put things.
       </p>
 
-      <div className="mt-8 inline-flex items-center gap-2 rounded-xl border border-border px-5 py-3 text-text-muted">
-        <span className="h-2 w-2 rounded-full bg-[#7aa2ff]" />
-        Download coming soon
-      </div>
+      {MAC_DOWNLOAD_LIVE.openproof ? (
+        <div className="mt-8 flex flex-col items-start">
+          <DownloadButton platform="mac" href={OPENPROOF_MAC_DOWNLOAD_URL} main />
+          <p className="mt-3 text-sm text-text-muted">macOS 13 or later, on a Mac with Apple silicon (M1 or later).</p>
+          <MacInstallSteps
+            app="OpenProof"
+            permissions="When OpenProof asks, allow Accessibility, so it can read and fix what you write. It lives in the menu bar."
+          />
+        </div>
+      ) : (
+        <div className="mt-8 inline-flex items-center gap-2 rounded-xl border border-border px-5 py-3 text-text-muted">
+          <span className="h-2 w-2 rounded-full bg-[#7aa2ff]" />
+          Download coming soon
+        </div>
+      )}
 
       <ul className="mt-14 grid gap-8 sm:grid-cols-2">
         {POINTS.map((p) => (

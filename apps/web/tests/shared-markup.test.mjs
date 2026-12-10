@@ -152,7 +152,7 @@ test("the demo pill animates 2 px bars while it types, and shows the live wave w
 });
 
 for (const [page, id, title, subtitle] of [
-  [OpenProofPage, "openproof", "OpenProof", /^Windows · coming soon$/],
+  [OpenProofPage, "openproof", "OpenProof", /^(Mac and Windows · coming soon|Mac · Windows coming soon)$/],
   [ZoonMeetingsPage, "zoon-meetings", "Zoon Meetings for Android", /^Version \S+ · Android 13 or later$/],
 ]) {
   test(`the ${title} page has the top bar, its icon, heading and subtitle, its text and the footer`, () => {

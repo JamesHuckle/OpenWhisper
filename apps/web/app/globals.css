@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+/* Set on <html> by lib/visitor-platform.ts before the page is drawn. */
+@custom-variant on-mac (&:where([data-os="mac"] *));
+@custom-variant on-intel-mac (&:where([data-chip="intel"] *));
+
 @theme {
   --color-bg: #09090b;
   --color-bg-elevated: #18181b;

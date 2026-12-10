@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
+import { MARK_VISITOR_PLATFORM_SCRIPT } from "@/lib/visitor-platform";
 
 // Next downloads Inter at build time and serves it from this site, so text
 // shows without waiting on Google's servers and visitors' IPs stay with us.
@@ -30,7 +31,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={`dark ${inter.variable}`}>
+    // The script below marks a Mac visitor on <html> before React loads, so React is told to expect it.
+    <html lang="en" className={`dark ${inter.variable}`} suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: MARK_VISITOR_PLATFORM_SCRIPT }} />
+      </head>
       <body className="min-h-screen antialiased">{children}</body>
     </html>
   );

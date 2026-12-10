@@ -1,3 +1,5 @@
+import { MAC_DOWNLOAD_LIVE } from "./config";
+
 // The three apps the site offers, in the apps menu, on the homepage and on each app's page.
 export type AppId = "openwhisper" | "zoon-meetings" | "openproof";
 
@@ -20,7 +22,7 @@ export const APPS: AppInfo[] = [
     name: "OpenWhisper",
     href: "/",
     tagline: "Speak, and your words appear in any app.",
-    platforms: "Windows · Android",
+    platforms: MAC_DOWNLOAD_LIVE.openwhisper ? "Windows · Mac · Android" : "Windows · Android",
     verb: "Speak it",
   },
   {
@@ -36,9 +38,9 @@ export const APPS: AppInfo[] = [
     name: "OpenProof",
     href: "/openproof",
     tagline: "Spelling and grammar checked in every app.",
-    platforms: "Windows",
+    platforms: MAC_DOWNLOAD_LIVE.openproof ? "Mac" : "Mac · Windows",
     verb: "Proofread it",
-    status: "coming-soon",
+    ...(MAC_DOWNLOAD_LIVE.openproof ? {} : { status: "coming-soon" as const }),
   },
 ];
 

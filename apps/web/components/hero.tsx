@@ -1,6 +1,7 @@
 import { FloatingMic } from "./floating-mic";
 import { DownloadRow } from "./download-row";
-import { RELEASES_URL } from "@/lib/config";
+import { MacInstallSteps } from "./mac-install-steps";
+import { MAC_DOWNLOAD_LIVE, RELEASES_URL } from "@/lib/config";
 
 export function Hero() {
   return (
@@ -59,7 +60,8 @@ export function Hero() {
 
         {/* Version note */}
         <p className="animate-fade-in-up delay-600 mt-6 text-xs text-text-muted/60">
-          Windows 10+ &middot; Android 9+ &middot;{" "}
+          Windows 10+ &middot;{" "}
+          {MAC_DOWNLOAD_LIVE.openwhisper ? "Mac with Apple silicon" : "Mac coming soon"} &middot; Android 9+ &middot;{" "}
           <a
             href={RELEASES_URL}
             target="_blank"
@@ -69,6 +71,14 @@ export function Hero() {
             Latest release on GitHub
           </a>
         </p>
+
+        {MAC_DOWNLOAD_LIVE.openwhisper && (
+          <MacInstallSteps
+            centred
+            app="OpenWhisper"
+            permissions="When OpenWhisper asks, allow the microphone and Accessibility (so it can type into other apps), and Input Monitoring if macOS asks for it. Then hold Ctrl+Space and speak."
+          />
+        )}
       </div>
     </section>
   );

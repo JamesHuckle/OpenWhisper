@@ -1,4 +1,4 @@
-import { GITHUB_URL } from "@/lib/config";
+import { GITHUB_URL, MAC_DOWNLOAD_LIVE } from "@/lib/config";
 import { APPS, type AppId } from "@/lib/apps";
 import { GitHubIcon } from "./icons";
 import { AppIcon } from "./app-icon";
@@ -37,7 +37,14 @@ export function Nav({ current = "openwhisper" }: { current?: AppId }) {
         <div className="flex items-center gap-2">
           {home && (
             <div className="hidden sm:block">
-              <DownloadButton size="sm" />
+              {MAC_DOWNLOAD_LIVE.openwhisper ? (
+                <>
+                  <DownloadButton size="sm" shownTo="not-mac" />
+                  <DownloadButton size="sm" platform="mac" main shownTo="mac" />
+                </>
+              ) : (
+                <DownloadButton size="sm" />
+              )}
             </div>
           )}
           <AppsMenu current={current} />
