@@ -13,6 +13,8 @@ installed_app="/Applications/OpenWhisper.app"
 
 export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$(pwd)/target/desktop-release}"
+# This build never offers the public release as an update (apps/desktop/src/main.ts).
+export VITE_OPENWHISPER_LOCAL_BUILD=1
 (cd apps/desktop && npm install && npm run tauri:build -- --bundles app)
 
 pkill -x openwhisper_desktop || true

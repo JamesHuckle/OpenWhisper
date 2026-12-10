@@ -31,7 +31,10 @@
     "active": true,
     "targets": ["nsis"],
     "createUpdaterArtifacts": true,
-    "icon": ["icons/icon.ico", "icons/icon.png"]
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "macOS": {
+      "hardenedRuntime": false
+    }
   },
   "plugins": {
     "updater": {

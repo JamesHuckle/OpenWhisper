@@ -12,14 +12,14 @@
 //     someone raised it by hand (for a minor or major release).
 //
 //   node scripts/release.mjs set-version <version>
-//     Writes the version into tauri.conf.json, which the Windows and Android
-//     builds both read. The build jobs run it on their own copy; their versions
+//     Writes the version into tauri.conf.json, which the Windows, macOS and
+//     Android builds all read. The build jobs run it on their own copy; their versions
 //     are never committed.
 //
 //   node scripts/release.mjs publish --version <version> --assets <dir> --target <sha>
-//     Copies the fixed-name installer and APK from the versioned builds in
-//     <dir>, then uploads the signed Windows and Android files and both update
-//     feeds to a draft release, checks the draft, then publishes it as latest and checks
+//     Copies the fixed-name installer, disk image and APK from the versioned
+//     builds in <dir>, then uploads the signed Windows, macOS and Android files
+//     and both update feeds to a draft release, checks the draft, then publishes it as latest and checks
 //     the public feeds. The tag is created only when the draft is published.
 //     Just before it creates the draft and again just before it publishes, it
 //     fetches main and the tags and checks that the commit is on main, comes
@@ -86,12 +86,13 @@ export function androidVersionCode(version) {
 
 // ── What needs a release ──────────────────────────────────────────────────────
 
-// Paths that end up inside the Windows installer or the Android APK.
+// Paths that end up inside the Windows installer, the macOS app or the Android APK.
 const appPaths = [
   "apps/desktop/",
   "apps/android/",
   "packages/protocol/",
   "scripts/build-windows-installer.ps1",
+  "scripts/build-macos-release.sh",
   "scripts/build-android-release.ps1",
 ];
 
@@ -137,7 +138,11 @@ export function releaseAssetNames(version) {
     windowsInstaller: `${productName}_${version}_x64-setup.exe`,
     windowsSignature: `${productName}_${version}_x64-setup.exe.sig`,
     windowsStableInstaller: `${productName}_x64-setup.exe`,
-    windowsFeed: "latest.json",
+    macosDiskImage: `${productName}_${version}_aarch64.dmg`,
+    macosStableDiskImage: `${productName}-macOS.dmg`,
+    macosUpdateArchive: `${productName}_${version}_aarch64.app.tar.gz`,
+    macosUpdateArchiveSignature: `${productName}_${version}_aarch64.app.tar.gz.sig`,
+    desktopFeed: "latest.json",
     androidApk: `${productName}-Android-v${version}.apk`,
     androidStableApk: `${productName}-Android.apk`,
     androidChecksum: `${productName}-Android-v${version}.apk.sha256`,
@@ -149,17 +154,24 @@ export function downloadUrl(repository, tag, name) {
   return `https://github.com/${repository}/releases/download/${tag}/${name}`;
 }
 
-// The feed the desktop updater reads (tauri.conf.json → plugins.updater).
-export function windowsFeed({ repository, version, signature, pubDate }) {
+// The feed the desktop updater reads (tauri.conf.json → plugins.updater):
+// the Windows installer and the Apple silicon update archive, each with the
+// updater signature its build made.
+export function desktopFeed({ repository, version, windowsSignature, macosSignature, pubDate }) {
   const tag = `v${version}`;
+  const names = releaseAssetNames(version);
   return {
     version,
     notes: `${productName} ${version} is ready. Your settings and API key will be preserved.`,
     pub_date: pubDate,
     platforms: {
       "windows-x86_64": {
-        signature: signature.trim(),
-        url: downloadUrl(repository, tag, releaseAssetNames(version).windowsInstaller),
+        signature: windowsSignature.trim(),
+        url: downloadUrl(repository, tag, names.windowsInstaller),
+      },
+      "darwin-aarch64": {
+        signature: macosSignature.trim(),
+        url: downloadUrl(repository, tag, names.macosUpdateArchive),
       },
     },
   };
@@ -176,9 +188,17 @@ export function androidFeed({ repository, version, sha256 }) {
   };
 }
 
-export function androidReleaseNotes(repository, version) {
-  const apkUrl = downloadUrl(repository, `v${version}`, releaseAssetNames(version).androidStableApk);
-  return `## Android beta
+export function releaseNotes(repository, version) {
+  const names = releaseAssetNames(version);
+  const apkUrl = downloadUrl(repository, `v${version}`, names.androidStableApk);
+  const diskImageUrl = downloadUrl(repository, `v${version}`, names.macosStableDiskImage);
+  return `## macOS (Apple silicon)
+
+Download **${names.macosStableDiskImage}**, open it and drag ${productName} to Applications. The app is signed but not notarised by Apple, so the first launch is blocked: open System Settings > Privacy & Security and click **Open Anyway** next to ${productName}. See the README for the Accessibility and microphone permissions.
+
+**[Download the macOS disk image](${diskImageUrl})**
+
+## Android beta
 
 Download **${productName}-Android.apk** to install ${productName} on Android 9 or newer. The app works alongside the selected keyboard and requires microphone and user-enabled accessibility permissions. Live transcription uses a personal OpenAI API key saved in the app. On Samsung devices, Auto Blocker may need to be disabled temporarily for installation.
 
@@ -199,13 +219,13 @@ function isPublishDate(text) {
 // stageRelease builds for these files, with no field or platform changed,
 // missing or added. Only the publish date comes from the feed itself, so it
 // is checked on its own.
-export function checkFeeds({ repository, version, signature, apkSha256, windows, android }) {
+export function checkFeeds({ repository, version, windowsSignature, macosSignature, apkSha256, desktop, android }) {
   const problems = [];
   const names = releaseAssetNames(version);
-  const pubDate = windows?.pub_date;
-  if (!isPublishDate(pubDate)) problems.push(`${names.windowsFeed} has the publish date ${JSON.stringify(pubDate)}.`);
+  const pubDate = desktop?.pub_date;
+  if (!isPublishDate(pubDate)) problems.push(`${names.desktopFeed} has the publish date ${JSON.stringify(pubDate)}.`);
   for (const [name, actual, expected] of [
-    [names.windowsFeed, windows, windowsFeed({ repository, version, signature, pubDate })],
+    [names.desktopFeed, desktop, desktopFeed({ repository, version, windowsSignature, macosSignature, pubDate })],
     [names.androidFeed, android, androidFeed({ repository, version, sha256: apkSha256 })],
   ]) {
     if (!isDeepStrictEqual(actual, expected)) {
@@ -223,9 +243,19 @@ export function gitIn(root) {
 
 const repositoryGit = gitIn(repositoryRoot);
 
-function githubCli(...args) {
-  return execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
+// The paginated release list passed Node's 1 MB default output limit on 24
+// Nov 2026 (spawnSync gh ENOBUFS), which stopped every release after v0.2.75.
+export const commandOutputLimitBytes = 512 * 1024 * 1024;
+
+export function commandOutput(command, args) {
+  return execFileSync(command, args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+    maxBuffer: commandOutputLimitBytes,
+  }).trim();
 }
+
+const githubCli = (...args) => commandOutput("gh", args);
 
 function sha256(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -367,19 +397,32 @@ export function checkReleaseAssets(release, expected) {
   return problems;
 }
 
-// The build jobs hand over only the versioned files: the installer, its
-// updater signature, the APK and its checksum. This adds the fixed-name copies
-// the latest-download links use and both update feeds, so `directory` holds
-// every release file. Returns the signature and APK digest the feeds carry
-// and the names to upload.
+// The build jobs hand over only the versioned files: the Windows installer,
+// the macOS disk image and update archive, their updater signatures, the APK
+// and its checksum. This adds the fixed-name copies the latest-download links
+// use and both update feeds, so `directory` holds every release file. Returns
+// the signatures and APK digest the feeds carry and the names to upload.
 export function stageRelease({ directory, repository, version, pubDate }) {
   const names = releaseAssetNames(version);
   const path = (name) => join(resolve(directory), name);
-  for (const name of [names.windowsInstaller, names.windowsSignature, names.androidApk, names.androidChecksum]) {
+  for (const name of [
+    names.windowsInstaller,
+    names.windowsSignature,
+    names.macosDiskImage,
+    names.macosUpdateArchive,
+    names.macosUpdateArchiveSignature,
+    names.androidApk,
+    names.androidChecksum,
+  ]) {
     if (!existsSync(path(name))) throw new Error(`Missing release file: ${name}`);
   }
-  const signature = readFileSync(path(names.windowsSignature), "utf8").trim();
-  if (!signature) throw new Error("The Windows updater signature is empty.");
+  const readSignature = (name, platform) => {
+    const signature = readFileSync(path(name), "utf8").trim();
+    if (!signature) throw new Error(`The ${platform} updater signature is empty.`);
+    return signature;
+  };
+  const windowsSignature = readSignature(names.windowsSignature, "Windows");
+  const macosSignature = readSignature(names.macosUpdateArchiveSignature, "macOS");
   const apkSha256 = sha256(path(names.androidApk));
   // The build wrote "<sha256>  <apk name>"; the feed may only carry the bytes it signed.
   const builtSha256 = readFileSync(path(names.androidChecksum), "utf8").trim().split(/\s+/)[0]?.toLowerCase();
@@ -388,10 +431,14 @@ export function stageRelease({ directory, repository, version, pubDate }) {
   }
 
   copyFileSync(path(names.windowsInstaller), path(names.windowsStableInstaller));
+  copyFileSync(path(names.macosDiskImage), path(names.macosStableDiskImage));
   copyFileSync(path(names.androidApk), path(names.androidStableApk));
-  writeFileSync(path(names.windowsFeed), JSON.stringify(windowsFeed({ repository, version, signature, pubDate })));
+  writeFileSync(
+    path(names.desktopFeed),
+    JSON.stringify(desktopFeed({ repository, version, windowsSignature, macosSignature, pubDate })),
+  );
   writeFileSync(path(names.androidFeed), JSON.stringify(androidFeed({ repository, version, sha256: apkSha256 })));
-  return { signature, apkSha256, uploads: Object.values(names) };
+  return { windowsSignature, macosSignature, apkSha256, uploads: Object.values(names) };
 }
 
 async function fetchWithRetry(url, attempts = 10) {
@@ -427,7 +474,7 @@ export async function publish(options, { git = repositoryGit, gh = githubCli, do
   const tag = `v${version}`;
   const names = releaseAssetNames(version);
   const path = (name) => join(resolve(assets), name);
-  const { signature, apkSha256, uploads } = stageRelease({
+  const { windowsSignature, macosSignature, apkSha256, uploads } = stageRelease({
     directory: assets,
     repository,
     version,
@@ -466,7 +513,7 @@ export async function publish(options, { git = repositoryGit, gh = githubCli, do
     const notesDirectory = mkdtempSync(join(tmpdir(), "openwhisper-release-"));
     try {
       const notesPath = join(notesDirectory, "notes.md");
-      writeFileSync(notesPath, androidReleaseNotes(repository, version));
+      writeFileSync(notesPath, releaseNotes(repository, version));
       console.log(`==> Creating draft release ${tag} for ${target}`);
       gh("release", "create", tag, "--repo", repository, "--draft", "--target", target,
         "--title", `${productName} ${tag}`, "--generate-notes", "--notes-file", notesPath);
@@ -480,13 +527,14 @@ export async function publish(options, { git = repositoryGit, gh = githubCli, do
       if (assetProblems.length) throw new Error(`The draft is incomplete:\n${assetProblems.join("\n")}`);
       const downloads = join(notesDirectory, "draft");
       gh("release", "download", tag, "--repo", repository, "--dir", downloads,
-        "--pattern", names.windowsFeed, "--pattern", names.androidFeed);
+        "--pattern", names.desktopFeed, "--pattern", names.androidFeed);
       const draftProblems = checkFeeds({
         repository,
         version,
-        signature,
+        windowsSignature,
+        macosSignature,
         apkSha256,
-        windows: JSON.parse(readFileSync(join(downloads, names.windowsFeed), "utf8")),
+        desktop: JSON.parse(readFileSync(join(downloads, names.desktopFeed), "utf8")),
         android: JSON.parse(readFileSync(join(downloads, names.androidFeed), "utf8")),
       });
       if (draftProblems.length) throw new Error(`The draft's update feeds are wrong:\n${draftProblems.join("\n")}`);
@@ -500,22 +548,28 @@ export async function publish(options, { git = repositoryGit, gh = githubCli, do
     }
   }
 
-  console.log("==> Checking the public update feeds and APK");
+  console.log("==> Checking the public update feeds, disk image and APK");
   const latest = (name) => `https://github.com/${repository}/releases/latest/download/${name}`;
   const publicProblems = checkFeeds({
     repository,
     version,
-    signature,
+    windowsSignature,
+    macosSignature,
     apkSha256,
-    windows: JSON.parse(await download(latest(names.windowsFeed))),
+    desktop: JSON.parse(await download(latest(names.desktopFeed))),
     android: JSON.parse(await download(latest(names.androidFeed))),
   });
-  const publicApk = await download(downloadUrl(repository, tag, names.androidStableApk));
-  if (createHash("sha256").update(publicApk).digest("hex") !== apkSha256) {
-    publicProblems.push("The public APK does not match the built APK.");
+  for (const [built, published, label] of [
+    [names.androidApk, names.androidStableApk, "APK"],
+    [names.macosDiskImage, names.macosStableDiskImage, "macOS disk image"],
+  ]) {
+    const publicBytes = await download(downloadUrl(repository, tag, published));
+    if (createHash("sha256").update(publicBytes).digest("hex") !== sha256(path(built))) {
+      publicProblems.push(`The public ${label} does not match the built ${label}.`);
+    }
   }
   if (publicProblems.length) throw new Error(`The public release is wrong:\n${publicProblems.join("\n")}`);
-  console.log(`${productName} ${tag} is live for Windows and Android users.`);
+  console.log(`${productName} ${tag} is live for Windows, macOS and Android users.`);
 }
 
 async function main([command, ...args]) {

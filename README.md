@@ -2,6 +2,34 @@
 
 WhisperFlow is a cross-platform desktop dictation app that captures live speech, transcribes with OpenAI speech models, and inserts text into the focused input target.
 
+## Install on a Mac (Apple silicon)
+
+1. Download **[OpenWhisper-macOS.dmg](https://github.com/JamesHuckle/OpenWhisper/releases/latest/download/OpenWhisper-macOS.dmg)**
+   (Apple silicon only: M1 or newer), open it and drag OpenWhisper to
+   Applications.
+2. Open OpenWhisper from Applications. It is signed with the project's own
+   open-source certificate but not notarised by Apple, so macOS blocks the
+   first launch ("Apple could not verify OpenWhisper is free of malware").
+   Click **Done**, open **System Settings > Privacy & Security**, scroll to
+   Security, click **Open Anyway** next to "OpenWhisper was blocked", then
+   confirm with your password or Touch ID. macOS asks only once.
+3. Allow the permissions macOS asks for:
+   - **Microphone**, the first time you dictate.
+   - **Accessibility** (System Settings > Privacy & Security >
+     Accessibility > OpenWhisper), so the shortcut works in every app and the
+     text can be pasted where you were typing. Until it is on, the shortcut
+     does nothing and dictated text is left on the clipboard.
+   - **Input Monitoring**, if macOS lists OpenWhisper there, for the same
+     shortcut.
+4. Open OpenWhisper's Settings and paste your OpenAI API key.
+5. Dictate: hold **Ctrl+Space** and talk, then let go; the text is pasted
+   into the app you were typing in. With hold-to-talk off, Ctrl+Space starts
+   and stops a dictation.
+
+The Mac app updates itself like the Windows one: it announces a new version
+at startup and installs it when you confirm. Updates are signed with the same
+certificate, so macOS keeps its permissions.
+
 ## Push-to-release contract (read this first)
 
 Every push to `main` runs the release workflow in GitHub Actions
@@ -12,11 +40,12 @@ Windows PC, a Linux VM and an agent's worktree all release the same way.
    Android unit tests and the release steps themselves.
 2. When app code changed since the last release tag (anything under
    `apps/desktop`, `apps/android` or `packages/protocol`, or the
-   two build scripts, except tests, the examples they read in
+   three build scripts, except tests, the examples they read in
    `packages/protocol/audio-examples`, and Markdown), it builds and signs the
-   Windows installer and the Android APK. Website-only, docs-only and
-   test-only pushes stop after the tests.
-3. It uploads both builds and both update feeds to a draft GitHub Release,
+   Windows installer, the Apple silicon macOS app (disk image and update
+   archive) and the Android APK. Website-only, docs-only and test-only pushes
+   stop after the tests.
+3. It uploads the three builds and both update feeds to a draft GitHub Release,
    checks the draft, publishes it as the latest release and then checks the
    public feeds. The release tag is created only at that point, on the pushed
    commit, so users only ever get code that is on `main`.
@@ -25,13 +54,13 @@ The workflow sets the version (the last release tag + 1) in its own copy of the
 code, so commits never change it. To start a new minor or major version, raise
 the version once in a normal commit: `node scripts/release.mjs set-version 0.3.0`
 writes it into `apps/desktop/src-tauri/tauri.conf.json`, the only place it is
-set. The Windows and Android builds both read it from there; the versions in
+set. The Windows, macOS and Android builds all read it from there; the versions in
 `Cargo.toml` and `package.json` are not used and stay as they are.
 
 Vercel deploys `apps/web` from `main`. Users receive updates as follows:
 
-- Windows checks the signed feed at startup, announces the new version, and
-  installs it after the user confirms, once any dictation running then has
+- Windows and macOS check the signed feed at startup, announce the new
+  version, and install it after the user confirms, once any dictation running then has
   delivered its text; no new dictation starts while it installs.
 - Android 0.2.0 and newer checks when opened and daily while its accessibility
   service is enabled, posts an update notification, verifies the APK, and opens
@@ -41,7 +70,7 @@ Vercel deploys `apps/web` from `main`. Users receive updates as follows:
 
 If a release fails, fix the reported problem and push again, or rerun the
 workflow from the Actions tab: a rerun replaces the unfinished draft. Nothing
-reaches users until both builds and both feeds are checked.
+reaches users until all three builds and both feeds are checked.
 
 Re-running an old run is safe. Only a commit that comes after the newest
 release tag is released, so an older commit is skipped ("already in vX") and a
@@ -102,7 +131,14 @@ That rebuilds the local Tauri desktop app bundle.
 On a Mac, `./scripts/install-mac.sh` builds the app, installs it in
 `/Applications`, signs it with the "OpenWhisper Local Signing" certificate
 (Ctrl+Space needs Accessibility and Input Monitoring, which macOS ties to that
-signature), checks the signature and starts it.
+signature), checks the signature and starts it. This developer build never
+offers the public release as an update: the release is signed with another
+certificate, so installing it would drop those permissions once, and a local
+build is often newer than the release.
+
+`./scripts/build-macos-release.sh` builds the signed public release (app,
+disk image and update archive) the way the release workflow does; it needs the
+release signing secrets below.
 
 ## Android companion (Samsung Keyboard compatible)
 
@@ -218,6 +254,8 @@ script changes), so a release only rebuilds what changed.
 | --- | --- |
 | `TAURI_SIGNING_PRIVATE_KEY` | The existing updater private key, copied from the private secrets vault (`TAURI_SIGNING_PRIVATE_KEY` in OpenWhisper's `.env` there). Never make a new one: installed apps trust only the public key in `apps/desktop/src-tauri/tauri.conf.json` |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Its password, only if it has one |
+| `MACOS_RELEASE_SIGNING_P12_BASE64` | The self-signed "JamesHuckle Open Source Release Signing" certificate and key (SHA-1 `99595AB5DF299FA74709D4581BA960B6578EC456`), a base64 `.p12` from the vault's `macos-release-signing/.env`. Never replace it: macOS keeps a Mac user's permissions across updates only while the certificate stays the same |
+| `MACOS_RELEASE_SIGNING_P12_PASSWORD` | Its password, from the same file |
 | `OPENWHISPER_ANDROID_KEYSTORE_BASE64` | The Android keystore file (`OPENWHISPER_ANDROID_KEYSTORE` in `.env`), base64-encoded |
 | `OPENWHISPER_ANDROID_KEY_ALIAS` | From `.env` |
 | `OPENWHISPER_ANDROID_STORE_PASSWORD` | From `.env` |
@@ -246,14 +284,19 @@ base64 -w0 openwhisper-release.jks | gh secret set OPENWHISPER_ANDROID_KEYSTORE_
    sign and verify the Android APK (`scripts/bootstrap-android.ps1`, then
    `scripts/build-android-release.ps1`). Gradle works out the Android
    `versionCode` from the version (0.2.28 is 2028), so it grows with every release.
-4. Copy the fixed-name `OpenWhisper_x64-setup.exe` and `OpenWhisper-Android.apk`
-   from the versioned builds, then upload the installers, APKs, checksum and
+   Also in parallel, on an Apple silicon macOS runner, build the app signed
+   with the release certificate (no hardened runtime, not notarised), its disk
+   image and the updater archive with its signature
+   (`scripts/build-macos-release.sh`).
+4. Copy the fixed-name `OpenWhisper_x64-setup.exe`, `OpenWhisper-macOS.dmg` and
+   `OpenWhisper-Android.apk` from the versioned builds, then upload the
+   installers, disk images, Mac update archive, APKs, checksum and
    both update feeds (`latest.json` and `OpenWhisper-Android-update.json`) to a
    draft release, check that every
    file finished uploading and that both feeds are exactly the ones built for
    these files, with a valid publish date.
 5. Publish the draft as latest, which tags the pushed commit, then re-download
-   and check both public feeds and the public APK
+   and check both public feeds, the public disk image and the public APK
    (`node scripts/release.mjs publish`).
 
 **Auto-update:** Installed native apps announce an available update and guide

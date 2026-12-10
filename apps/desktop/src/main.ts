@@ -901,7 +901,11 @@ if (navigator.mediaDevices?.addEventListener) {
 }
 
 // Installed builds update automatically. Development and automated UI runs
-// must never replace or relaunch the executable under test.
-if (import.meta.env.PROD) {
+// must never replace or relaunch the executable under test. Developer builds
+// from scripts/install-mac.sh never update either: the release is signed with
+// another certificate, so installing it would drop the Mac's Accessibility
+// and Input Monitoring grants, and a local build is often newer than it.
+const localDeveloperBuild = import.meta.env.VITE_OPENWHISPER_LOCAL_BUILD === "1";
+if (import.meta.env.PROD && !localDeveloperBuild) {
   setTimeout(() => void checkForUpdates(), 4000);
 }

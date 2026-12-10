@@ -11,7 +11,9 @@ import {
   checkFeeds,
   checkPublish,
   checkReleaseAssets,
+  commandOutput,
   committedVersion,
+  desktopFeed,
   gitIn,
   isAppChange,
   latestTag,
@@ -24,7 +26,6 @@ import {
   setVersion,
   stageRelease,
   versionFile,
-  windowsFeed,
 } from "../release.mjs";
 
 describe("release version", () => {
@@ -61,6 +62,7 @@ describe("release decision", () => {
       "packages/protocol/audio-rules.json",
       "packages/protocol/models.json",
       "scripts/build-windows-installer.ps1",
+      "scripts/build-macos-release.sh",
     ]) {
       assert.equal(isAppChange(path), true, path);
     }
@@ -279,29 +281,41 @@ describe("set-version", () => {
 describe("update feeds", () => {
   const repository = "owner/OpenWhisper";
   const version = "0.2.28";
-  const signature = "c2lnbmF0dXJl\n";
+  const windowsSignature = "c2lnbmF0dXJl\n";
+  const macosSignature = "bWFjIHNpZ25hdHVyZQ==\n";
+  const signatures = { windowsSignature, macosSignature };
   const apkSha256 = "ab".repeat(32);
 
   it("points both feeds at this release's files", () => {
-    const windows = windowsFeed({ repository, version, signature, pubDate: "2026-11-15T10:00:00Z" });
+    const desktop = desktopFeed({ repository, version, ...signatures, pubDate: "2026-11-15T10:00:00Z" });
     const android = androidFeed({ repository, version, sha256: apkSha256 });
-    assert.equal(
-      windows.platforms["windows-x86_64"].url,
-      "https://github.com/owner/OpenWhisper/releases/download/v0.2.28/OpenWhisper_0.2.28_x64-setup.exe",
-    );
-    assert.equal(windows.platforms["windows-x86_64"].signature, "c2lnbmF0dXJl");
+    assert.deepEqual(desktop.platforms, {
+      "windows-x86_64": {
+        signature: "c2lnbmF0dXJl",
+        url: "https://github.com/owner/OpenWhisper/releases/download/v0.2.28/OpenWhisper_0.2.28_x64-setup.exe",
+      },
+      // Tauri's updater on an Apple silicon Mac reads this key and installs the archive.
+      "darwin-aarch64": {
+        signature: "bWFjIHNpZ25hdHVyZQ==",
+        url: "https://github.com/owner/OpenWhisper/releases/download/v0.2.28/OpenWhisper_0.2.28_aarch64.app.tar.gz",
+      },
+    });
     assert.equal(android.apkUrl, "https://github.com/owner/OpenWhisper/releases/download/v0.2.28/OpenWhisper-Android.apk");
     assert.equal(android.versionCode, 2028);
-    assert.deepEqual(checkFeeds({ repository, version, signature, apkSha256, windows, android }), []);
+    assert.deepEqual(checkFeeds({ repository, version, ...signatures, apkSha256, desktop, android }), []);
   });
 
-  it("publishes eight files under fixed public names", () => {
-    // The website's latest-download links use the two names without a version.
+  it("publishes twelve files under fixed public names", () => {
+    // The website's latest-download links use the three names without a version.
     assert.deepEqual(Object.values(releaseAssetNames(version)).sort(), [
       "OpenWhisper-Android-update.json",
       "OpenWhisper-Android-v0.2.28.apk",
       "OpenWhisper-Android-v0.2.28.apk.sha256",
       "OpenWhisper-Android.apk",
+      "OpenWhisper-macOS.dmg",
+      "OpenWhisper_0.2.28_aarch64.app.tar.gz",
+      "OpenWhisper_0.2.28_aarch64.app.tar.gz.sig",
+      "OpenWhisper_0.2.28_aarch64.dmg",
       "OpenWhisper_0.2.28_x64-setup.exe",
       "OpenWhisper_0.2.28_x64-setup.exe.sig",
       "OpenWhisper_x64-setup.exe",
@@ -312,13 +326,21 @@ describe("update feeds", () => {
     assert.ok(website.includes("releases/latest/download/OpenWhisper-Android.apk"));
   });
 
-  it("stages all eight files from the four versioned builds", () => {
+  // The versioned files the three build jobs hand to publish.
+  const writeBuilds = (directory, names) => {
+    writeFileSync(join(directory, names.windowsInstaller), "installer bytes");
+    writeFileSync(join(directory, names.windowsSignature), windowsSignature);
+    writeFileSync(join(directory, names.macosDiskImage), "disk image bytes");
+    writeFileSync(join(directory, names.macosUpdateArchive), "update archive bytes");
+    writeFileSync(join(directory, names.macosUpdateArchiveSignature), macosSignature);
+    writeFileSync(join(directory, names.androidApk), "apk bytes");
+  };
+
+  it("stages all twelve files from the seven versioned builds", () => {
     const directory = mkdtempSync(join(tmpdir(), "openwhisper-stage-"));
     try {
       const names = releaseAssetNames(version);
-      writeFileSync(join(directory, names.windowsInstaller), "installer bytes");
-      writeFileSync(join(directory, names.windowsSignature), signature);
-      writeFileSync(join(directory, names.androidApk), "apk bytes");
+      writeBuilds(directory, names);
       const builtApkSha256 = createHash("sha256").update("apk bytes").digest("hex");
       writeFileSync(join(directory, names.androidChecksum), `${builtApkSha256}  ${names.androidApk}\n`);
       const staged = stageRelease({ directory, repository, version, pubDate: "2026-11-15T10:00:00Z" });
@@ -327,18 +349,28 @@ describe("update feeds", () => {
       assert.deepEqual(staged.uploads.sort(), Object.values(names).sort());
       const read = (name) => readFileSync(join(directory, name), "utf8");
       assert.equal(read(names.windowsStableInstaller), "installer bytes");
+      assert.equal(read(names.macosStableDiskImage), "disk image bytes");
       assert.equal(read(names.androidStableApk), "apk bytes");
-      assert.equal(staged.signature, "c2lnbmF0dXJl");
+      assert.equal(staged.windowsSignature, "c2lnbmF0dXJl");
+      assert.equal(staged.macosSignature, "bWFjIHNpZ25hdHVyZQ==");
       assert.equal(staged.apkSha256, createHash("sha256").update("apk bytes").digest("hex"));
 
-      const windows = JSON.parse(read(names.windowsFeed));
+      const desktop = JSON.parse(read(names.desktopFeed));
       const android = JSON.parse(read(names.androidFeed));
       assert.equal(
-        windows.platforms["windows-x86_64"].url,
+        desktop.platforms["windows-x86_64"].url,
         "https://github.com/owner/OpenWhisper/releases/download/v0.2.28/OpenWhisper_0.2.28_x64-setup.exe",
       );
+      assert.equal(
+        desktop.platforms["darwin-aarch64"].url,
+        "https://github.com/owner/OpenWhisper/releases/download/v0.2.28/OpenWhisper_0.2.28_aarch64.app.tar.gz",
+      );
+      assert.equal(desktop.platforms["darwin-aarch64"].signature, "bWFjIHNpZ25hdHVyZQ==");
       assert.equal(android.apkUrl, "https://github.com/owner/OpenWhisper/releases/download/v0.2.28/OpenWhisper-Android.apk");
-      assert.deepEqual(checkFeeds({ repository, version, signature, apkSha256: staged.apkSha256, windows, android }), []);
+      assert.deepEqual(
+        checkFeeds({ repository, version, ...signatures, apkSha256: staged.apkSha256, desktop, android }),
+        [],
+      );
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -349,13 +381,19 @@ describe("update feeds", () => {
     try {
       const names = releaseAssetNames(version);
       const stage = () => stageRelease({ directory, repository, version, pubDate: "2026-11-15T10:00:00Z" });
-      writeFileSync(join(directory, names.windowsInstaller), "installer bytes");
+      writeBuilds(directory, names);
       writeFileSync(join(directory, names.windowsSignature), " \n");
-      writeFileSync(join(directory, names.androidApk), "apk bytes");
       assert.throws(stage, /Missing release file: OpenWhisper-Android-v0\.2\.28\.apk\.sha256/);
       writeFileSync(join(directory, names.androidChecksum), "checksum line\n");
-      assert.throws(stage, /signature is empty/);
-      writeFileSync(join(directory, names.windowsSignature), signature);
+      assert.throws(stage, /The Windows updater signature is empty/);
+      writeFileSync(join(directory, names.windowsSignature), windowsSignature);
+      writeFileSync(join(directory, names.macosUpdateArchiveSignature), "\n");
+      assert.throws(stage, /The macOS updater signature is empty/);
+      writeFileSync(join(directory, names.macosUpdateArchiveSignature), macosSignature);
+      // A Mac build that did not hand over its disk image.
+      rmSync(join(directory, names.macosDiskImage));
+      assert.throws(stage, /Missing release file: OpenWhisper_0\.2\.28_aarch64\.dmg/);
+      writeFileSync(join(directory, names.macosDiskImage), "disk image bytes");
       // An APK that changed after the build wrote its checksum.
       const builtSha256 = createHash("sha256").update("signed apk bytes").digest("hex");
       writeFileSync(join(directory, names.androidChecksum), `${builtSha256}  ${names.androidApk}\n`);
@@ -367,20 +405,20 @@ describe("update feeds", () => {
   });
 
   it("refuses feeds from another version or with the wrong checksum", () => {
-    const windows = windowsFeed({ repository, version: "0.2.27", signature, pubDate: "2026-11-15T10:00:00Z" });
+    const desktop = desktopFeed({ repository, version: "0.2.27", ...signatures, pubDate: "2026-11-15T10:00:00Z" });
     const android = { ...androidFeed({ repository, version, sha256: apkSha256 }), sha256: "00".repeat(32) };
-    const problems = checkFeeds({ repository, version, signature, apkSha256, windows, android });
+    const problems = checkFeeds({ repository, version, ...signatures, apkSha256, desktop, android });
     assert.equal(problems.length, 2);
     assert.match(problems[0], /^latest\.json is wrong\.[\s\S]*actual {3}\{"version":"0\.2\.27"/);
     assert.match(problems[1], /^OpenWhisper-Android-update\.json is wrong\.[\s\S]*actual .*"sha256":"(00){32}"/);
   });
 
   // Each change must be reported as its own feed being wrong, with both versions of that feed.
-  const feedNames = { windows: "latest.json", android: "OpenWhisper-Android-update.json" };
+  const feedNames = { desktop: "latest.json", android: "OpenWhisper-Android-update.json" };
   const wrongFeed = (which, expected, actual) =>
     `${feedNames[which]} is wrong.\n  expected ${JSON.stringify(expected)}\n  actual   ${JSON.stringify(actual)}`;
   const checkEachChange = (feeds, changes) => {
-    const check = (feed) => checkFeeds({ repository, version, signature, apkSha256, ...feed });
+    const check = (feed) => checkFeeds({ repository, version, ...signatures, apkSha256, ...feed });
     assert.deepEqual(check(feeds()), []);
     for (const [which, change] of changes) {
       const feed = feeds();
@@ -392,13 +430,21 @@ describe("update feeds", () => {
   it("refuses a feed with any of its version, link, signature or checksum changed", () => {
     const pubDate = "2026-11-15T10:00:00Z";
     const feeds = () => ({
-      windows: windowsFeed({ repository, version, signature, pubDate }),
+      desktop: desktopFeed({ repository, version, ...signatures, pubDate }),
       android: androidFeed({ repository, version, sha256: apkSha256 }),
     });
     checkEachChange(feeds, [
-      ["windows", (feed) => { feed.windows.version = "0.2.27"; }],
-      ["windows", (feed) => { feed.windows.platforms["windows-x86_64"].url += "?old"; }],
-      ["windows", (feed) => { feed.windows.platforms["windows-x86_64"].signature = "b3RoZXI="; }],
+      ["desktop", (feed) => { feed.desktop.version = "0.2.27"; }],
+      ["desktop", (feed) => { feed.desktop.platforms["windows-x86_64"].url += "?old"; }],
+      ["desktop", (feed) => { feed.desktop.platforms["windows-x86_64"].signature = "b3RoZXI="; }],
+      ["desktop", (feed) => { feed.desktop.platforms["darwin-aarch64"].url += "?old"; }],
+      ["desktop", (feed) => { feed.desktop.platforms["darwin-aarch64"].signature = "b3RoZXI="; }],
+      // Swapped signatures would make each platform reject its own update.
+      ["desktop", (feed) => {
+        const { platforms } = feed.desktop;
+        [platforms["windows-x86_64"].signature, platforms["darwin-aarch64"].signature] =
+          [platforms["darwin-aarch64"].signature, platforms["windows-x86_64"].signature];
+      }],
       ["android", (feed) => { feed.android.versionName = "0.2.27"; }],
       ["android", (feed) => { feed.android.versionCode = 2027; }],
       ["android", (feed) => { feed.android.apkUrl += "?old"; }],
@@ -408,22 +454,23 @@ describe("update feeds", () => {
 
   it("refuses changed release notes, added fields or platforms and a bad publish date", () => {
     const feeds = (pubDate = "2026-11-15T10:00:00Z") => ({
-      windows: windowsFeed({ repository, version, signature, pubDate }),
+      desktop: desktopFeed({ repository, version, ...signatures, pubDate }),
       android: androidFeed({ repository, version, sha256: apkSha256 }),
     });
-    const check = (feed) => checkFeeds({ repository, version, signature, apkSha256, ...feed });
+    const check = (feed) => checkFeeds({ repository, version, ...signatures, apkSha256, ...feed });
     assert.deepEqual(check(feeds("2027-01-31T23:59:59Z")), []);
     checkEachChange(feeds, [
-      ["windows", (feed) => { feed.windows.notes = "Other notes"; }],
-      ["windows", (feed) => { feed.windows.platforms["darwin-aarch64"] = feed.windows.platforms["windows-x86_64"]; }],
+      ["desktop", (feed) => { feed.desktop.notes = "Other notes"; }],
+      ["desktop", (feed) => { feed.desktop.platforms["darwin-x86_64"] = feed.desktop.platforms["darwin-aarch64"]; }],
+      ["desktop", (feed) => { delete feed.desktop.platforms["darwin-aarch64"]; }],
       ["android", (feed) => { feed.android.releaseNotes = "Other notes"; }],
       ["android", (feed) => { feed.android.minSdk = 28; }],
     ]);
     const undated = feeds();
-    delete undated.windows.pub_date;
+    delete undated.desktop.pub_date;
     assert.deepEqual(check(undated), [
       "latest.json has the publish date undefined.",
-      wrongFeed("windows", windowsFeed({ repository, version, signature, pubDate: undefined }), undated.windows),
+      wrongFeed("desktop", desktopFeed({ repository, version, ...signatures, pubDate: undefined }), undated.desktop),
     ]);
     for (const pubDate of ["not-a-date", "2026-02-30T10:00:00Z", "2026-11-15", "2026-11-15T10:00:00.123Z", 20261115]) {
       assert.deepEqual(check(feeds(pubDate)), [`latest.json has the publish date ${JSON.stringify(pubDate)}.`], String(pubDate));
@@ -443,6 +490,9 @@ async function runPublish(t, { history, releases, changeDraft = () => {} }) {
   t.after(() => rmSync(assets, { recursive: true, force: true }));
   writeFileSync(join(assets, names.windowsInstaller), "installer bytes");
   writeFileSync(join(assets, names.windowsSignature), "c2lnbmF0dXJl\n");
+  writeFileSync(join(assets, names.macosDiskImage), "disk image bytes");
+  writeFileSync(join(assets, names.macosUpdateArchive), "update archive bytes");
+  writeFileSync(join(assets, names.macosUpdateArchiveSignature), "bWFjIHNpZ25hdHVyZQ==\n");
   writeFileSync(join(assets, names.androidApk), "apk bytes");
   const apkSha256 = createHash("sha256").update("apk bytes").digest("hex");
   writeFileSync(join(assets, names.androidChecksum), `${apkSha256}  ${names.androidApk}\n`);
@@ -484,6 +534,14 @@ async function runPublish(t, { history, releases, changeDraft = () => {} }) {
 }
 
 describe("release publish", () => {
+  it("reads command output far larger than Node's 1 MB default", () => {
+    // From 24 Nov 2026 the paginated release list overflowed that default
+    // (spawnSync gh ENOBUFS) and every publish failed before its draft.
+    const bytes = 8 * 1024 * 1024;
+    const output = commandOutput(process.execPath, ["-e", `process.stdout.write("r".repeat(${bytes}))`]);
+    assert.equal(output.length, bytes);
+  });
+
   const published = (tag, extra = {}) => ({ tag_name: tag, draft: false, assets: [], ...extra });
   const newRelease = ["git fetch", "api repos/owner/OpenWhisper/releases", "release create", "release upload", "release view"];
 
@@ -564,7 +622,7 @@ const readRepo = (path) => readFileSync(join(repositoryRoot, path), "utf8");
 describe("release workflow", () => {
   it("releases every main push only after all tests, through a checked draft", () => {
     assert.match(workflow, /on:\n  push:\n    branches: \[main\]/);
-    for (const name of ["build-windows", "build-android"]) {
+    for (const name of ["build-windows", "build-macos", "build-android"]) {
       for (const line of [
         "needs: [plan, test-web, test-desktop, test-android]",
         "if: needs.plan.outputs.release == 'true'",
@@ -573,7 +631,7 @@ describe("release workflow", () => {
         assert.ok(job(name).includes(line), `${name}: ${line}`);
       }
     }
-    assert.match(job("publish"), /needs: \[plan, build-windows, build-android\][\s\S]*node scripts\/release\.mjs publish/);
+    assert.match(job("publish"), /needs: \[plan, build-windows, build-macos, build-android\][\s\S]*node scripts\/release\.mjs publish/);
     // publish() runs gh itself; the draft is checked before it is made latest.
     const steps = readRepo("scripts/release.mjs");
     const draft = steps.indexOf('"--draft", "--target"');
@@ -586,6 +644,7 @@ describe("release workflow", () => {
     // publish makes the fixed-name installer and APK, so the build jobs do not upload them.
     for (const [name, files] of [
       ["build-windows", ["_x64-setup.exe", "_x64-setup.exe.sig"]],
+      ["build-macos", ["_aarch64.dmg", "_aarch64.app.tar.gz", "_aarch64.app.tar.gz.sig"]],
       ["build-android", [".apk", ".apk.sha256"]],
     ]) {
       const uploaded = job(name).match(/upload-artifact@v\d[\s\S]*?path: \|\n((?: {12}\S.*\n?)+)/);
@@ -676,6 +735,40 @@ describe("build scripts", () => {
     for (const { name } of scripts) {
       assert.doesNotMatch(readRepo(`scripts/${name}`), /signer\s+generate/, name);
     }
+  });
+});
+
+describe("macOS release build", () => {
+  const build = () => readRepo("scripts/build-macos-release.sh");
+
+  it("builds on Apple silicon and signs with the release certificate during the Tauri build", () => {
+    const macos = job("build-macos");
+    assert.match(macos, /runs-on: macos-latest/);
+    for (const secret of ["MACOS_RELEASE_SIGNING_P12_BASE64", "MACOS_RELEASE_SIGNING_P12_PASSWORD", "TAURI_SIGNING_PRIVATE_KEY"]) {
+      assert.ok(macos.includes(`${secret}: \${{ secrets.${secret} }}`), secret);
+    }
+    // Tauri 2.0.0's APPLE_CERTIFICATE import cannot find a self-signed
+    // identity, so the script gives Tauri only the identity to sign with.
+    assert.match(build(), /export APPLE_SIGNING_IDENTITY="\$release_signing_sha1"/);
+    assert.match(build(), /unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD/);
+    assert.match(build(), /release_signing_sha1="99595AB5DF299FA74709D4581BA960B6578EC456"/);
+    assert.match(build(), /npm run tauri:build:signed -- --bundles app,dmg/);
+    // The rust-cache folder is the one the build uses.
+    assert.match(macos, /workspaces: apps\/desktop\/src-tauri -> target[\s\S]*build-macos-release\.sh "\$GITHUB_WORKSPACE\/apps\/desktop\/src-tauri\/target"/);
+  });
+
+  it("puts the keychain search list back on every exit", () => {
+    // Tauri's own import left its keychain in the user's search list.
+    assert.match(build(), /trap restore_keychains EXIT INT TERM/);
+    assert.ok(build().indexOf("trap restore_keychains") < build().indexOf("security list-keychains -d user -s \"${original_keychains[@]}\" \"$signing_keychain\""));
+  });
+
+  it("ships without the hardened runtime, which would block the microphone", () => {
+    // Without notarisation the hardened runtime buys nothing, and it needs an
+    // audio-input entitlement the app does not carry.
+    const config = JSON.parse(readRepo("apps/desktop/src-tauri/tauri.conf.json"));
+    assert.equal(config.bundle.macOS.hardenedRuntime, false);
+    assert.match(build(), /flags=\.\*runtime/);
   });
 });
 

@@ -1,7 +1,7 @@
 # Every push to main runs every test. When app code changed since the last
-# release tag, it then builds signed Windows and Android releases, uploads them
-# to a draft GitHub Release, checks both update feeds and publishes the draft
-# as latest. Website-only pushes stop after the tests (Vercel deploys apps/web).
+# release tag, it then builds signed Windows, macOS (Apple silicon) and Android
+# releases, uploads them to a draft GitHub Release, checks both update feeds
+# and publishes the draft as latest. Website-only pushes stop after the tests (Vercel deploys apps/web).
 # A re-run of an old run never publishes: only a commit that comes after the
 # newest release is released.
 # The release steps live in scripts/release.mjs.
@@ -141,6 +141,42 @@ jobs:
             artifacts/windows-installer/OpenWhisper_${{ needs.plan.outputs.version }}_x64-setup.exe
             artifacts/windows-installer/OpenWhisper_${{ needs.plan.outputs.version }}_x64-setup.exe.sig
 
+  build-macos:
+    needs: [plan, test-web, test-desktop, test-android]
+    # A manual run on another branch only tests; releases come from main.
+    if: needs.plan.outputs.release == 'true' && github.ref == 'refs/heads/main'
+    # Apple silicon. Signed with the self-signed open-source release
+    # certificate, not notarised (no Apple Developer ID).
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+      - name: Set version ${{ needs.plan.outputs.version }}
+        run: node scripts/release.mjs set-version ${{ needs.plan.outputs.version }}
+      - name: Build the signed macOS app, disk image and update archive
+        env:
+          MACOS_RELEASE_SIGNING_P12_BASE64: ${{ secrets.MACOS_RELEASE_SIGNING_P12_BASE64 }}
+          MACOS_RELEASE_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_RELEASE_SIGNING_P12_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: ./scripts/build-macos-release.sh "$GITHUB_WORKSPACE/apps/desktop/src-tauri/target"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          if-no-files-found: error
+          path: |
+            artifacts/macos-release/OpenWhisper_${{ needs.plan.outputs.version }}_aarch64.dmg
+            artifacts/macos-release/OpenWhisper_${{ needs.plan.outputs.version }}_aarch64.app.tar.gz
+            artifacts/macos-release/OpenWhisper_${{ needs.plan.outputs.version }}_aarch64.app.tar.gz.sig
+
   build-android:
     needs: [plan, test-web, test-desktop, test-android]
     # A manual run on another branch only tests; releases come from main.
@@ -196,7 +232,7 @@ jobs:
             apps/android/app/build/outputs/apk/public/OpenWhisper-Android-v${{ needs.plan.outputs.version }}.apk.sha256
 
   publish:
-    needs: [plan, build-windows, build-android]
+    needs: [plan, build-windows, build-macos, build-android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
