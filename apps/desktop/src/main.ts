@@ -271,8 +271,6 @@ const windowLayoutQueue = createWindowLayoutQueue((layout) =>
     width: layout.width,
     height: layout.height,
     visible: layout.visible,
-    // Sent only when true, so the app's usual layout stays width, height and visible.
-    ...(layout.canTakeKeyboard ? { canTakeKeyboard: true } : {}),
   }),
 );
 
@@ -444,6 +442,17 @@ function setWidgetHovered(next: boolean) {
   void applyOverlayLayout();
 }
 
+// macOS: the pill may take the keyboard only while its menu is open or after
+// "Show Pill", so a dictation's Cmd+V reaches the user's app. Told to the app
+// only when it changes, apart from the window's layout.
+let pillCanTakeKeyboard = false;
+function syncPillKeyboard() {
+  const allowed = menuOpen || manualOverlayReveal;
+  if (allowed === pillCanTakeKeyboard) return;
+  pillCanTakeKeyboard = allowed;
+  void invoke("overlay_set_can_take_keyboard", { allowed });
+}
+
 // Brings the page and the native window in line with the current state.
 async function applyOverlayLayout(force = false) {
   syncWidgetFrame();
@@ -466,8 +475,8 @@ async function applyOverlayLayout(force = false) {
     manualReveal: manualOverlayReveal,
     noticeShowing: noticeWidth > 0 || toastHeight > 0,
   });
-  const canTakeKeyboard = menuOpen || manualOverlayReveal;
-  await windowLayoutQueue.apply({ ...layout, visible, ...(canTakeKeyboard ? { canTakeKeyboard } : {}) }, force);
+  syncPillKeyboard();
+  await windowLayoutQueue.apply({ ...layout, visible }, force);
 }
 
 // ---------------------------------------------------------------------------

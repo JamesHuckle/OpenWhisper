@@ -40,8 +40,19 @@ function setUp(t) {
       join(app, "Contents", "Resources", "installed-from.txt"),
       `commit=${commit}\nbranch=feature\nworktree=/elsewhere\ninstalled_at=2026-12-10T15:29:00Z\n`,
     );
-  const check = (...args) => spawnSync("bash", [join(repo, checkScript), app, ...args], { encoding: "utf8" });
-  return { repo, git, feature, stamp, check };
+  // The app's log: the newest setState line says whether James is dictating.
+  const log = join(root, "openwhisper.log");
+  writeFileSync(log, "[frontend] setState transcribing -> idle\n");
+  const dictating = () => writeFileSync(log, "[frontend] setState idle -> starting\n[frontend] setState starting -> recording\n", { flag: "a" });
+  // A process that is running (this test's own node) stands in for the app.
+  const env = { ...process.env, OPENWHISPER_LOG: log, OPENWHISPER_PROCESS: "node", OPENWHISPER_IDLE_WAIT_SECONDS: "1" };
+  const check = (...args) => spawnSync("bash", [join(repo, checkScript), app, ...args], { encoding: "utf8", env });
+  const checkWithAppStopped = (...args) =>
+    spawnSync("bash", [join(repo, checkScript), app, ...args], {
+      encoding: "utf8",
+      env: { ...env, OPENWHISPER_PROCESS: "no-such-openwhisper-process" },
+    });
+  return { repo, git, feature, stamp, check, checkWithAppStopped, dictating };
 }
 
 describe("check-install-keeps-installed-work.sh", () => {
@@ -97,6 +108,22 @@ describe("check-install-keeps-installed-work.sh", () => {
     const result = check();
     assert.equal(result.status, 1);
     assert.match(result.stderr, /does not have/);
+  });
+
+  it("never replaces the app while James is dictating, and waits for him first", (t) => {
+    const { check, dictating } = setUp(t);
+    assert.equal(check("--before-replacing").status, 0, "idle: allowed");
+    dictating();
+    const result = check("--before-replacing");
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /James is dictating/);
+  });
+
+  it("only waits for dictation just before replacing, and not when the app is not running", (t) => {
+    const { check, checkWithAppStopped, dictating } = setUp(t);
+    dictating();
+    assert.equal(check().status, 0, "the early check before building does not wait");
+    assert.equal(checkWithAppStopped("--before-replacing").status, 0, "a stopped app is not dictating");
   });
 
   it("lets James's override through", (t) => {
