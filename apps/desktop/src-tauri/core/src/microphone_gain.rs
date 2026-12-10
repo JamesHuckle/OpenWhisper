@@ -32,8 +32,12 @@ pub const START_GAIN: f32 = 10.0;
 /// near 16-bit 22, well under `silent_pcm_peak`.
 const NOISE_GAIN: f32 = 0.1;
 /// Blocks quieter than this (-70 dBFS) are never speech, and do not count
-/// as room noise: a microphone's first few milliseconds are near zero
-/// (-80 to -109 dBFS measured), far below its room.
+/// as room noise: a closed microphone's first 150-320 ms are zeros, far
+/// below its room.
+/// After such a block the microphone fades in (-84, -68, -65 dBFS in 10 ms
+/// steps against a -57 dBFS room, 10 Dec 2026), so the next 100 ms do not
+/// count as room noise either.
+const FADE_IN_BLOCKS: u32 = 10;
 const NOISE_FLOOR_RMS: f32 = 0.000_316;
 /// Sound this far above the noise estimate is speech: 4 times, +12 dB.
 const SPEECH_OVER_NOISE: f32 = 4.0;
@@ -86,6 +90,8 @@ pub struct MicrophoneGain {
     seed_noise: f32,
     /// Blocks heard so far.
     blocks_heard: usize,
+    /// Blocks since the last one under NOISE_FLOOR_RMS.
+    blocks_live: u32,
     /// The quietest smoothed level of this whole recording.
     quietest: f32,
 }
@@ -110,6 +116,7 @@ impl MicrophoneGain {
             hold: 0,
             seed_noise: room_noise.unwrap_or(DEFAULT_ROOM_NOISE),
             blocks_heard: 0,
+            blocks_live: 0,
             quietest: f32::MAX,
         }
     }
@@ -147,13 +154,19 @@ impl MicrophoneGain {
     fn hear_block(&mut self, output: &mut Vec<f32>) {
         let samples = std::mem::replace(&mut self.pending, Vec::with_capacity(BLOCK));
         let power = samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32;
+        // Smoothing starts afresh after a dead block, so it does not fade in.
         let smoothed = match self.smoothed_power {
-            Some(last) => last + LEVEL_SMOOTHING * (power - last),
-            None => power,
+            Some(last) if self.blocks_live > 0 => last + LEVEL_SMOOTHING * (power - last),
+            _ => power,
         };
         self.smoothed_power = Some(smoothed);
         let level = smoothed.sqrt();
-        if level > NOISE_FLOOR_RMS {
+        self.blocks_live = if power.sqrt() < NOISE_FLOOR_RMS {
+            0
+        } else {
+            self.blocks_live + 1
+        };
+        if self.blocks_live > FADE_IN_BLOCKS {
             if self.recent_levels.len() == NOISE_WINDOW_BLOCKS {
                 self.recent_levels.pop_front();
             }
@@ -313,11 +326,22 @@ mod tests {
     }
 
     #[test]
-    fn ignores_the_microphones_silent_first_milliseconds() {
-        let input = [vec![0.0; 1200], noise(ROOM_NOISE, 3.0)].concat();
-        let output = gained(&input, 512);
+    fn ignores_the_microphones_silent_start_and_fade_in() {
+        // As measured: a blip, zeros, then a fade-in to the room.
+        let fade_in: Vec<f32> = [0.000_06, 0.000_4, 0.000_56]
+            .iter()
+            .flat_map(|&level| noise(level, 0.01))
+            .collect();
+        let input = [noise(ROOM_NOISE, 0.02), vec![0.0; 4800], fade_in, noise(ROOM_NOISE, 3.0)]
+            .concat();
+        let mut gain = MicrophoneGain::default();
+        let mut output = Vec::new();
+        gain.push(&input, &mut output);
+        gain.finish(&mut output);
         let peak_16_bit = peak(&output) * 32768.0;
         assert!(peak_16_bit < 100.0, "16-bit peak {peak_16_bit}");
+        let room_db = 20.0 * gain.room_noise().unwrap().log10();
+        assert!(room_db > -62.0, "room noise {room_db} dBFS");
     }
 
     #[test]
