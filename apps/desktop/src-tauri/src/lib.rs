@@ -17,10 +17,9 @@ use openwhisper_core::{
 };
 
 use anyhow::{anyhow, Result};
-use overlay_geometry::{
-    overlay_placement, MonitorTransitionDebouncer, OverlayAnchor, OverlayLayoutSpec,
-    OverlayPlacement, OverlayRevealIntent, PlacementVisibility,
-};
+use overlay_geometry::OverlayRevealIntent;
+#[cfg(target_os = "macos")]
+use overlay_geometry::OverlayLayoutSpec;
 use paste_target::WriteOutcome;
 use recordings::{
     append_audio, begin_recording, begin_transcription, close_left_open, finish_recording,
@@ -51,126 +50,22 @@ use tauri_plugin_opener::OpenerExt;
 use transcriber::SavedAudio;
 use transcription_sessions::{SessionStart, Sessions, SESSION_EVENT};
 
-/// How often the pill checks which monitor the cursor is on while it is
-/// moving to another one.
-#[cfg(target_os = "windows")]
-const MONITOR_FOLLOW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
-
-/// The longest the pill waits between checks when the mouse hook reports no
-/// monitor change: it catches display changes the hook cannot see (a new
-/// resolution or scaling, a monitor plugged in or removed).
-#[cfg(target_os = "windows")]
-const MONITOR_FALLBACK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// How long the pill waits after a failed move to another monitor before
-/// it tries again.
-#[cfg(target_os = "windows")]
-const MONITOR_RETRY_AFTER_FAILURE: std::time::Duration = std::time::Duration::from_secs(1);
-
+#[derive(Default)]
 struct AppState {
     // Set once the app starts. Each dictation is a session here; none waits
     // for another, so Cancel and settings saves never queue behind one.
     transcription: OnceLock<Sessions>,
     settings: std::sync::Mutex<AppSettings>,
-    overlay_anchor: std::sync::Mutex<Option<OverlayAnchor>>,
+    #[cfg(target_os = "windows")]
+    pill: overlay_positioner::PillPlacement,
+    #[cfg(target_os = "macos")]
     overlay_layout: std::sync::Mutex<Option<OverlayLayoutSpec>>,
-    // Held while the pill is placed. A page layout waits for it; a monitor
-    // move skips its turn and tries again.
-    placing: tokio::sync::Mutex<()>,
     // Microphone recordings in progress, by recording id. Each keeps its
     // file open until the recording is transcribed or finished, or the page
     // that started it is reloaded.
     recordings: std::sync::Mutex<HashMap<String, ActiveRecording>>,
     // How many pages the main window has started loading.
     page_loads: AtomicU64,
-}
-
-fn resolve_overlay_anchor(state: &AppState) -> Option<OverlayAnchor> {
-    let mut guard = lock(&state.overlay_anchor);
-
-    #[cfg(target_os = "windows")]
-    if guard.is_none() {
-        if let Some(anchor) = overlay_positioner::cursor_monitor_anchor()
-            .or_else(overlay_positioner::primary_monitor_anchor)
-        {
-            *guard = Some(anchor);
-        }
-    }
-
-    *guard
-}
-
-/// The pill's monitor, and where the pill goes on it, once the page has
-/// committed a layout.
-fn current_placement(state: &AppState) -> Option<(OverlayAnchor, OverlayPlacement)> {
-    let anchor = resolve_overlay_anchor(state)?;
-    let layout = (*lock(&state.overlay_layout))?;
-    Some((anchor, overlay_placement(anchor, layout)))
-}
-
-#[cfg(target_os = "windows")]
-fn sync_overlay_window_to_anchor(app: &AppHandle, anchor: OverlayAnchor) -> Result<bool, String> {
-    let state = app.state::<Arc<AppState>>().inner().clone();
-    let Ok(_placing) = state.placing.try_lock() else {
-        return Ok(false);
-    };
-
-    let previous = *lock(&state.overlay_anchor);
-    if previous == Some(anchor) {
-        return Ok(true);
-    }
-    let Some(layout) = *lock(&state.overlay_layout) else {
-        return Ok(false);
-    };
-    let Some(window) = app.get_webview_window("main") else {
-        return Ok(false);
-    };
-    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-    let placement = overlay_placement(anchor, layout);
-    let was_visible = window.is_visible().map_err(|e| e.to_string())?;
-
-    // A pill that was visible comes back at its last good placement if the
-    // move fails, so a failed move never hides it for good.
-    let restore = was_visible
-        .then(|| previous.map_or(placement, |previous| overlay_placement(previous, layout)));
-    let moved = overlay_positioner::move_hidden(hwnd, placement, restore);
-    if was_visible {
-        overlay_positioner::reassert_topmost(hwnd);
-    }
-    let correction_count = moved?;
-    log_line!(
-        "window",
-        "monitor commit id={} anchor=({}, {}) dpi={} position=({}, {}) size={}x{} hidden_corrections={}",
-        anchor.monitor_id,
-        anchor.center_x,
-        anchor.bottom_y,
-        anchor.dpi,
-        placement.position.x,
-        placement.position.y,
-        placement.size.width,
-        placement.size.height,
-        correction_count
-    );
-
-    *lock(&state.overlay_anchor) = Some(anchor);
-    Ok(true)
-}
-
-#[cfg(target_os = "windows")]
-fn position_main_window_before_reveal(app: &AppHandle) -> Result<bool, String> {
-    let state = app.state::<Arc<AppState>>().inner().clone();
-    let Some(window) = app.get_webview_window("main") else {
-        return Ok(false);
-    };
-    let Some((_, placement)) = current_placement(&state) else {
-        return Ok(false);
-    };
-    overlay_positioner::set_window_placement(
-        window.hwnd().map_err(|e| e.to_string())?.0 as isize,
-        placement,
-        PlacementVisibility::Keep,
-    )?;
-    Ok(true)
 }
 
 /// Sizes the pill window and puts it at the bottom centre of the screen under
@@ -553,68 +448,15 @@ async fn overlay_apply_layout(
     height: f64,
     visible: bool,
 ) -> Result<(), String> {
-    let app_state = state.inner().clone();
-
     #[cfg(target_os = "windows")]
-    {
-        let _placing = app_state.placing.lock().await;
-        *lock(&app_state.overlay_layout) = Some(OverlayLayoutSpec { width, height });
-
-        if let Some((anchor, placement)) = current_placement(&app_state) {
-            let was_visible = window.is_visible().map_err(|e| e.to_string())?;
-            let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-            log_line!(
-                "layout",
-                "commit logical={}x{} anchor=({}, {}) dpi={} physical={}x{} position=({}, {}) visible={}",
-                width,
-                height,
-                anchor.center_x,
-                anchor.bottom_y,
-                anchor.dpi,
-                placement.size.width,
-                placement.size.height,
-                placement.position.x,
-                placement.position.y,
-                was_visible
-            );
-            if visible && !was_visible {
-                // A hidden pill is shown only once Windows has settled it at
-                // its placement. The checks sleep (at most about 100 ms), so
-                // they run off the async runtime's threads.
-                tauri::async_runtime::spawn_blocking(move || {
-                    overlay_positioner::settle_hidden_at(hwnd, placement)?
-                        .ok_or_else(|| "Initial overlay placement did not settle".to_string())?;
-                    overlay_positioner::set_window_placement(
-                        hwnd,
-                        placement,
-                        PlacementVisibility::Show,
-                    )
-                })
-                .await
-                .map_err(|e| e.to_string())??;
-            } else {
-                let visibility = if visible {
-                    PlacementVisibility::Keep
-                } else {
-                    PlacementVisibility::HideWithoutRedraw
-                };
-                overlay_positioner::set_window_placement(hwnd, placement, visibility)?;
-            }
-            // The recording pill can appear while the window is already up (an
-            // idle→recording transition is a Keep, not a Show). Re-raise it to
-            // the top of the topmost band on every visible layout commit so the
-            // active listening pill is never occluded by other topmost windows.
-            if visible {
-                overlay_positioner::reassert_topmost(hwnd);
-            }
-            return Ok(());
-        }
+    if state.pill.apply_layout(&window, width, height, visible).await? {
+        return Ok(());
     }
 
     #[cfg(target_os = "macos")]
     {
         let layout = OverlayLayoutSpec { width, height };
-        *lock(&app_state.overlay_layout) = Some(layout);
+        *lock(&state.overlay_layout) = Some(layout);
         place_on_mac(&window, layout)?;
     }
     #[cfg(not(target_os = "macos"))]
@@ -711,14 +553,14 @@ fn reveal_window(app: &AppHandle, intent: OverlayRevealIntent) {
     }
     if let Some(window) = app.get_webview_window("main") {
         #[cfg(target_os = "windows")]
-        match position_main_window_before_reveal(app) {
+        match app.state::<Arc<AppState>>().pill.place_before_reveal(&window) {
             Ok(true) => {}
             Ok(false) => {
                 log_line!("window", "reveal deferred until layout is committed");
                 return;
             }
             Err(err) => {
-                log_line!("window", "position_main_window_before_reveal failed: {err}");
+                log_line!("window", "place_before_reveal failed: {err}");
                 return;
             }
         }
@@ -817,20 +659,10 @@ fn start_log(app: &AppHandle) {
 }
 
 pub fn run() {
-    let app_state = Arc::new(AppState {
-        transcription: OnceLock::new(),
-        settings: std::sync::Mutex::new(AppSettings::default()),
-        overlay_anchor: std::sync::Mutex::new(None),
-        overlay_layout: std::sync::Mutex::new(None),
-        placing: tokio::sync::Mutex::new(()),
-        recordings: std::sync::Mutex::new(HashMap::new()),
-        page_loads: AtomicU64::new(0),
-    });
-
     tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(app_state)
+        .manage(Arc::new(AppState::default()))
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .args(["--autostart"])
@@ -948,58 +780,12 @@ pub fn run() {
                 // macOS keeps the pill where it is; only Windows follows the cursor.
                 #[cfg(target_os = "macos")]
                 drop(monitor_woken);
-                // Moves the pill to the monitor the cursor is on. It runs on
-                // its own thread so a monitor move never delays a shortcut.
-                // It sleeps until the mouse hook sees the cursor enter another
-                // monitor, or for at most MONITOR_FALLBACK_INTERVAL, so an
-                // idle app does almost no work here.
                 #[cfg(target_os = "windows")]
                 {
-                let monitor_handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    use std::sync::mpsc::RecvTimeoutError;
-                    let mut monitor_transition = MonitorTransitionDebouncer::default();
-                    loop {
-                        if let Err(RecvTimeoutError::Disconnected) =
-                            monitor_woken.recv_timeout(MONITOR_FALLBACK_INTERVAL)
-                        {
-                            // The hook thread has gone: check on a timer instead.
-                            std::thread::sleep(MONITOR_FOLLOW_INTERVAL);
-                        }
-                        // Crossing several monitors sends several wake-ups;
-                        // one check below covers them all.
-                        while monitor_woken.try_recv().is_ok() {}
-
-                        monitor_transition.reset();
-                        // Follow the cursor until the pill is on its monitor.
-                        while let Some(cursor_anchor) = overlay_positioner::cursor_monitor_anchor() {
-                            let current_anchor =
-                                *lock(&monitor_handle.state::<Arc<AppState>>().overlay_anchor);
-                            if current_anchor == Some(cursor_anchor) {
-                                break;
-                            }
-
-                            // Require two consecutive 100 ms observations before
-                            // gathering and committing the destination geometry.
-                            if let Some(target) =
-                                monitor_transition.observe(current_anchor, cursor_anchor)
-                            {
-                                match sync_overlay_window_to_anchor(&monitor_handle, target) {
-                                    Ok(true) => break,
-                                    Ok(false) => {}
-                                    Err(err) => {
-                                        log_line!("window", "monitor switch failed: {err}");
-                                        // A failed move shows the pill again where
-                                        // it was; wait before the next try so it
-                                        // does not flicker between attempts.
-                                        std::thread::sleep(MONITOR_RETRY_AFTER_FAILURE);
-                                    }
-                                }
-                            }
-                            std::thread::sleep(MONITOR_FOLLOW_INTERVAL);
-                        }
-                    }
-                });
+                    let app = app.handle().clone();
+                    std::thread::spawn(move || {
+                        app.state::<Arc<AppState>>().pill.follow_cursor_monitor(&app, monitor_woken)
+                    });
                 }
             }
 

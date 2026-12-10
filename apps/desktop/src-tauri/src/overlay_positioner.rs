@@ -1,15 +1,19 @@
-//! Finds the monitor under the cursor and places the pill window with Win32
-//! calls (Windows only). The placement maths is in `overlay_geometry.rs`.
-//! Callers pass and get window and monitor handles as `isize`; they become
-//! `HWND` and `HMONITOR` only here.
+//! Where the pill is (`PillPlacement`), on the monitor under the cursor, and
+//! the Win32 calls that place it (Windows only). The placement maths is in
+//! `overlay_geometry.rs`. Callers pass and get window and monitor handles as
+//! `isize`; they become `HWND` and `HMONITOR` only here.
 
+use openwhisper_core::{log_line, sync::lock};
 use openwhisper_core::overlay_geometry::{
-    move_overlay_hidden, overlay_bottom_anchor, settle_hidden, OverlayAnchor, OverlayPlacement,
+    move_overlay_hidden, overlay_bottom_anchor, overlay_placement, settle_hidden,
+    MonitorTransitionDebouncer, OverlayAnchor, OverlayLayoutSpec, OverlayPlacement,
     PlacementVisibility, Position, Size,
 };
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::sync::{mpsc::{Receiver, RecvTimeoutError}, Mutex};
 use std::time::Duration;
+use tauri::{AppHandle, Manager, WebviewWindow, Window};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONULL,
@@ -21,6 +25,210 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SET_WINDOW_POS_FLAGS, SWP_DEFERERASE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOCOPYBITS,
     SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
 };
+
+/// How often the pill checks which monitor the cursor is on while it is
+/// moving to another one.
+const MONITOR_FOLLOW_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The longest the pill waits between checks when the mouse hook reports no
+/// monitor change: it catches display changes the hook cannot see (a new
+/// resolution or scaling, a monitor plugged in or removed).
+const MONITOR_FALLBACK_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How long the pill waits after a failed move to another monitor before
+/// it tries again.
+const MONITOR_RETRY_AFTER_FAILURE: Duration = Duration::from_secs(1);
+
+/// The pill's monitor and the page's last committed layout.
+#[derive(Default)]
+pub struct PillPlacement {
+    anchor: Mutex<Option<OverlayAnchor>>,
+    layout: Mutex<Option<OverlayLayoutSpec>>,
+    // Held while the pill is placed. A page layout waits for it; a monitor
+    // move skips its turn and tries again.
+    placing: tokio::sync::Mutex<()>,
+}
+
+impl PillPlacement {
+    fn resolve_anchor(&self) -> Option<OverlayAnchor> {
+        let mut anchor = lock(&self.anchor);
+        if anchor.is_none() {
+            *anchor = cursor_monitor_anchor().or_else(primary_monitor_anchor);
+        }
+        *anchor
+    }
+
+    /// The pill's monitor, and where the pill goes on it, once the page has
+    /// committed a layout.
+    fn current_placement(&self) -> Option<(OverlayAnchor, OverlayPlacement)> {
+        let anchor = self.resolve_anchor()?;
+        let layout = (*lock(&self.layout))?;
+        Some((anchor, overlay_placement(anchor, layout)))
+    }
+
+    /// Stores the page's layout and places the pill for it; false with no monitor.
+    pub async fn apply_layout(
+        &self,
+        window: &Window,
+        width: f64,
+        height: f64,
+        visible: bool,
+    ) -> Result<bool, String> {
+        let _placing = self.placing.lock().await;
+        *lock(&self.layout) = Some(OverlayLayoutSpec { width, height });
+
+        let Some((anchor, placement)) = self.current_placement() else {
+            return Ok(false);
+        };
+        let was_visible = window.is_visible().map_err(|e| e.to_string())?;
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        log_line!(
+            "layout",
+            "commit logical={}x{} anchor=({}, {}) dpi={} physical={}x{} position=({}, {}) visible={}",
+            width,
+            height,
+            anchor.center_x,
+            anchor.bottom_y,
+            anchor.dpi,
+            placement.size.width,
+            placement.size.height,
+            placement.position.x,
+            placement.position.y,
+            was_visible
+        );
+        if visible && !was_visible {
+            // A hidden pill is shown only once Windows has settled it at
+            // its placement. The checks sleep (at most about 100 ms), so
+            // they run off the async runtime's threads.
+            tauri::async_runtime::spawn_blocking(move || {
+                settle_hidden_at(hwnd, placement)?
+                    .ok_or_else(|| "Initial overlay placement did not settle".to_string())?;
+                set_window_placement(hwnd, placement, PlacementVisibility::Show)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+        } else {
+            let visibility = if visible {
+                PlacementVisibility::Keep
+            } else {
+                PlacementVisibility::HideWithoutRedraw
+            };
+            set_window_placement(hwnd, placement, visibility)?;
+        }
+        // The recording pill can appear while the window is already up (an
+        // idle→recording transition is a Keep, not a Show). Re-raise it to
+        // the top of the topmost band on every visible layout commit so the
+        // active listening pill is never occluded by other topmost windows.
+        if visible {
+            reassert_topmost(hwnd);
+        }
+        Ok(true)
+    }
+
+    /// Moves the pill to `anchor`'s monitor; false when it cannot try yet.
+    fn move_to_monitor(&self, app: &AppHandle, anchor: OverlayAnchor) -> Result<bool, String> {
+        let Ok(_placing) = self.placing.try_lock() else {
+            return Ok(false);
+        };
+
+        let previous = *lock(&self.anchor);
+        if previous == Some(anchor) {
+            return Ok(true);
+        }
+        let Some(layout) = *lock(&self.layout) else {
+            return Ok(false);
+        };
+        let Some(window) = app.get_webview_window("main") else {
+            return Ok(false);
+        };
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let placement = overlay_placement(anchor, layout);
+        let was_visible = window.is_visible().map_err(|e| e.to_string())?;
+
+        // A pill that was visible comes back at its last good placement if the
+        // move fails, so a failed move never hides it for good.
+        let restore = was_visible
+            .then(|| previous.map_or(placement, |previous| overlay_placement(previous, layout)));
+        let moved = move_hidden(hwnd, placement, restore);
+        if was_visible {
+            reassert_topmost(hwnd);
+        }
+        let correction_count = moved?;
+        log_line!(
+            "window",
+            "monitor commit id={} anchor=({}, {}) dpi={} position=({}, {}) size={}x{} hidden_corrections={}",
+            anchor.monitor_id,
+            anchor.center_x,
+            anchor.bottom_y,
+            anchor.dpi,
+            placement.position.x,
+            placement.position.y,
+            placement.size.width,
+            placement.size.height,
+            correction_count
+        );
+
+        *lock(&self.anchor) = Some(anchor);
+        Ok(true)
+    }
+
+    /// Places the pill before it is shown; false until a layout is committed.
+    pub fn place_before_reveal(&self, window: &WebviewWindow) -> Result<bool, String> {
+        let Some((_, placement)) = self.current_placement() else {
+            return Ok(false);
+        };
+        set_window_placement(
+            window.hwnd().map_err(|e| e.to_string())?.0 as isize,
+            placement,
+            PlacementVisibility::Keep,
+        )?;
+        Ok(true)
+    }
+
+    /// Moves the pill to the cursor's monitor, forever, on its own thread so a
+    /// move never delays a shortcut. It sleeps until the mouse hook sees the
+    /// cursor enter another monitor, or for at most MONITOR_FALLBACK_INTERVAL.
+    pub fn follow_cursor_monitor(&self, app: &AppHandle, woken: Receiver<()>) {
+        let mut monitor_transition = MonitorTransitionDebouncer::default();
+        loop {
+            if let Err(RecvTimeoutError::Disconnected) =
+                woken.recv_timeout(MONITOR_FALLBACK_INTERVAL)
+            {
+                // The hook thread has gone: check on a timer instead.
+                std::thread::sleep(MONITOR_FOLLOW_INTERVAL);
+            }
+            // Crossing several monitors sends several wake-ups; one check
+            // below covers them all.
+            while woken.try_recv().is_ok() {}
+
+            monitor_transition.reset();
+            // Follow the cursor until the pill is on its monitor.
+            while let Some(cursor_anchor) = cursor_monitor_anchor() {
+                let current_anchor = *lock(&self.anchor);
+                if current_anchor == Some(cursor_anchor) {
+                    break;
+                }
+
+                // Require two consecutive 100 ms observations before
+                // gathering and committing the destination geometry.
+                if let Some(target) = monitor_transition.observe(current_anchor, cursor_anchor) {
+                    match self.move_to_monitor(app, target) {
+                        Ok(true) => break,
+                        Ok(false) => {}
+                        Err(err) => {
+                            log_line!("window", "monitor switch failed: {err}");
+                            // A failed move shows the pill again where it
+                            // was; wait before the next try so it does not
+                            // flicker between attempts.
+                            std::thread::sleep(MONITOR_RETRY_AFTER_FAILURE);
+                        }
+                    }
+                }
+                std::thread::sleep(MONITOR_FOLLOW_INTERVAL);
+            }
+        }
+    }
+}
 
 pub(crate) fn to_hwnd(handle: isize) -> HWND {
     HWND(handle as *mut c_void)
@@ -59,11 +267,11 @@ fn monitor_anchor_at(point: POINT, fallback: MONITOR_FROM_FLAGS) -> Option<Overl
     })
 }
 
-pub fn primary_monitor_anchor() -> Option<OverlayAnchor> {
+fn primary_monitor_anchor() -> Option<OverlayAnchor> {
     monitor_anchor_at(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
 }
 
-pub fn cursor_monitor_anchor() -> Option<OverlayAnchor> {
+fn cursor_monitor_anchor() -> Option<OverlayAnchor> {
     let mut cursor = POINT::default();
     unsafe { GetCursorPos(&mut cursor) }.ok()?;
     // A cursor crossing a physical gap between displays belongs to no
@@ -77,7 +285,7 @@ pub fn monitor_at(x: i32, y: i32) -> isize {
     unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) }.0 as isize
 }
 
-pub fn set_window_placement(
+fn set_window_placement(
     hwnd: isize,
     placement: OverlayPlacement,
     visibility: PlacementVisibility,
@@ -152,7 +360,7 @@ fn wait_for_placement_to_settle() {
 
 /// `settle_hidden` on the real window. Sleeps between checks (at most about
 /// 100 ms), so async callers run it off the runtime's threads.
-pub fn settle_hidden_at(hwnd: isize, target: OverlayPlacement) -> Result<Option<u8>, String> {
+fn settle_hidden_at(hwnd: isize, target: OverlayPlacement) -> Result<Option<u8>, String> {
     settle_hidden(
         target,
         |placement, visibility| set_window_placement(hwnd, placement, visibility),
@@ -162,7 +370,7 @@ pub fn settle_hidden_at(hwnd: isize, target: OverlayPlacement) -> Result<Option<
 }
 
 /// `move_overlay_hidden` on the real window.
-pub fn move_hidden(
+fn move_hidden(
     hwnd: isize,
     target: OverlayPlacement,
     restore: Option<OverlayPlacement>,
