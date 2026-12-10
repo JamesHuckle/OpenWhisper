@@ -566,8 +566,12 @@ fn reveal_window(app: &AppHandle, intent: OverlayRevealIntent) {
         }
 
         // At the bottom of the screen the cursor is on now.
+        // Copied out first: the window calls wait for the main thread, which
+        // may itself be waiting for this lock.
         #[cfg(target_os = "macos")]
-        if let Some(layout) = *lock(&app.state::<Arc<AppState>>().overlay_layout) {
+        let layout = *lock(&app.state::<Arc<AppState>>().overlay_layout);
+        #[cfg(target_os = "macos")]
+        if let Some(layout) = layout {
             if let Err(err) = place_on_mac(&window.as_ref().window(), layout) {
                 log_line!("window", "placing the pill failed: {err}");
             }
