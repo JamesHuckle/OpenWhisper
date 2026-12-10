@@ -6,10 +6,10 @@ import {
 } from "./target-write";
 
 describe("final transcript notices", () => {
-  it("confirms text written into the target field", () => {
-    expect(finalWriteNotice({ outcome: "replaced" })).toBe("Transcribed live");
-    expect(finalWriteNotice({ outcome: "kept" })).toBe("Transcribed live");
-    expect(finalWriteNotice({ outcome: "pasted" })).toBe("Transcribed and pasted");
+  it("stays quiet when the text was written into the target field", () => {
+    expect(finalWriteNotice({ outcome: "replaced" })).toBeNull();
+    expect(finalWriteNotice({ outcome: "kept" })).toBeNull();
+    expect(finalWriteNotice({ outcome: "pasted" })).toBeNull();
   });
 
   it("says why the transcript was copied instead of typed", () => {
@@ -79,7 +79,7 @@ describe("delivering the final transcript", () => {
     await deliverFinalTranscript(run.steps);
     expect(run.saved).toEqual([{ status: "complete", transcript: "Hello world" }]);
     expect(run.order).toEqual(["saveRecording", "insert_final_text"]);
-    expect(run.notices).toEqual(["Transcribed and pasted"]);
+    expect(run.notices).toEqual([]);
   });
 
   it("saves the transcript before copying it", async () => {

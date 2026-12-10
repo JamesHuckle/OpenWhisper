@@ -13,14 +13,17 @@ export type TargetWrite = {
   reason?: string;
 };
 
-/** The short notice shown after the final transcript is written. */
-export function finalWriteNotice(write: TargetWrite): string {
+/**
+ * The short notice shown after the final transcript is written, or null when
+ * the text landed in the field as asked: a successful dictation stays quiet,
+ * and notices are kept for when the transcript was only copied.
+ */
+export function finalWriteNotice(write: TargetWrite): string | null {
   switch (write.outcome) {
     case "replaced":
     case "kept":
-      return "Transcribed live";
     case "pasted":
-      return "Transcribed and pasted";
+      return null;
     default:
       switch (write.reason) {
         case "password_field":
@@ -71,7 +74,8 @@ export async function deliverFinalTranscript(steps: FinalTranscriptDelivery): Pr
       notify("Transcript copied to clipboard", 3000);
     } else {
       const write = (await invoke("insert_final_text", { text: transcript })) as TargetWrite;
-      notify(finalWriteNotice(write), write.outcome === "copied" ? 5000 : 2000);
+      const notice = finalWriteNotice(write);
+      if (notice) notify(notice, 5000);
     }
   } catch (error) {
     log(`final transcript delivery failed=${errorMessage(error, "unknown error")}`);
