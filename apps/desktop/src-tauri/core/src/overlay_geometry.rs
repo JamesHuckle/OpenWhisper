@@ -235,16 +235,22 @@ pub fn settle_hidden(
     Ok((stable_samples >= 2 && matches(target)?).then_some(correction_count))
 }
 
-/// Whether showing the pill may take keyboard focus.
+/// Whether showing the pill may take keyboard focus, and whether it opens
+/// the settings menu (the tray's Settings item).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OverlayRevealIntent {
     Passive,
     Interactive,
+    Settings,
 }
 
 impl OverlayRevealIntent {
     pub fn should_focus(self) -> bool {
-        matches!(self, Self::Interactive)
+        matches!(self, Self::Interactive | Self::Settings)
+    }
+
+    pub fn opens_settings(self) -> bool {
+        matches!(self, Self::Settings)
     }
 }
 
@@ -352,6 +358,9 @@ mod tests {
     fn passive_overlay_reveals_never_take_keyboard_focus() {
         assert!(!OverlayRevealIntent::Passive.should_focus());
         assert!(OverlayRevealIntent::Interactive.should_focus());
+        assert!(OverlayRevealIntent::Settings.should_focus());
+        assert!(OverlayRevealIntent::Settings.opens_settings());
+        assert!(!OverlayRevealIntent::Interactive.opens_settings());
     }
 
     #[test]

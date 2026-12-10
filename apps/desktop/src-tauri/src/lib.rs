@@ -30,7 +30,7 @@ use recordings::{
     recover_interrupted, stop_live_audio, take_live_audio, wait_until_saved, ActiveRecording,
     RecordingMetadata,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use settings::{frontend_settings_from, AppSettings, FrontendSettings, SettingsChange};
 use std::collections::HashMap;
 use std::fs;
@@ -41,7 +41,7 @@ use sync::lock;
 use tauri::{
     ipc::{InvokeBody, Request},
     menu::{Menu, MenuItem, PredefinedMenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::TrayIconBuilder,
     webview::PageLoadEvent,
     AppHandle, Emitter, LogicalSize, Manager, State, Window, WindowEvent,
 };
@@ -587,6 +587,14 @@ fn make_tray_icon() -> tauri::image::Image<'static> {
         .to_owned()
 }
 
+/// What the page is told when the pill is shown.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OverlayReveal {
+    focused: bool,
+    open_settings: bool,
+}
+
 fn reveal_window(app: &AppHandle, intent: OverlayRevealIntent) {
     if matches!(intent, OverlayRevealIntent::Passive) {
         if !lock(&app.state::<Arc<AppState>>().settings).show_idle_pill {
@@ -612,6 +620,8 @@ fn place_and_show(app: &AppHandle, intent: OverlayRevealIntent) {
         #[cfg(target_os = "windows")]
         match app.state::<Arc<AppState>>().pill.place_before_reveal(&window) {
             Ok(true) => {}
+            // Only before the page's first layout: the page shows itself
+            // then, and is not loaded yet to open the settings menu.
             Ok(false) => {
                 log_line!("window", "reveal deferred until layout is committed");
                 return;
@@ -642,24 +652,45 @@ fn place_and_show(app: &AppHandle, intent: OverlayRevealIntent) {
         if intent.should_focus() {
             let _ = window.set_focus();
         }
-        let _ = window.emit("overlay-revealed", intent.should_focus());
+        // One event, so the page opens the settings menu after it handles
+        // the reveal, never before.
+        let _ = window.emit(
+            "overlay-revealed",
+            OverlayReveal { focused: intent.should_focus(), open_settings: intent.opens_settings() },
+        );
     }
 }
 
 fn setup_tray(app: &tauri::App) -> Result<()> {
+    let settings_i = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let show_i = MenuItem::with_id(app, "show", "Show Pill", true, None::<&str>)?;
     let record_i = MenuItem::with_id(app, "record", "Toggle Recording", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit_i = MenuItem::with_id(app, "quit", "Quit OpenWhisper", true, None::<&str>)?;
 
-    let menu = Menu::with_items(app, &[&show_i, &record_i, &sep, &quit_i])?;
+    let menu = Menu::with_items(app, &[&settings_i, &show_i, &record_i, &sep, &quit_i])?;
 
+    // Left or right click opens the menu (macOS menu bar and Windows tray).
     TrayIconBuilder::new()
         .icon(make_tray_icon())
         .tooltip("OpenWhisper – Ctrl+Space to talk")
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id.as_ref() {
+            "settings" => {
+                // macOS gives focus back to the previous app as the menu
+                // closes, so reveal just after that or the panel closes.
+                #[cfg(target_os = "macos")]
+                {
+                    let handle = app.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                        reveal_window(&handle, OverlayRevealIntent::Settings);
+                    });
+                }
+                #[cfg(not(target_os = "macos"))]
+                reveal_window(app, OverlayRevealIntent::Settings);
+            }
             "show" => reveal_window(app, OverlayRevealIntent::Interactive),
             "record" => {
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -669,17 +700,6 @@ fn setup_tray(app: &tauri::App) -> Result<()> {
             }
             "quit" => app.exit(0),
             _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                let app = tray.app_handle();
-                reveal_window(&app, OverlayRevealIntent::Interactive);
-            }
         })
         .build(app)?;
 
@@ -739,7 +759,9 @@ pub fn run() {
                     api.prevent_close();
                     reveal_window(&window.app_handle(), OverlayRevealIntent::Passive);
                 }
+                WindowEvent::Focused(true) => log_line!("window", "focus gained"),
                 WindowEvent::Focused(false) => {
+                    log_line!("window", "focus lost");
                     if std::env::var_os("OPENWHISPER_UI_TEST").is_none() {
                         let _ = window.emit("overlay-lost-focus", ());
                     }
@@ -806,7 +828,13 @@ pub fn run() {
                 let (shortcut_sender, shortcuts) = std::sync::mpsc::channel();
                 CTRL_SPACE.set_sender(shortcut_sender);
                 let (monitor_wake, monitor_woken) = std::sync::mpsc::channel::<()>();
-                std::thread::spawn(move || text_inserter::install_input_hooks(monitor_wake));
+                // A test copy run beside the installed app leaves Ctrl+Space
+                // to it, so a dictation is never caught twice.
+                if std::env::var_os("OPENWHISPER_WITHOUT_GLOBAL_SHORTCUT").is_some() {
+                    log_line!("shortcut", "global shortcut off (test copy)");
+                } else {
+                    std::thread::spawn(move || text_inserter::install_input_hooks(monitor_wake));
+                }
 
                 // Handles each shortcut in the order the keys were pressed,
                 // sleeping until the hook thread sends one, so an idle app

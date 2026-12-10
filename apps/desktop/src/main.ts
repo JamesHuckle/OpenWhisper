@@ -178,7 +178,7 @@ app.innerHTML = `
           <span class="toggle-thumb"></span>
         </label>
       </div>
-      <div class="menu-prompt-hint">Turn this off to completely hide the collapsed pill. Use the tray icon to show it again.</div>
+      <div class="menu-prompt-hint">Turn this off to completely hide the collapsed pill. Click the OpenWhisper icon in the menu bar or tray and choose Show Pill or Settings to bring it back.</div>
       <div class="menu-divider"></div>
       <div class="menu-section">Shortcut</div>
       <div class="menu-toggle-row">
@@ -642,12 +642,15 @@ widget.addEventListener("pointerleave", handleWidgetPointerLeave);
 
 document.addEventListener("click", (e) => {
   if (menuOpen && !micMenu.contains(e.target as Node)) {
+    logDebug("menu closed: click outside");
     void collapseOverlay();
   }
 });
 
 window.addEventListener("blur", () => {
-  if (menuOpen) void collapseOverlay();
+  if (!menuOpen) return;
+  logDebug("menu closed: window blur");
+  void collapseOverlay();
 });
 
 // ---------------------------------------------------------------------------
@@ -833,11 +836,13 @@ void listen("press-to-talk-stop", () => {
   logDebug("event press-to-talk-stop");
   return void dictation.pressToTalkStop();
 });
-void listen<boolean>("overlay-revealed", (event) => {
-  manualOverlayReveal = event.payload;
-  void collapseOverlay();
+void listen<{ focused: boolean; openSettings: boolean }>("overlay-revealed", (event) => {
+  manualOverlayReveal = event.payload.focused;
+  logDebug(`event overlay-revealed openSettings=${event.payload.openSettings}`);
+  void (event.payload.openSettings ? openMenu() : collapseOverlay());
 });
 void listen("overlay-lost-focus", () => {
+  logDebug("menu closed: overlay-lost-focus");
   manualOverlayReveal = false;
   void collapseOverlay();
 });

@@ -603,6 +603,20 @@ describe("pill and menu behaviour once guarded by source text checks", () => {
     expect(commandCalls("overlay_apply_layout").length).toBeGreaterThan(0);
   });
 
+  it("opens the settings menu from the tray's Settings item and closes it for a plain reveal", async () => {
+    const settingsMenu = document.getElementById("mic-menu")!;
+    const reveal = (openSettings: boolean) =>
+      listeners.get("overlay-revealed")!({ payload: { focused: true, openSettings } });
+
+    // Five in a row: each Settings click leaves the menu open.
+    for (let click = 0; click < 5; click++) {
+      reveal(true);
+      await vi.waitFor(() => expect(settingsMenu.classList.contains("hidden")).toBe(false));
+    }
+    reveal(false);
+    await vi.waitFor(() => expect(settingsMenu.classList.contains("hidden")).toBe(true));
+  });
+
   it("asks for the Dictionary's target program each time the menu opens", async () => {
     // F1 (2026-11-23): Rust no longer sends every app switch to the menu. The
     // menu asks on open and shows "Detecting…" meanwhile, so a reopened menu
