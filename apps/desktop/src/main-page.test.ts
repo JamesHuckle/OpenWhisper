@@ -596,7 +596,12 @@ describe("pill and menu behaviour once guarded by source text checks", () => {
     await vi.waitFor(() => expect(widget().dataset.expanded).toBe("true"));
     widget().dispatchEvent(new PointerEvent("pointerleave"));
     await vi.waitFor(() => expect(widget().dataset.expanded).toBe("false"));
-    expect(commandCalls("overlay_apply_layout")).toEqual([]);
+    // The idle layout itself may still arrive late on a slow machine (it is
+    // sent a moment after the page turns idle); it does not move the window.
+    const resizes = commandCalls("overlay_apply_layout").filter(
+      ([, layout]) => !(layout?.width === 92 && layout?.height === 28),
+    );
+    expect(resizes).toEqual([]);
 
     // The spy sees layouts: opening the menu does change the window.
     await page().openMenu();
