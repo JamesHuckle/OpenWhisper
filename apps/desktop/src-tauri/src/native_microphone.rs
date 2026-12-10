@@ -5,7 +5,8 @@
 //! sound reached the recording 1.2-1.9 s after Ctrl+Space. An input-only
 //! CoreAudio stream (cpal) gives its first sound in about 50 ms and opens no
 //! speaker. Its audio is converted to the 24 kHz PCM chunks the page's
-//! worklet sends on Windows (openwhisper_core::pcm_resampler) and streamed
+//! worklet sends on Windows (openwhisper_core::pcm_resampler), raised to a
+//! steady speech level (openwhisper_core::microphone_gain) and streamed
 //! to the page over a channel, so the recording flow is the same on both.
 //! The page's side is apps/desktop/src/native-microphone-capture.ts.
 
@@ -59,6 +60,7 @@ mod platform {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{FromSample, SampleFormat, SizedSample};
     use openwhisper_core::log_line;
+    use openwhisper_core::microphone_gain::MicrophoneGain;
     use openwhisper_core::pcm_resampler::{Pcm16Chunker, Resampler};
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::Mutex;
@@ -216,45 +218,72 @@ mod platform {
 
     // Converts and sends the audio until the capture is stopped, then closes
     // the microphone, sends the tail if asked and the empty end message.
+    /// Turns the microphone's own samples into gained 24 kHz PCM16 chunks.
+    struct Converter {
+        resampler: Resampler,
+        gain: MicrophoneGain,
+        chunker: Pcm16Chunker,
+        resampled: Vec<f32>,
+        gained: Vec<f32>,
+    }
+
+    impl Converter {
+        fn push(&mut self, samples: &[f32]) -> Vec<Vec<u8>> {
+            self.resampled.clear();
+            self.gained.clear();
+            self.resampler.push(samples, &mut self.resampled);
+            self.gain.push(&self.resampled, &mut self.gained);
+            self.chunker.push(&self.gained)
+        }
+
+        // The samples still held by the filter, the gain and the last chunk.
+        fn finish(&mut self) -> Vec<Vec<u8>> {
+            self.resampled.clear();
+            self.gained.clear();
+            self.resampler.finish(&mut self.resampled);
+            self.gain.push(&self.resampled, &mut self.gained);
+            self.gain.finish(&mut self.gained);
+            let mut chunks = self.chunker.push(&self.gained);
+            chunks.extend(self.chunker.flush());
+            chunks
+        }
+    }
+
+    // Converts and sends the audio until the capture is stopped, then closes
+    // the microphone, sends the tail if asked and the empty end message.
     fn send_audio(
         stream: cpal::Stream,
         sample_rate: u32,
         inbox: Receiver<Message>,
         on_audio: Channel<InvokeResponseBody>,
     ) {
-        let mut resampler = Resampler::new(sample_rate);
-        let mut chunker = Pcm16Chunker::default();
-        let mut converted = Vec::new();
+        let mut converter = Converter {
+            resampler: Resampler::new(sample_rate),
+            gain: MicrophoneGain::default(),
+            chunker: Pcm16Chunker::default(),
+            resampled: Vec::new(),
+            gained: Vec::new(),
+        };
         let send = |chunk: Vec<u8>| {
             let _ = on_audio.send(InvokeResponseBody::Raw(chunk));
         };
-        let mut convert =
-            |samples: &[f32], resampler: &mut Resampler, chunker: &mut Pcm16Chunker| {
-                converted.clear();
-                resampler.push(samples, &mut converted);
-                chunker.push(&converted)
-            };
         let mut stream = Some(stream);
         for message in inbox.iter() {
             match message {
-                Message::Samples(samples) => {
-                    convert(&samples, &mut resampler, &mut chunker)
-                        .into_iter()
-                        .for_each(send);
-                }
+                Message::Samples(samples) => converter.push(&samples).into_iter().for_each(send),
                 Message::Stop { keep_tail, done } => {
                     drop(stream.take());
                     if keep_tail {
                         while let Ok(Message::Samples(samples)) = inbox.try_recv() {
-                            convert(&samples, &mut resampler, &mut chunker)
-                                .into_iter()
-                                .for_each(send);
+                            converter.push(&samples).into_iter().for_each(send);
                         }
-                        let mut last = Vec::new();
-                        resampler.finish(&mut last);
-                        chunker.push(&last).into_iter().for_each(send);
-                        chunker.flush().into_iter().for_each(send);
+                        converter.finish().into_iter().for_each(send);
                     }
+                    log_line!(
+                        "microphone",
+                        "closed gain_db={:.1}",
+                        converter.gain.gain_db()
+                    );
                     send(Vec::new());
                     let _ = done.send(());
                     return;

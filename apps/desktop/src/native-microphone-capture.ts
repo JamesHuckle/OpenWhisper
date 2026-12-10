@@ -5,6 +5,7 @@
 // same job for the dictation flow as microphone-capture.ts does on Windows.
 import { timeCapture, type CaptureTiming } from "./capture-timing";
 import type { AudioCapture } from "./dictation-controller";
+import { errorMessage } from "./error-message";
 import { type MeterInput, pcmMeterInput } from "./meter";
 import type { Invoke } from "./recording-pipeline";
 
@@ -102,4 +103,40 @@ export function createNativeMicrophoneCapture(deps: NativeMicrophoneDeps) {
     },
     meterInput: (): MeterInput | null => (current?.active ? current.meter : null),
   } satisfies AudioCapture & { meterInput: () => MeterInput | null };
+}
+
+/** True in the macOS app, whose WebKit user agent names the Mac. */
+export function isMacApp(): boolean {
+  return /Mac/.test(navigator.userAgent ?? "");
+}
+
+type MeteredCapture = AudioCapture & { meterInput: () => MeterInput | null };
+
+/**
+ * Records with the native microphone, and with the browser's for any
+ * recording whose native microphone fails to open, so a native fault never
+ * stops dictation.
+ */
+export function withBrowserFallback<Browser extends MeteredCapture>(
+  native: MeteredCapture,
+  browser: Browser,
+  log: (message: string) => void,
+): MeteredCapture {
+  let active: MeteredCapture = native;
+  return {
+    async start(onAudio) {
+      active = native;
+      try {
+        await native.start(onAudio);
+      } catch (error) {
+        log(`native microphone failed=${errorMessage(error)}; using the browser microphone`);
+        active = browser;
+        await browser.start(onAudio);
+      }
+    },
+    isActive: () => active.isActive(),
+    stop: () => active.stop(),
+    discard: () => active.discard(),
+    meterInput: () => active.meterInput(),
+  };
 }

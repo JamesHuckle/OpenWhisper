@@ -16,6 +16,8 @@ pub mod openai_api;
 pub mod overlay_geometry;
 // Converts the macOS app's native microphone audio to the 24 kHz PCM chunks it records.
 pub mod pcm_resampler;
+// Raises the macOS native microphone's raw sound to a steady speech level.
+pub mod microphone_gain;
 pub mod paste_target;
 pub mod realtime;
 pub mod recording_store;

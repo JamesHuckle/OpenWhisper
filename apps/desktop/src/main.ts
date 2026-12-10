@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   enable as enableAutostart,
@@ -17,6 +17,7 @@ import {
 } from "./overlay-layout";
 import { REFINE_MODEL, transcriptionModelOptionsHtml } from "./models";
 import { createMicrophoneCapture } from "./microphone-capture";
+import { createNativeMicrophoneCapture, isMacApp, withBrowserFallback } from "./native-microphone-capture";
 import {
   createDictationController,
   type WidgetState,
@@ -295,7 +296,7 @@ const recordingCards = createRecordingsMenu({
 // Dictation: dictation-controller.ts runs the flow and holds its state; the
 // page gives it the microphone and shows what it does.
 // ---------------------------------------------------------------------------
-const microphoneCapture = createMicrophoneCapture({
+const browserMicrophone = createMicrophoneCapture({
   selectedMicrophoneId: () => selectedMicId,
   onFellBackToDefaultMicrophone() {
     selectedMicId = "default";
@@ -312,12 +313,31 @@ const microphoneCapture = createMicrophoneCapture({
   },
   log: logDebug,
 });
+// The Mac records with its native microphone (native-microphone-capture.ts),
+// which gives its first sound about 0.5 s sooner than WebKit's.
+const macApp = isMacApp();
+const microphoneCapture = macApp
+  ? withBrowserFallback(
+      createNativeMicrophoneCapture({
+        invoke,
+        openChannel: (onMessage) => new Channel<ArrayBuffer>(onMessage),
+        selectedMicrophoneId: () => selectedMicId,
+        onFellBackToDefaultMicrophone() {
+          selectedMicId = "default";
+          renderMicList();
+        },
+        log: logDebug,
+      }),
+      browserMicrophone,
+      logDebug,
+    )
+  : browserMicrophone;
 
 function startLevelMeter() {
   widget.dataset.silent = "true";
   meterStop?.();
-  const source = microphoneCapture.source();
-  meterStop = source && startMeter(source, {
+  const input = microphoneCapture.meterInput();
+  meterStop = input && startMeter(input, {
     draw: drawMeter,
     isRecording: () => dictation.state === "recording",
     setSilent: (silent) => {
@@ -448,6 +468,13 @@ async function listMicrophones() {
 }
 
 async function refreshMicDevices() {
+  // The Mac's native microphone opens microphones by name.
+  if (macApp) {
+    const names = (await invoke("native_microphone_list").catch(() => [])) as string[];
+    micDevices = names.map((name) => ({ id: name, label: name }));
+    renderMicList();
+    return;
+  }
   let microphones = await listMicrophones();
   // Names stay hidden until the microphone is allowed; opening one asks for that.
   if (microphones.some((d) => !d.label)) {
@@ -857,8 +884,9 @@ if (import.meta.env.PROD) {
   void ensureAutostartEnabled();
 }
 void refreshMicDevices();
-// Ready before the first shortcut press; a failure is retried then.
-microphoneCapture.warmUp();
+// Ready before the first shortcut press; a failure is retried then. The Mac
+// builds it only if its native microphone fails.
+if (!macApp) browserMicrophone.warmUp();
 
 if (navigator.mediaDevices?.addEventListener) {
   navigator.mediaDevices.addEventListener("devicechange", () => void refreshMicDevices());

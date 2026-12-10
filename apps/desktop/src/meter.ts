@@ -13,7 +13,7 @@ const METER_WINDOW = 2048;
 
 /** The newest METER_WINDOW samples, as bytes centred on 128 (as an AnalyserNode gives them). */
 export type MeterInput = {
-  read: (samples: Uint8Array) => void;
+  read: (samples: Uint8Array<ArrayBuffer>) => void;
   release: () => void;
 };
 

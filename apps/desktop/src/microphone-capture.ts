@@ -5,6 +5,7 @@
 import { timeCapture, type CaptureTiming } from "./capture-timing";
 import type { AudioCapture } from "./dictation-controller";
 import { errorMessage } from "./error-message";
+import { analyserMeterInput, type MeterInput } from "./meter";
 import {
   PCM_FLUSH_REQUEST,
   PCM_FLUSHED,
@@ -28,6 +29,8 @@ export type MicrophoneCaptureDeps = {
 export type MicrophoneCapture = AudioCapture & {
   /** The running capture's microphone node, for the level meter; null when none runs. */
   source: () => MediaStreamAudioSourceNode | null;
+  /** The level meter's input on the running capture; null when none runs. */
+  meterInput: () => MeterInput | null;
   /** Builds the audio context before the first recording; a failure is retried then. */
   warmUp: () => void;
 };
@@ -315,6 +318,10 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       if (currentCapture) void tearDown(currentCapture);
     },
     source: () => currentCapture?.graph?.source ?? null,
+    meterInput() {
+      const source = currentCapture?.graph?.source;
+      return source ? analyserMeterInput(source) : null;
+    },
     warmUp() {
       void pcmCaptureContext().catch((error) => {
         deps.log(`audio capture warm-up failed=${errorMessage(error)}`);
