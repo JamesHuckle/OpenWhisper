@@ -4,7 +4,7 @@
 //! one as `text_inserter`. A Quartz event tap sees Ctrl+Space anywhere and
 //! turns it into the same `Shortcut`s. When a recording starts,
 //! `capture_target` locks the frontmost app. The final text goes in through
-//! the clipboard and Cmd+V, and the clipboard's earlier text is put back.
+//! the clipboard and Cmd+V, and the clipboard's earlier contents are put back.
 //!
 //! Live typing of partial text is not done on macOS yet: `type_live` reports
 //! `Unsupported`, so the whole transcript is pasted once, at the end.
@@ -13,7 +13,13 @@
 //! Security > Accessibility > OpenWhisper): until then Ctrl+Space does
 //! nothing and the text is left on the clipboard.
 
-use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
+use objc2::rc::{autoreleasepool, Retained};
+use objc2::runtime::ProtocolObject;
+use objc2_app_kit::{
+    NSApplicationActivationOptions, NSPasteboard, NSPasteboardItem, NSPasteboardType,
+    NSPasteboardWriting, NSRunningApplication, NSWorkspace,
+};
+use objc2_foundation::{NSArray, NSData};
 use openwhisper_core::paste_target::{self, Blocked, FinalWrite, Observation, WriteOutcome};
 use openwhisper_core::sync::lock;
 use openwhisper_core::log_line;
@@ -219,7 +225,7 @@ pub fn insert_final(text: &str) -> Result<WriteOutcome, String> {
         FinalWrite::Copy(blocked) => copy_instead(text, blocked),
         FinalWrite::KeepDraft => Ok(WriteOutcome::Kept),
         // No draft is typed on macOS, so the final text is always pasted.
-        FinalWrite::Paste | FinalWrite::Replace { .. } => paste_restoring_clipboard(text),
+        FinalWrite::Paste | FinalWrite::Replace { .. } => paste_restoring_clipboard(text, pid),
     }
 }
 
@@ -229,22 +235,75 @@ fn copy_instead(text: &str, blocked: Blocked) -> Result<WriteOutcome, String> {
     Ok(WriteOutcome::Copied(blocked))
 }
 
-/// Puts `text` on the clipboard, presses Cmd+V, then puts the earlier text
-/// back. Without Accessibility access the text stays on the clipboard.
-fn paste_restoring_clipboard(text: &str) -> Result<WriteOutcome, String> {
+/// Puts `text` on the clipboard, presses Cmd+V, then puts back everything
+/// that was on the clipboard, unless something else was copied meanwhile.
+/// Without Accessibility access, or when the user left the target app or
+/// entered a password field, the text stays on the clipboard.
+fn paste_restoring_clipboard(text: &str, pid: i32) -> Result<WriteOutcome, String> {
     if !unsafe { CGPreflightPostEventAccess() } {
         log_line!("paste", "no Accessibility access: text left on the clipboard");
         return copy_instead(text, Blocked::InputRefused);
     }
+    let pasteboard = NSPasteboard::generalPasteboard();
+    let saved = save_pasteboard(&pasteboard);
     let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-    let earlier = clipboard.get_text().ok();
     clipboard.set_text(text).map_err(|e| e.to_string())?;
+    let ours = pasteboard.changeCount();
+    // The user may have moved on while the clipboard was being prepared.
+    if frontmost_pid() != pid {
+        return Ok(WriteOutcome::Copied(Blocked::WindowChanged));
+    }
+    if unsafe { IsSecureEventInputEnabled() } != 0 {
+        return Ok(WriteOutcome::Copied(Blocked::PasswordField));
+    }
     press_command_v();
     std::thread::sleep(PASTE_SETTLE);
-    if let Some(earlier) = earlier {
-        let _ = clipboard.set_text(earlier);
+    if let Some(saved) = saved {
+        if pasteboard.changeCount() == ours {
+            restore_pasteboard(&pasteboard, &saved);
+        }
     }
     Ok(WriteOutcome::Pasted)
+}
+
+/// Each pasteboard item's types and their data.
+type SavedPasteboard = Vec<Vec<(Retained<NSPasteboardType>, Retained<NSData>)>>;
+
+/// Every item on the pasteboard in every type it offers, such as an image
+/// with its file name; None when the pasteboard cannot be read.
+fn save_pasteboard(pasteboard: &NSPasteboard) -> Option<SavedPasteboard> {
+    autoreleasepool(|_| {
+        let items = pasteboard.pasteboardItems()?;
+        let saved = items
+            .iter()
+            .map(|item| {
+                item.types()
+                    .iter()
+                    .filter_map(|kind| item.dataForType(&kind).map(|data| (kind, data)))
+                    .collect()
+            })
+            .collect();
+        Some(saved)
+    })
+}
+
+fn restore_pasteboard(pasteboard: &NSPasteboard, saved: &SavedPasteboard) {
+    autoreleasepool(|_| {
+        let items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = saved
+            .iter()
+            .map(|entries| {
+                let item = NSPasteboardItem::new();
+                for (kind, data) in entries {
+                    item.setData_forType(data, kind);
+                }
+                ProtocolObject::from_retained(item)
+            })
+            .collect();
+        pasteboard.clearContents();
+        if !pasteboard.writeObjects(&NSArray::from_retained_slice(&items)) {
+            log_line!("paste", "could not put the earlier clipboard back");
+        }
+    })
 }
 
 fn press_command_v() {
