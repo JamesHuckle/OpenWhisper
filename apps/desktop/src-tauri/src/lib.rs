@@ -453,11 +453,20 @@ async fn overlay_apply_layout(
         return Ok(());
     }
 
+    // Stored and placed on the main thread, in order with reveal_window's
+    // placements, so a reveal never puts back an older size.
     #[cfg(target_os = "macos")]
     {
-        let layout = OverlayLayoutSpec { width, height };
-        *lock(&state.overlay_layout) = Some(layout);
-        place_on_mac(&window, layout)?;
+        let (done, placed) = tokio::sync::oneshot::channel();
+        let (state, target) = (Arc::clone(state.inner()), window.clone());
+        window
+            .run_on_main_thread(move || {
+                let layout = OverlayLayoutSpec { width, height };
+                *lock(&state.overlay_layout) = Some(layout);
+                let _ = done.send(place_on_mac(&target, layout));
+            })
+            .map_err(|e| e.to_string())?;
+        placed.await.map_err(|e| e.to_string())??;
     }
     #[cfg(not(target_os = "macos"))]
     window
@@ -551,6 +560,20 @@ fn reveal_window(app: &AppHandle, intent: OverlayRevealIntent) {
             return;
         }
     }
+    // On macOS the reveal runs on the main thread, in order with
+    // overlay_apply_layout, so it places the newest layout before the show.
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        if let Err(err) = app.run_on_main_thread(move || place_and_show(&handle, intent)) {
+            log_line!("window", "reveal failed: {err}");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    place_and_show(app, intent);
+}
+
+fn place_and_show(app: &AppHandle, intent: OverlayRevealIntent) {
     if let Some(window) = app.get_webview_window("main") {
         #[cfg(target_os = "windows")]
         match app.state::<Arc<AppState>>().pill.place_before_reveal(&window) {
@@ -566,8 +589,6 @@ fn reveal_window(app: &AppHandle, intent: OverlayRevealIntent) {
         }
 
         // At the bottom of the screen the cursor is on now.
-        // Copied out first: the window calls wait for the main thread, which
-        // may itself be waiting for this lock.
         #[cfg(target_os = "macos")]
         let layout = *lock(&app.state::<Arc<AppState>>().overlay_layout);
         #[cfg(target_os = "macos")]
