@@ -100,6 +100,54 @@ pub fn echoes_prompt(text: &str, prompt: &str) -> bool {
             >= hints.chars().count() as f64 * rules().prompt_echo_min_share
 }
 
+/// Transcription models answer unclear audio by saying back entries of the
+/// glossary they were sent ("Zoon.", "Euphoric, Zoon."), which
+/// [`echoes_prompt`] misses when they are under its share of the prompt. An
+/// answer made only of whole entries, in any order, is no speech. Entries
+/// are split at commas, semicolons, colons, new lines and sentence ends; a
+/// dictation that is only a glossary name is dropped with them.
+pub fn made_of_glossary_entries(text: &str, prompt: &str) -> bool {
+    let spoken: Vec<String> = normalize_words(text)
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .map(String::from)
+        .collect();
+    let mut chars = prompt.chars().peekable();
+    let mut entries = vec![String::new()];
+    while let Some(c) = chars.next() {
+        let sentence_end =
+            matches!(c, '.' | '!' | '?') && chars.peek().is_none_or(|next| next.is_whitespace());
+        if matches!(c, ',' | ';' | ':' | '\n' | '\r') || sentence_end {
+            entries.push(String::new());
+        } else {
+            entries.last_mut().expect("an entry").push(c);
+        }
+    }
+    let entries: Vec<Vec<String>> = entries
+        .iter()
+        .map(|entry| normalize_words(entry))
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| entry.split(' ').map(String::from).collect())
+        .collect();
+    if spoken.is_empty() || entries.is_empty() {
+        return false;
+    }
+    // ends[i]: the first i spoken words are whole entries, one after another.
+    let mut ends = vec![false; spoken.len() + 1];
+    ends[0] = true;
+    for start in 0..spoken.len() {
+        if !ends[start] {
+            continue;
+        }
+        for entry in &entries {
+            if spoken[start..].starts_with(entry) {
+                ends[start + entry.len()] = true;
+            }
+        }
+    }
+    ends[spoken.len()]
+}
+
 /// The text a long recording's next part is prompted with: the end of the
 /// last part that had text.
 pub fn previous_part_text(transcripts: &[String]) -> String {
@@ -252,6 +300,22 @@ mod tests {
         for case in cases["prompt_echo"].as_array().unwrap() {
             assert_eq!(
                 echoes_prompt(
+                    case["text"].as_str().unwrap(),
+                    case["prompt"].as_str().unwrap()
+                ),
+                case["expected"].as_bool().unwrap(),
+                "{}",
+                case["about"]
+            );
+        }
+    }
+
+    #[test]
+    fn every_glossary_example_gets_its_expected_answer() {
+        let cases = shared_cases();
+        for case in cases["glossary_entries"].as_array().unwrap() {
+            assert_eq!(
+                made_of_glossary_entries(
                     case["text"].as_str().unwrap(),
                     case["prompt"].as_str().unwrap()
                 ),

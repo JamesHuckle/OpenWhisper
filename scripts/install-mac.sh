@@ -3,6 +3,11 @@
 # "OpenWhisper Local Signing" certificate and starts it. macOS ties
 # Accessibility and Input Monitoring (Ctrl+Space) to that signature, so an
 # install that is not signed with it fails here instead of turning Ctrl+Space off.
+#
+# It refuses to replace an installed build whose work this checkout lacks
+# (scripts/check-install-keeps-installed-work.sh), and stamps each install with
+# its commit so the next install can check. Pass --abandon-installed-work to
+# override, only on James's own words.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -10,6 +15,8 @@ signing_dir="$HOME/.config/openwhisper-signing"
 signing_keychain="$signing_dir/signing.keychain-db"
 signing_identity="080B7BF82E910037C733999DC5BAAFE27846CA17"
 installed_app="/Applications/OpenWhisper.app"
+keep_installed_work=(scripts/check-install-keeps-installed-work.sh "$installed_app" "${1:-}")
+"${keep_installed_work[@]}"
 
 export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$(pwd)/target/desktop-release}"
@@ -17,9 +24,18 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$(pwd)/target/desktop-release}"
 export VITE_OPENWHISPER_LOCAL_BUILD=1
 (cd apps/desktop && npm install && npm run tauri:build -- --bundles app)
 
+# Again, in case another agent installed while this one was building.
+"${keep_installed_work[@]}"
 pkill -x openwhisper_desktop || true
 rm -rf "$installed_app"
 cp -R "$CARGO_TARGET_DIR/release/bundle/macos/OpenWhisper.app" "$installed_app"
+# Before signing, which seals the app's files.
+cat >"$installed_app/Contents/Resources/installed-from.txt" <<STAMP
+commit=$(git rev-parse HEAD)
+branch=$(git rev-parse --abbrev-ref HEAD)
+worktree=$(pwd)
+installed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+STAMP
 
 security unlock-keychain -p "$(cat "$signing_dir/keychain-password")" "$signing_keychain"
 codesign --force --sign "$signing_identity" --identifier com.openwhisper.app \

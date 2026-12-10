@@ -63,6 +63,9 @@ struct AppState {
     pill: overlay_positioner::PillPlacement,
     #[cfg(target_os = "macos")]
     overlay_layout: std::sync::Mutex<Option<OverlayLayoutSpec>>,
+    // The screen the pill was last placed on, so it can follow the cursor.
+    #[cfg(target_os = "macos")]
+    pill_anchor: std::sync::Mutex<Option<overlay_geometry::OverlayAnchor>>,
     // Microphone recordings in progress, by recording id. Each keeps its
     // file open until the recording is transcribed or finished, or the page
     // that started it is reloaded.
@@ -75,15 +78,17 @@ struct AppState {
 /// the cursor, above the Dock or taskbar (macOS). Logs where it landed.
 #[cfg(target_os = "macos")]
 fn place_on_mac(window: &Window, layout: OverlayLayoutSpec) -> Result<(), String> {
-    let Some((x, y, detail)) = mac_overlay_positioner::pill_position(layout) else {
+    let Some((anchor, scale, detail)) = mac_overlay_positioner::cursor_anchor() else {
         return Ok(());
     };
+    let (x, y) = mac_overlay_positioner::pill_position(anchor, scale, layout);
     window
         .set_size(LogicalSize::new(layout.width, layout.height))
         .map_err(|e| e.to_string())?;
     window
         .set_position(LogicalPosition::new(x, y))
         .map_err(|e| e.to_string())?;
+    *lock(&window.state::<Arc<AppState>>().pill_anchor) = Some(anchor);
     let scale = window.scale_factor().unwrap_or(1.0);
     let read_back = window
         .outer_position()
@@ -93,8 +98,98 @@ fn place_on_mac(window: &Window, layout: OverlayLayoutSpec) -> Result<(), String
             let (at, size) = (at.to_logical::<f64>(scale), size.to_logical::<f64>(scale));
             format!("({}, {}) {}x{}", at.x, at.y, size.width, size.height)
         });
-    log_line!("layout", "mac commit {detail} read_back={read_back:?}");
+    log_line!(
+        "layout",
+        "mac commit {detail} position=({x}, {y}) size={}x{} read_back={read_back:?}",
+        layout.width,
+        layout.height
+    );
     Ok(())
+}
+
+/// A dictation started with Ctrl+Space: the pill gives up the keyboard if its
+/// menu held it, so the transcript is pasted into the user's app (macOS).
+fn give_keyboard_back(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    if let Some(window) = app.get_webview_window("main") {
+        let window = window.as_ref().window();
+        let _ = app.run_on_main_thread(move || mac_overlay_positioner::give_keyboard_back(&window));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+/// Runs `job` on the main thread and waits for its result (macOS: AppKit's
+/// screens and windows are read there).
+#[cfg(target_os = "macos")]
+fn on_main_thread<T: Send + 'static>(
+    app: &AppHandle,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (done, result) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = done.send(job());
+    })
+    .ok()?;
+    result.recv().ok()
+}
+
+/// Moves the pill to the screen the cursor is on, forever, as Windows'
+/// `follow_cursor_monitor` does (macOS). It sleeps until the event tap sees
+/// the cursor enter another screen, or for at most 5 s to catch display
+/// changes, then needs the cursor on the new screen for two checks 100 ms
+/// apart. A hidden pill moves but stays hidden.
+#[cfg(target_os = "macos")]
+fn follow_cursor_screen(app: &AppHandle, woken: std::sync::mpsc::Receiver<()>) {
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Duration;
+    const FOLLOW_INTERVAL: Duration = Duration::from_millis(100);
+    const FALLBACK_INTERVAL: Duration = Duration::from_secs(5);
+    let state = Arc::clone(app.state::<Arc<AppState>>().inner());
+    let mut screen_transition = overlay_geometry::MonitorTransitionDebouncer::default();
+    loop {
+        if let Err(RecvTimeoutError::Disconnected) = woken.recv_timeout(FALLBACK_INTERVAL) {
+            // The event tap has gone: check on a timer instead.
+            std::thread::sleep(FOLLOW_INTERVAL);
+        }
+        while woken.try_recv().is_ok() {}
+        screen_transition.reset();
+        loop {
+            let sample_state = Arc::clone(&state);
+            let Some((Some(cursor), committed)) = on_main_thread(app, move || {
+                let cursor = mac_overlay_positioner::cursor_anchor().map(|(anchor, ..)| anchor);
+                (cursor, *lock(&sample_state.pill_anchor))
+            }) else {
+                break;
+            };
+            if committed == Some(cursor) {
+                break;
+            }
+            if screen_transition.observe(committed, cursor).is_some() {
+                let handle = app.clone();
+                on_main_thread(app, move || move_pill_to_cursor_screen(&handle));
+                break;
+            }
+            std::thread::sleep(FOLLOW_INTERVAL);
+        }
+    }
+}
+
+/// Places the pill on the cursor's screen with its last layout. Main thread.
+#[cfg(target_os = "macos")]
+fn move_pill_to_cursor_screen(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let Some(layout) = *lock(&app.state::<Arc<AppState>>().overlay_layout) else {
+        return;
+    };
+    let window = window.as_ref().window();
+    match place_on_mac(&window, layout) {
+        Ok(()) => log_line!("window", "monitor commit {:?}", *lock(&app.state::<Arc<AppState>>().pill_anchor)),
+        Err(err) => log_line!("window", "monitor switch failed: {err}"),
+    }
+    mac_overlay_positioner::keep_pill_above_everything(&window);
 }
 
 fn recordings_root(app_handle: &AppHandle) -> Result<PathBuf, String> {
@@ -450,7 +545,13 @@ async fn overlay_apply_layout(
     width: f64,
     height: f64,
     visible: bool,
+    // True while the user may type in the pill (its menu is open); macOS only.
+    can_take_keyboard: Option<bool>,
 ) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    mac_overlay_positioner::set_pill_can_take_keyboard(can_take_keyboard.unwrap_or(false));
+    #[cfg(not(target_os = "macos"))]
+    let _ = can_take_keyboard;
     #[cfg(target_os = "windows")]
     if state.pill.apply_layout(&window, width, height, visible).await? {
         return Ok(());
@@ -477,6 +578,10 @@ async fn overlay_apply_layout(
         .map_err(|e| e.to_string())?;
     if visible {
         window.show().map_err(|e| e.to_string())?;
+        // The listening pill can appear while the window is already up;
+        // bring it to the front every time, as Windows does.
+        #[cfg(target_os = "macos")]
+        mac_overlay_positioner::keep_pill_above_everything(&window);
     } else {
         window.hide().map_err(|e| e.to_string())?;
     }
@@ -632,7 +737,12 @@ fn place_and_show(app: &AppHandle, intent: OverlayRevealIntent) {
             }
         }
 
-        // At the bottom of the screen the cursor is on now.
+        // At the bottom of the screen the cursor is on now. "Show Pill" lets
+        // the pill take the keyboard.
+        #[cfg(target_os = "macos")]
+        if intent.should_focus() {
+            mac_overlay_positioner::set_pill_can_take_keyboard(true);
+        }
         #[cfg(target_os = "macos")]
         let layout = *lock(&app.state::<Arc<AppState>>().overlay_layout);
         #[cfg(target_os = "macos")]
@@ -645,6 +755,8 @@ fn place_and_show(app: &AppHandle, intent: OverlayRevealIntent) {
         log_line!("window", "reveal_window");
         let _ = window.show();
         let _ = window.unminimize();
+        #[cfg(target_os = "macos")]
+        mac_overlay_positioner::keep_pill_above_everything(&window.as_ref().window());
         #[cfg(target_os = "windows")]
         if let Ok(hwnd) = window.hwnd() {
             overlay_positioner::reassert_topmost(hwnd.0 as isize);
@@ -809,10 +921,11 @@ pub fn run() {
             native_microphone::set_microphone_ready(loaded.microphone_ready);
             *lock(&app.state::<Arc<AppState>>().settings) = loaded;
 
-            // macOS: the pill shows on every Space (desktop), as on Windows.
+            // macOS: the pill is above every window, on every Space and over
+            // full-screen apps, as Windows' topmost pill is.
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_visible_on_all_workspaces(true);
+                mac_overlay_positioner::keep_pill_above_everything(&window.as_ref().window());
             }
 
             if let Err(e) = setup_tray(app) {
@@ -850,6 +963,7 @@ pub fn run() {
                         log_line!("shortcut", "{shortcut:?}");
                         match shortcut {
                             Shortcut::HoldStart => {
+                                give_keyboard_back(&shortcut_handle);
                                 text_inserter::track_foreground();
                                 reveal_window(&shortcut_handle, OverlayRevealIntent::Passive);
                                 let _ = shortcut_handle.emit("press-to-talk-start", pressed_at_ms);
@@ -858,6 +972,7 @@ pub fn run() {
                                 let _ = shortcut_handle.emit("press-to-talk-stop", ());
                             }
                             Shortcut::Toggle => {
+                                give_keyboard_back(&shortcut_handle);
                                 text_inserter::track_foreground();
                                 reveal_window(&shortcut_handle, OverlayRevealIntent::Passive);
                                 let _ = shortcut_handle.emit("toggle-recording", pressed_at_ms);
@@ -866,9 +981,12 @@ pub fn run() {
                     }
                 });
 
-                // macOS keeps the pill where it is; only Windows follows the cursor.
+                // The pill follows the cursor to whichever screen it is on.
                 #[cfg(target_os = "macos")]
-                drop(monitor_woken);
+                {
+                    let app = app.handle().clone();
+                    std::thread::spawn(move || follow_cursor_screen(&app, monitor_woken));
+                }
                 #[cfg(target_os = "windows")]
                 {
                     let app = app.handle().clone();
