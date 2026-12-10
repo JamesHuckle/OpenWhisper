@@ -136,6 +136,15 @@ offers the public release as an update: the release is signed with another
 certificate, so installing it would drop those permissions once, and a local
 build is often newer than the release.
 
+Several agents work on OpenWhisper at once, each in its own worktree, and all
+install into the same `/Applications/OpenWhisper.app`. So `install-mac.sh`
+stamps each install with its commit (`Contents/Resources/installed-from.txt`)
+and refuses to replace an installed build whose commit this checkout does not
+contain, or to install uncommitted code
+(`scripts/check-install-keeps-installed-work.sh`). When it refuses, merge the
+installed commit (or `origin/main`) into your branch, commit, and install
+again. `--abandon-installed-work` overrides it, only on James's own words.
+
 `./scripts/build-macos-release.sh` builds the signed public release (app,
 disk image and update archive) the way the release workflow does; it needs the
 release signing secrets below.
