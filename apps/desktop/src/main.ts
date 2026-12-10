@@ -271,7 +271,8 @@ const windowLayoutQueue = createWindowLayoutQueue((layout) =>
     width: layout.width,
     height: layout.height,
     visible: layout.visible,
-    canTakeKeyboard: layout.canTakeKeyboard ?? false,
+    // Sent only when true, so the app's usual layout stays width, height and visible.
+    ...(layout.canTakeKeyboard ? { canTakeKeyboard: true } : {}),
   }),
 );
 
@@ -466,7 +467,7 @@ async function applyOverlayLayout(force = false) {
     noticeShowing: noticeWidth > 0 || toastHeight > 0,
   });
   const canTakeKeyboard = menuOpen || manualOverlayReveal;
-  await windowLayoutQueue.apply({ ...layout, visible, canTakeKeyboard }, force);
+  await windowLayoutQueue.apply({ ...layout, visible, ...(canTakeKeyboard ? { canTakeKeyboard } : {}) }, force);
 }
 
 // ---------------------------------------------------------------------------
