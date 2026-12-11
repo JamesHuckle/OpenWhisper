@@ -1,10 +1,12 @@
+// Windows: where the pill is, on the monitor under the cursor.
 #[cfg(target_os = "windows")]
+mod overlay_positioner;
+// macOS: the pill's place above the Dock or taskbar (mac_overlay_positioner.rs).
+#[cfg(target_os = "macos")]
+#[path = "mac_overlay_positioner.rs"]
 mod overlay_positioner;
 // The macOS microphone, opened natively rather than through WebKit.
 mod native_microphone;
-// macOS: the pill's place above the Dock or taskbar (mac_overlay_positioner.rs).
-#[cfg(target_os = "macos")]
-mod mac_overlay_positioner;
 // Writes dictated text into the field focused when recording began.
 #[cfg(target_os = "windows")]
 mod text_inserter;
@@ -21,8 +23,6 @@ use openwhisper_core::{
 use anyhow::{anyhow, Result};
 use ctrl_space_shortcut::CTRL_SPACE;
 use overlay_geometry::OverlayRevealIntent;
-#[cfg(target_os = "macos")]
-use overlay_geometry::OverlayLayoutSpec;
 use paste_target::WriteOutcome;
 use recordings::{
     append_audio, begin_recording, begin_transcription, close_left_open, finish_recording,
@@ -45,8 +45,6 @@ use tauri::{
     webview::PageLoadEvent,
     AppHandle, Emitter, LogicalSize, Manager, State, Window, WindowEvent,
 };
-#[cfg(target_os = "macos")]
-use tauri::LogicalPosition;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_log::{attach_logger, log::LevelFilter, RotationStrategy, Target, TargetKind};
 use tauri_plugin_opener::OpenerExt;
@@ -59,13 +57,8 @@ struct AppState {
     // for another, so Cancel and settings saves never queue behind one.
     transcription: OnceLock<Sessions>,
     settings: std::sync::Mutex<AppSettings>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     pill: overlay_positioner::PillPlacement,
-    #[cfg(target_os = "macos")]
-    overlay_layout: std::sync::Mutex<Option<OverlayLayoutSpec>>,
-    // The screen the pill was last placed on, so it can follow the cursor.
-    #[cfg(target_os = "macos")]
-    pill_anchor: std::sync::Mutex<Option<overlay_geometry::OverlayAnchor>>,
     // Microphone recordings in progress, by recording id. Each keeps its
     // file open until the recording is transcribed or finished, or the page
     // that started it is reloaded.
@@ -74,122 +67,16 @@ struct AppState {
     page_loads: AtomicU64,
 }
 
-/// Sizes the pill window and puts it at the bottom centre of the screen under
-/// the cursor, above the Dock or taskbar (macOS). Logs where it landed.
-#[cfg(target_os = "macos")]
-fn place_on_mac(window: &Window, layout: OverlayLayoutSpec) -> Result<(), String> {
-    let Some((anchor, scale, detail)) = mac_overlay_positioner::cursor_anchor() else {
-        return Ok(());
-    };
-    let (x, y) = mac_overlay_positioner::pill_position(anchor, scale, layout);
-    window
-        .set_size(LogicalSize::new(layout.width, layout.height))
-        .map_err(|e| e.to_string())?;
-    window
-        .set_position(LogicalPosition::new(x, y))
-        .map_err(|e| e.to_string())?;
-    *lock(&window.state::<Arc<AppState>>().pill_anchor) = Some(anchor);
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let read_back = window
-        .outer_position()
-        .ok()
-        .zip(window.outer_size().ok())
-        .map(|(at, size)| {
-            let (at, size) = (at.to_logical::<f64>(scale), size.to_logical::<f64>(scale));
-            format!("({}, {}) {}x{}", at.x, at.y, size.width, size.height)
-        });
-    log_line!(
-        "layout",
-        "mac commit {detail} position=({x}, {y}) size={}x{} read_back={read_back:?}",
-        layout.width,
-        layout.height
-    );
-    Ok(())
-}
-
 /// A dictation started with Ctrl+Space: the pill gives up the keyboard if its
 /// menu held it, so the transcript is pasted into the user's app (macOS).
 fn give_keyboard_back(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     if let Some(window) = app.get_webview_window("main") {
         let window = window.as_ref().window();
-        let _ = app.run_on_main_thread(move || mac_overlay_positioner::give_keyboard_back(&window));
+        let _ = app.run_on_main_thread(move || overlay_positioner::give_keyboard_back(&window));
     }
     #[cfg(not(target_os = "macos"))]
     let _ = app;
-}
-
-/// Runs `job` on the main thread and waits for its result (macOS: AppKit's
-/// screens and windows are read there).
-#[cfg(target_os = "macos")]
-fn on_main_thread<T: Send + 'static>(
-    app: &AppHandle,
-    job: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    let (done, result) = std::sync::mpsc::channel();
-    app.run_on_main_thread(move || {
-        let _ = done.send(job());
-    })
-    .ok()?;
-    result.recv().ok()
-}
-
-/// Moves the pill to the screen the cursor is on, forever, as Windows'
-/// `follow_cursor_monitor` does (macOS). It sleeps until the event tap sees
-/// the cursor enter another screen, or for at most 5 s to catch display
-/// changes, then needs the cursor on the new screen for two checks 100 ms
-/// apart. A hidden pill moves but stays hidden.
-#[cfg(target_os = "macos")]
-fn follow_cursor_screen(app: &AppHandle, woken: std::sync::mpsc::Receiver<()>) {
-    use std::sync::mpsc::RecvTimeoutError;
-    use std::time::Duration;
-    const FOLLOW_INTERVAL: Duration = Duration::from_millis(100);
-    const FALLBACK_INTERVAL: Duration = Duration::from_secs(5);
-    let state = Arc::clone(app.state::<Arc<AppState>>().inner());
-    let mut screen_transition = overlay_geometry::MonitorTransitionDebouncer::default();
-    loop {
-        if let Err(RecvTimeoutError::Disconnected) = woken.recv_timeout(FALLBACK_INTERVAL) {
-            // The event tap has gone: check on a timer instead.
-            std::thread::sleep(FOLLOW_INTERVAL);
-        }
-        while woken.try_recv().is_ok() {}
-        screen_transition.reset();
-        loop {
-            let sample_state = Arc::clone(&state);
-            let Some((Some(cursor), committed)) = on_main_thread(app, move || {
-                let cursor = mac_overlay_positioner::cursor_anchor().map(|(anchor, ..)| anchor);
-                (cursor, *lock(&sample_state.pill_anchor))
-            }) else {
-                break;
-            };
-            if committed == Some(cursor) {
-                break;
-            }
-            if screen_transition.observe(committed, cursor).is_some() {
-                let handle = app.clone();
-                on_main_thread(app, move || move_pill_to_cursor_screen(&handle));
-                break;
-            }
-            std::thread::sleep(FOLLOW_INTERVAL);
-        }
-    }
-}
-
-/// Places the pill on the cursor's screen with its last layout. Main thread.
-#[cfg(target_os = "macos")]
-fn move_pill_to_cursor_screen(app: &AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-    let Some(layout) = *lock(&app.state::<Arc<AppState>>().overlay_layout) else {
-        return;
-    };
-    let window = window.as_ref().window();
-    match place_on_mac(&window, layout) {
-        Ok(()) => log_line!("window", "monitor commit {:?}", *lock(&app.state::<Arc<AppState>>().pill_anchor)),
-        Err(err) => log_line!("window", "monitor switch failed: {err}"),
-    }
-    mac_overlay_positioner::keep_pill_above_everything(&window);
 }
 
 fn recordings_root(app_handle: &AppHandle) -> Result<PathBuf, String> {
@@ -544,9 +431,9 @@ async fn insert_final_text(text: String) -> Result<WriteOutcome, String> {
 fn overlay_set_can_take_keyboard(window: Window, allowed: bool) {
     #[cfg(target_os = "macos")]
     {
-        mac_overlay_positioner::set_pill_can_take_keyboard(allowed);
+        overlay_positioner::set_pill_can_take_keyboard(allowed);
         if allowed {
-            mac_overlay_positioner::keep_pill_above_everything(&window);
+            overlay_positioner::keep_pill_above_everything(&window);
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -562,7 +449,9 @@ async fn overlay_apply_layout(
     device_pixel_ratio: f64,
     visible: bool,
 ) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
+    // macOS places, shows and hides the pill in one job on the main thread,
+    // in order with reveal_window's (mac_overlay_positioner.rs).
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     if state.pill.apply_layout(&window, width, height, device_pixel_ratio, visible).await? {
         return Ok(());
     }
@@ -571,31 +460,11 @@ async fn overlay_apply_layout(
     #[cfg(not(target_os = "windows"))]
     let _ = device_pixel_ratio;
 
-    // Stored and placed on the main thread, in order with reveal_window's
-    // placements, so a reveal never puts back an older size.
-    #[cfg(target_os = "macos")]
-    {
-        let (done, placed) = tokio::sync::oneshot::channel();
-        let (state, target) = (Arc::clone(state.inner()), window.clone());
-        window
-            .run_on_main_thread(move || {
-                let layout = OverlayLayoutSpec { width, height };
-                *lock(&state.overlay_layout) = Some(layout);
-                let _ = done.send(place_on_mac(&target, layout));
-            })
-            .map_err(|e| e.to_string())?;
-        placed.await.map_err(|e| e.to_string())??;
-    }
-    #[cfg(not(target_os = "macos"))]
     window
         .set_size(tauri::Size::Logical(LogicalSize::new(width, height)))
         .map_err(|e| e.to_string())?;
     if visible {
         window.show().map_err(|e| e.to_string())?;
-        // The listening pill can appear while the window is already up;
-        // bring it to the front every time, as Windows does.
-        #[cfg(target_os = "macos")]
-        mac_overlay_positioner::keep_pill_above_everything(&window);
     } else {
         window.hide().map_err(|e| e.to_string())?;
     }
@@ -736,10 +605,11 @@ fn reveal_window(app: &AppHandle, intent: OverlayRevealIntent) {
 
 fn place_and_show(app: &AppHandle, intent: OverlayRevealIntent) {
     if let Some(window) = app.get_webview_window("main") {
-        #[cfg(target_os = "windows")]
+        // Placed for the page's newest layout before it is shown.
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         match app.state::<Arc<AppState>>().pill.place_before_reveal(&window) {
             Ok(true) => {}
-            // Only before the page's first layout: the page shows itself
+            // Windows, only before the page's first layout: the page shows itself
             // then, and is not loaded yet to open the settings menu.
             Ok(false) => {
                 log_line!("window", "reveal deferred until layout is committed");
@@ -751,26 +621,17 @@ fn place_and_show(app: &AppHandle, intent: OverlayRevealIntent) {
             }
         }
 
-        // At the bottom of the screen the cursor is on now. "Show Pill" lets
-        // the pill take the keyboard.
+        // "Show Pill" lets the pill take the keyboard (macOS).
         #[cfg(target_os = "macos")]
         if intent.should_focus() {
-            mac_overlay_positioner::set_pill_can_take_keyboard(true);
-        }
-        #[cfg(target_os = "macos")]
-        let layout = *lock(&app.state::<Arc<AppState>>().overlay_layout);
-        #[cfg(target_os = "macos")]
-        if let Some(layout) = layout {
-            if let Err(err) = place_on_mac(&window.as_ref().window(), layout) {
-                log_line!("window", "placing the pill failed: {err}");
-            }
+            overlay_positioner::set_pill_can_take_keyboard(true);
         }
 
         log_line!("window", "reveal_window");
         let _ = window.show();
         let _ = window.unminimize();
         #[cfg(target_os = "macos")]
-        mac_overlay_positioner::keep_pill_above_everything(&window.as_ref().window());
+        overlay_positioner::keep_pill_above_everything(&window.as_ref().window());
         #[cfg(target_os = "windows")]
         if let Ok(hwnd) = window.hwnd() {
             overlay_positioner::reassert_topmost(hwnd.0 as isize);
@@ -939,7 +800,7 @@ pub fn run() {
             // full-screen apps, as Windows' topmost pill is.
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
-                mac_overlay_positioner::keep_pill_above_everything(&window.as_ref().window());
+                overlay_positioner::keep_pill_above_everything(&window.as_ref().window());
             }
 
             if let Err(e) = setup_tray(app) {
@@ -996,18 +857,10 @@ pub fn run() {
                 });
 
                 // The pill follows the cursor to whichever screen it is on.
-                #[cfg(target_os = "macos")]
-                {
-                    let app = app.handle().clone();
-                    std::thread::spawn(move || follow_cursor_screen(&app, monitor_woken));
-                }
-                #[cfg(target_os = "windows")]
-                {
-                    let app = app.handle().clone();
-                    std::thread::spawn(move || {
-                        app.state::<Arc<AppState>>().pill.follow_cursor_monitor(&app, monitor_woken)
-                    });
-                }
+                let app = app.handle().clone();
+                std::thread::spawn(move || {
+                    app.state::<Arc<AppState>>().pill.follow_cursor_monitor(&app, monitor_woken)
+                });
             }
 
             Ok(())

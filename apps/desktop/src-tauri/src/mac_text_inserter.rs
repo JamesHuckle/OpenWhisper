@@ -11,8 +11,8 @@
 //! `Unsupported`, so the whole transcript is pasted once, at the end.
 //!
 //! A second, listen-only tap sees the cursor move and wakes the pill's
-//! follower when it enters another screen (`follow_cursor_screen` in
-//! `lib.rs`), as Windows' mouse hook does. It can only watch, so a mouse move
+//! follower when it enters another screen (`follow_cursor_monitor` in
+//! `mac_overlay_positioner.rs`), as Windows' mouse hook does. It can only watch, so a mouse move
 //! never waits on OpenWhisper.
 //!
 //! macOS asks once for Accessibility access (System Settings > Privacy &

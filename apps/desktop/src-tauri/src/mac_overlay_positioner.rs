@@ -1,5 +1,5 @@
-//! Places the pill at the bottom centre of the screen under the cursor
-//! (macOS), just above the Dock or any bar along the bottom edge, such as a
+//! Places the pill (`PillPlacement`) at the bottom centre of the screen under
+//! the cursor (macOS), just above the Dock or any bar along the bottom edge, such as a
 //! Windows-style taskbar app. The placement maths is the Windows one in
 //! `overlay_geometry.rs`, fed with the screen's pixels.
 //!
@@ -16,14 +16,17 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
 use objc2_foundation::{NSPoint, NSRect, NSString};
-use openwhisper_core::log_line;
+use openwhisper_core::{log_line, sync::lock};
 use openwhisper_core::overlay_geometry::{
-    is_bottom_bar, overlay_bottom_anchor, overlay_placement, OverlayAnchor, OverlayLayoutSpec,
-    ScreenRect,
+    is_bottom_bar, overlay_bottom_anchor, overlay_placement, MonitorTransitionDebouncer,
+    OverlayAnchor, OverlayLayoutSpec, ScreenRect,
 };
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewWindow, Window};
 
 type CFTypeRef = *const c_void;
 
@@ -163,7 +166,7 @@ fn cursor_screen() -> Option<(NSRect, f64, f64, isize)> {
 /// The screen under the cursor, as the shared placement maths sees it (in
 /// pixels, with Windows' DPI of 96 per point), and its pixels per point and
 /// a log line describing the screen and bar. Main thread only.
-pub fn cursor_anchor() -> Option<(OverlayAnchor, f64, String)> {
+fn cursor_anchor() -> Option<(OverlayAnchor, f64, String)> {
     let (screen, above_dock, scale, display_id) = cursor_screen()?;
     let bar_top = bottom_bar_top(screen);
     let usable_bottom = bar_top.map_or(above_dock, |top| top.min(above_dock));
@@ -183,9 +186,167 @@ pub fn cursor_anchor() -> Option<(OverlayAnchor, f64, String)> {
 }
 
 /// Where the pill window goes on `anchor`'s screen: its top-left corner in points.
-pub fn pill_position(anchor: OverlayAnchor, scale: f64, layout: OverlayLayoutSpec) -> (f64, f64) {
+fn pill_position(anchor: OverlayAnchor, scale: f64, layout: OverlayLayoutSpec) -> (f64, f64) {
     let placement = overlay_placement(anchor, layout);
     (placement.position.x as f64 / scale, placement.position.y as f64 / scale)
+}
+
+/// The pill's screen and the page's last committed layout. Clones share
+/// them, so the jobs that place the pill on the main thread can.
+#[derive(Clone, Default)]
+pub struct PillPlacement {
+    anchor: Arc<Mutex<Option<OverlayAnchor>>>,
+    layout: Arc<Mutex<Option<OverlayLayoutSpec>>>,
+}
+
+impl PillPlacement {
+    /// Sizes the pill window and puts it at the bottom centre of the screen
+    /// under the cursor, above the Dock or taskbar. Logs where it landed.
+    fn place(&self, window: &Window, layout: OverlayLayoutSpec) -> Result<(), String> {
+        let Some((anchor, scale, detail)) = cursor_anchor() else {
+            return Ok(());
+        };
+        let (x, y) = pill_position(anchor, scale, layout);
+        window
+            .set_size(LogicalSize::new(layout.width, layout.height))
+            .map_err(|e| e.to_string())?;
+        window
+            .set_position(LogicalPosition::new(x, y))
+            .map_err(|e| e.to_string())?;
+        *lock(&self.anchor) = Some(anchor);
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let read_back = window
+            .outer_position()
+            .ok()
+            .zip(window.outer_size().ok())
+            .map(|(at, size)| {
+                let (at, size) = (at.to_logical::<f64>(scale), size.to_logical::<f64>(scale));
+                format!("({}, {}) {}x{}", at.x, at.y, size.width, size.height)
+            });
+        log_line!(
+            "layout",
+            "mac commit {detail} position=({x}, {y}) size={}x{} read_back={read_back:?}",
+            layout.width,
+            layout.height
+        );
+        Ok(())
+    }
+
+    /// Stores the page's layout, places the pill for it, then shows or hides
+    /// it, in one job on the main thread: a reveal (reveal_window in lib.rs)
+    /// runs wholly before or after it, so an older hide never follows a newer
+    /// Settings reveal. The page's CSS pixels are the window's logical pixels
+    /// here. Always true: macOS needs no generic path.
+    pub async fn apply_layout(
+        &self,
+        window: &Window,
+        width: f64,
+        height: f64,
+        _device_pixel_ratio: f64,
+        visible: bool,
+    ) -> Result<bool, String> {
+        let (done, applied) = tokio::sync::oneshot::channel();
+        let (pill, target) = (self.clone(), window.clone());
+        window
+            .run_on_main_thread(move || {
+                let layout = OverlayLayoutSpec { width, height };
+                *lock(&pill.layout) = Some(layout);
+                let _ = done.send(pill.place(&target, layout).and_then(|()| {
+                    if visible {
+                        target.show().map_err(|e| e.to_string())?;
+                        // The listening pill can appear while the window is
+                        // already up; bring it to the front every time, as
+                        // Windows does.
+                        keep_pill_above_everything(&target);
+                        Ok(())
+                    } else {
+                        target.hide().map_err(|e| e.to_string())
+                    }
+                }));
+            })
+            .map_err(|e| e.to_string())?;
+        applied.await.map_err(|e| e.to_string())??;
+        Ok(true)
+    }
+
+    /// Places the pill at the bottom of the screen the cursor is on now,
+    /// before it is shown. Always true: before the page's first layout, or
+    /// when placing fails, the pill is shown where it is. Main thread.
+    pub fn place_before_reveal(&self, window: &WebviewWindow) -> Result<bool, String> {
+        let layout = *lock(&self.layout);
+        if let Some(layout) = layout {
+            if let Err(err) = self.place(&window.as_ref().window(), layout) {
+                log_line!("window", "placing the pill failed: {err}");
+            }
+        }
+        Ok(true)
+    }
+
+    /// Moves the pill to the screen the cursor is on, forever, as Windows'
+    /// `follow_cursor_monitor` does. It sleeps until the event tap sees the
+    /// cursor enter another screen, or for at most 5 s to catch display
+    /// changes, then needs the cursor on the new screen for two checks 100 ms
+    /// apart. A hidden pill moves but stays hidden.
+    pub fn follow_cursor_monitor(&self, app: &AppHandle, woken: Receiver<()>) {
+        const FOLLOW_INTERVAL: Duration = Duration::from_millis(100);
+        const FALLBACK_INTERVAL: Duration = Duration::from_secs(5);
+        let mut screen_transition = MonitorTransitionDebouncer::default();
+        loop {
+            if let Err(RecvTimeoutError::Disconnected) = woken.recv_timeout(FALLBACK_INTERVAL) {
+                // The event tap has gone: check on a timer instead.
+                std::thread::sleep(FOLLOW_INTERVAL);
+            }
+            while woken.try_recv().is_ok() {}
+            screen_transition.reset();
+            loop {
+                let committed_anchor = Arc::clone(&self.anchor);
+                let Some((Some(cursor), committed)) = on_main_thread(app, move || {
+                    (cursor_anchor().map(|(anchor, ..)| anchor), *lock(&committed_anchor))
+                }) else {
+                    break;
+                };
+                if committed == Some(cursor) {
+                    break;
+                }
+                if screen_transition.observe(committed, cursor).is_some() {
+                    let (pill, handle) = (self.clone(), app.clone());
+                    on_main_thread(app, move || pill.move_to_cursor_screen(&handle));
+                    break;
+                }
+                std::thread::sleep(FOLLOW_INTERVAL);
+            }
+        }
+    }
+
+    /// Places the pill on the cursor's screen with its last layout. Main thread.
+    fn move_to_cursor_screen(&self, app: &AppHandle) {
+        let Some(window) = app.get_webview_window("main") else {
+            return;
+        };
+        let Some(layout) = *lock(&self.layout) else {
+            return;
+        };
+        let window = window.as_ref().window();
+        match self.place(&window, layout) {
+            Ok(()) => log_line!("window", "monitor commit {:?}", *lock(&self.anchor)),
+            Err(err) => log_line!("window", "monitor switch failed: {err}"),
+        }
+        keep_pill_above_everything(&window);
+    }
+}
+
+/// Runs `job` on the main thread and waits for its result (AppKit's screens
+/// and windows are read there).
+fn on_main_thread<T: Send + 'static>(
+    app: &AppHandle,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (done, result) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = done.send(job());
+    })
+    .ok()?;
+    result.recv().ok()
 }
 
 /// Lets the pill take the keyboard, or not, from now on.

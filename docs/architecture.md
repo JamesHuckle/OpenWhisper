@@ -242,8 +242,8 @@ and app-specific adapters.
 ## The pill on macOS
 
 As on Windows, the pill is above every other window and follows the cursor
-to the screen it is on (`mac_overlay_positioner.rs`, `follow_cursor_screen`
-in `lib.rs`):
+to the screen it is on (`PillPlacement` in `mac_overlay_positioner.rs`,
+loaded as `overlay_positioner`, as on Windows):
 
 - Its window is at the screen-saver level (1000), above the Dock, the menu
   bar and other apps' floating windows, on every Space and over full-screen
@@ -256,6 +256,9 @@ in `lib.rs`):
   apart and moves the pill there, at the bottom centre above the Dock;
   otherwise it checks once every 5 s for display changes. A pill hidden on
   purpose moves but stays hidden.
+- Each layout the page commits is placed, then shown or hidden, in one job
+  on the main thread, the thread every reveal runs on, so the hide of an
+  older layout never follows a Settings reveal from the menu bar.
 
 ## Build milestones
 
