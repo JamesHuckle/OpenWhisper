@@ -46,12 +46,13 @@ pub async fn native_microphone_start(
 }
 
 /// Stops capture `capture_id` if it still runs. With `keep_tail` the samples
-/// not yet sent go out before the empty end message; returns once it is sent.
+/// not yet sent go out before the empty end message; returns once it is sent,
+/// or an error if the microphone does not confirm the stop within 1 s.
 #[tauri::command]
 pub async fn native_microphone_stop(capture_id: u32, keep_tail: bool) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || platform::stop(capture_id, keep_tail))
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?
 }
 
 /// Sets how long the microphone stays open after a dictation; an open one
@@ -87,8 +88,8 @@ mod platform {
     enum Message {
         /// Mono samples at the microphone's own rate, from the audio thread.
         Samples(Vec<f32>),
-        /// Starts sending the sound to `on_audio`; `started` hears back once
-        /// it does.
+        /// Starts sending the sound to `on_audio`, ending a running capture
+        /// without its tail; `started` hears back once it does.
         Start {
             capture_id: u32,
             on_audio: Channel<InvokeResponseBody>,
@@ -101,7 +102,8 @@ mod platform {
         },
         /// The "microphone ready" setting changed.
         ReadyChanged,
-        /// Another microphone is opened instead.
+        /// Another microphone is opened instead; a capture running ends
+        /// without its tail.
         Close,
         /// The microphone failed; it closes.
         Failed(String),
@@ -117,8 +119,6 @@ mod platform {
     }
 
     static OPEN: Mutex<Option<OpenMicrophone>> = Mutex::new(None);
-    /// The running capture's id.
-    static RECORDING: Mutex<Option<u32>> = Mutex::new(None);
     static READY: Mutex<MicrophoneReady> = Mutex::new(MicrophoneReady::TwoMinutes);
     /// The room noise each microphone's last recording measured, by name.
     static ROOM_NOISE: Mutex<BTreeMap<String, f32>> = Mutex::new(BTreeMap::new());
@@ -128,17 +128,13 @@ mod platform {
         microphone: &str,
         on_audio: Channel<InvokeResponseBody>,
     ) -> Result<NativeMicrophoneStarted, String> {
-        let previous = *RECORDING.lock().unwrap();
-        if let Some(previous) = previous {
-            stop(previous, false);
-        }
         let mut open = OPEN.lock().unwrap();
         let reusable = open
             .as_ref()
             .filter(|open| still_the_microphone(open, microphone));
         if let Some(reused) = reusable {
             let started = queue_start(&reused.messages, capture_id, on_audio.clone());
-            if began(started, capture_id) {
+            if began(started) {
                 log_line!(
                     "microphone",
                     "reused {} capture={capture_id}",
@@ -155,7 +151,9 @@ mod platform {
         let first_start = queue_start(&messages, capture_id, on_audio);
         let opened = open_on_its_thread(microphone, messages, inbox)?;
         let started = opened.started.clone();
-        if !began(first_start, capture_id) {
+        if !began(first_start) {
+            // Its thread drops a late start; this closes the microphone too.
+            let _ = opened.messages.send(Message::Close);
             return Err("The microphone closed as it opened".into());
         }
         log_line!(
@@ -198,34 +196,29 @@ mod platform {
         heard
     }
 
-    /// Waits for a queued start. False when the thread ended first: one that
-    /// closes as the start arrives drops it, and with it the answer.
-    fn began(heard: Receiver<()>, capture_id: u32) -> bool {
-        let began = heard.recv_timeout(Duration::from_secs(1)).is_ok();
-        if began {
-            *RECORDING.lock().unwrap() = Some(capture_id);
-        }
-        began
+    /// Waits up to 1 s for a queued start. False when the thread ended first
+    /// (dropping the start, and with it the answer) or answered too late.
+    fn began(heard: Receiver<()>) -> bool {
+        heard.recv_timeout(Duration::from_secs(1)).is_ok()
     }
 
-    pub fn stop(capture_id: u32, keep_tail: bool) {
-        {
-            let mut recording = RECORDING.lock().unwrap();
-            if *recording != Some(capture_id) {
-                return;
-            }
-            *recording = None;
-        }
+    /// The microphone's thread ignores a stop for a capture not running.
+    pub fn stop(capture_id: u32, keep_tail: bool) -> Result<(), String> {
         let messages = OPEN.lock().unwrap().as_ref().map(|open| open.messages.clone());
-        let Some(messages) = messages else { return };
+        let Some(messages) = messages else { return Ok(()) };
         let (done, finished) = mpsc::channel();
         let stop = Message::Stop {
             capture_id,
             keep_tail,
             done,
         };
-        if messages.send(stop).is_ok() {
-            let _ = finished.recv_timeout(Duration::from_secs(1));
+        let _ = messages.send(stop);
+        match finished.recv_timeout(Duration::from_secs(1)) {
+            Err(RecvTimeoutError::Timeout) => Err(format!(
+                "The microphone did not confirm stopping capture {capture_id} within 1 s"
+            )),
+            // Disconnected: its thread has ended, sending the end message as it did.
+            _ => Ok(()),
         }
     }
 
@@ -453,6 +446,11 @@ mod platform {
                     if let Some(earlier) = recording.take() {
                         earlier.end(false, device);
                     }
+                    // The caller gave up waiting, and with it this capture.
+                    if started.send(()).is_err() {
+                        idle_since = Instant::now();
+                        continue;
+                    }
                     recording = Some(Recording {
                         capture_id,
                         on_audio,
@@ -462,7 +460,6 @@ mod platform {
                         resampled: Vec::new(),
                         gained: Vec::new(),
                     });
-                    let _ = started.send(());
                 }
                 Message::Stop {
                     capture_id,
@@ -477,7 +474,12 @@ mod platform {
                 }
                 // The loop works out the new closing time.
                 Message::ReadyChanged => {}
-                Message::Close => break "another microphone opened".to_string(),
+                Message::Close => {
+                    if let Some(replaced) = recording.take() {
+                        replaced.end(false, device);
+                    }
+                    break "another microphone opened".to_string();
+                }
                 Message::Failed(error) => break format!("stream error={error}"),
             }
         };
@@ -504,7 +506,9 @@ mod platform {
         Err(MAC_ONLY.into())
     }
 
-    pub fn stop(_: u32, _: bool) {}
+    pub fn stop(_: u32, _: bool) -> Result<(), String> {
+        Ok(())
+    }
 
     pub fn set_microphone_ready(_: openwhisper_core::settings::MicrophoneReady) {}
 

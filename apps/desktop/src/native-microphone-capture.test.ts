@@ -91,6 +91,14 @@ describe("native microphone capture", () => {
     expect(stopped).toBe(true);
   });
 
+  it("fails the stop when Rust cannot confirm it", async () => {
+    const run = setup();
+    await run.capture.start(run.onAudio);
+    run.deps.invoke = vi.fn(async () => Promise.reject(new Error("not confirmed"))) as never;
+
+    await expect(run.capture.stop()).rejects.toThrow("not confirmed");
+  });
+
   it("drops audio after a discard and closes the microphone without its tail", async () => {
     const run = setup();
     await run.capture.start(run.onAudio);
