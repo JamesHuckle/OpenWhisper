@@ -258,7 +258,9 @@ loaded as `overlay_positioner`, as on Windows):
   purpose moves but stays hidden.
 - Each layout the page commits is placed, then shown or hidden, in one job
   on the main thread, the thread every reveal runs on, so the hide of an
-  older layout never follows a Settings reveal from the menu bar.
+  older layout never follows a Settings reveal from the menu bar. The pill's
+  size and position are set through AppKit at once (Tao would queue them
+  until after the show), so it is never shown where it was.
 
 ## Build milestones
 

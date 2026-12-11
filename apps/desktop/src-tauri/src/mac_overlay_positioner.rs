@@ -15,7 +15,7 @@
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
-use objc2_foundation::{NSPoint, NSRect, NSString};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use openwhisper_core::{log_line, sync::lock};
 use openwhisper_core::overlay_geometry::{
     is_bottom_bar, overlay_bottom_anchor, overlay_placement, MonitorTransitionDebouncer,
@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewWindow, Window};
+use tauri::{AppHandle, Manager, WebviewWindow, Window};
 
 type CFTypeRef = *const c_void;
 
@@ -61,6 +61,8 @@ extern "C" {
     static kCGWindowOwnerPID: CFTypeRef;
     fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFTypeRef;
     fn CGRectMakeWithDictionaryRepresentation(dict: CFTypeRef, rect: *mut NSRect) -> bool;
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayPixelsHigh(display: u32) -> usize;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -202,17 +204,22 @@ pub struct PillPlacement {
 impl PillPlacement {
     /// Sizes the pill window and puts it at the bottom centre of the screen
     /// under the cursor, above the Dock or taskbar. Logs where it landed.
+    /// Main thread only.
     fn place(&self, window: &Window, layout: OverlayLayoutSpec) -> Result<(), String> {
         let Some((anchor, scale, detail)) = cursor_anchor() else {
             return Ok(());
         };
         let (x, y) = pill_position(anchor, scale, layout);
-        window
-            .set_size(LogicalSize::new(layout.width, layout.height))
-            .map_err(|e| e.to_string())?;
-        window
-            .set_position(LogicalPosition::new(x, y))
-            .map_err(|e| e.to_string())?;
+        // Through AppKit, with Tao's own maths: Tao queues size and position
+        // changes even on the main thread, so a show just after them would
+        // show the pill where it was. These land before the next call.
+        let ns_window = window.ns_window().map_err(|e| e.to_string())?;
+        let ns_window = unsafe { &*(ns_window as *const AnyObject) };
+        unsafe {
+            let main_height = CGDisplayPixelsHigh(CGMainDisplayID()) as f64;
+            let _: () = msg_send![ns_window, setContentSize: NSSize::new(layout.width, layout.height)];
+            let _: () = msg_send![ns_window, setFrameTopLeftPoint: NSPoint::new(x, main_height - y)];
+        }
         *lock(&self.anchor) = Some(anchor);
         let scale = window.scale_factor().unwrap_or(1.0);
         let read_back = window
