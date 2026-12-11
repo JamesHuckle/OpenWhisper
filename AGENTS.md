@@ -8,7 +8,7 @@
 
 - Each chat works in its own worktree and branch (`git worktree list` shows who is where); the primary checkout `~/code/OpenWhisper` stays on `main` and is never edited.
 - Before starting and before installing: `git fetch`, `git worktree list`, and read what James runs: `cat /Applications/OpenWhisper.app/Contents/Resources/installed-from.txt`.
-- To install: commit, `git merge origin/main`, then `./scripts/install-mac.sh` from your own worktree, only while James is idle (last `setState ... -> idle` in the app log) and no other build runs (`pgrep -fl '[c]argo build'`).
+- To install: commit, `git merge origin/main`, then `./scripts/install-mac.sh` from your own worktree while no other build runs (`pgrep -fl '[c]argo build'`). It waits up to 2 minutes for James to finish dictating before replacing the app, then refuses; run it again later.
 - After merging to `main` or installing, send each other active OpenWhisper chat one message: the commit, what changed, the files touched.
 - Say so to the other chats before editing a shared file (`scripts/install-mac.sh`, the install check, `AGENTS.md`).
 - When the install guard refuses, merge what it names; never override it.

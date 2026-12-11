@@ -19,6 +19,8 @@ keep_installed_work=(scripts/check-install-keeps-installed-work.sh "$installed_a
 "${keep_installed_work[@]}"
 
 export PATH="$HOME/.cargo/bin:$PATH"
+# Per worktree. Never share CARGO_BUILD_BUILD_DIR across worktrees: Cargo can
+# then build another worktree's code into this app (rust-lang/cargo#17312).
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$(pwd)/target/desktop-release}"
 # This build never offers the public release as an update (apps/desktop/src/main.ts).
 export VITE_OPENWHISPER_LOCAL_BUILD=1
