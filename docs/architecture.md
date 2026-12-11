@@ -53,6 +53,9 @@ WhisperFlow is split into two runtime layers, in one process:
      (`cargo test --locked -p openwhisper_core` in `src-tauri`). The two
      crates are one Cargo workspace with one `Cargo.lock`, so the tests
      build the same dependency versions as the app.
+     `scripts/check-desktop-rust.sh core|linux|windows|macos` runs those
+     tests or type-checks the app crate for one system from Linux (`macos`
+     needs a Mac, for Apple's audio headers).
      The Windows-only `text_inserter.rs` and `overlay_positioner.rs` make the
      Win32 calls, all through the `windows` crate's types and functions.
    - transcription: the app calls OpenAI itself, as the Android app does;

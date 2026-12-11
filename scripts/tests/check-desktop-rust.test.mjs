@@ -1,0 +1,100 @@
+// Runs scripts/check-desktop-rust.sh in a throwaway copy of the repository with
+// a fake cargo and rustc on PATH, and checks what it would build, and how.
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const checkScript = "scripts/check-desktop-rust.sh";
+
+/** A repository copy, a sysroot with the Windows and macOS libraries, a stand-in Apple SDK folder and a cargo that records its call. */
+function setUp(t, { cargoStatus = 0, targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"], appleSdk = true } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "check-desktop-rust-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  mkdirSync(join(repo, "apps", "desktop", "src-tauri"), { recursive: true });
+  cpSync(join(repositoryRoot, checkScript), join(repo, checkScript));
+  for (const target of targets) mkdirSync(join(root, "sysroot", "lib", "rustlib", target), { recursive: true });
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  const call = join(root, "cargo-call");
+  writeFileSync(join(bin, "rustc"), `#!/bin/sh\necho "${join(root, "sysroot")}"\n`);
+  writeFileSync(join(bin, "cargo"), `#!/bin/sh\nenv > "${call}.env"\npwd > "${call}.pwd"\necho "$@" > "${call}.args"\nexit ${cargoStatus}\n`);
+  for (const tool of ["rustc", "cargo"]) chmodSync(join(bin, tool), 0o755);
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, COREAUDIO_SDK_PATH: appleSdk ? root : "" };
+  delete env.CARGO_TARGET_DIR;
+  delete env.CARGO_BUILD_JOBS;
+  const check = (...args) => spawnSync("bash", [join(repo, checkScript), ...args], { encoding: "utf8", env });
+  const cargoCall = () => ({
+    args: readFileSync(`${call}.args`, "utf8").trim(),
+    directory: readFileSync(`${call}.pwd`, "utf8").trim(),
+    env: Object.fromEntries(readFileSync(`${call}.env`, "utf8").trim().split("\n").map((line) => line.split(/=(.*)/s).slice(0, 2))),
+  });
+  return { root, repo, check, cargoCall, called: () => existsSync(`${call}.args`) };
+}
+
+describe("check-desktop-rust.sh", () => {
+  const expectedArgs = {
+    core: "test --locked -p openwhisper_core",
+    linux: "check --locked -p openwhisper_desktop --tests",
+    windows: "check --locked --target x86_64-pc-windows-msvc -p openwhisper_desktop --tests",
+    macos: "check --locked --target aarch64-apple-darwin -p openwhisper_desktop --tests",
+  };
+  for (const [platform, args] of Object.entries(expectedArgs)) {
+    it(`${platform}: runs cargo ${args.split(" ")[0]} in src-tauri, building in this checkout`, (t) => {
+      const { repo, check, cargoCall } = setUp(t);
+      const result = check(platform);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, new RegExp(`${platform} passed in \\d+ s`));
+      const call = cargoCall();
+      assert.equal(call.args, args);
+      assert.equal(call.directory, join(repo, "apps", "desktop", "src-tauri"));
+      assert.equal(call.env.CARGO_TARGET_DIR, join(repo, "target", "desktop-check"));
+      assert.equal(call.env.CARGO_BUILD_JOBS, "4");
+    });
+  }
+
+  it("gives the build scripts stand-ins that write the files they ask for", (t) => {
+    const { root, check, cargoCall } = setUp(t);
+    assert.equal(check("windows").status, 0);
+    const { env } = cargoCall();
+    const run = (command, ...args) => execFileSync(command, args, { cwd: root, encoding: "utf8", env });
+    assert.equal(run(env.PKG_CONFIG, "--modversion", "webkit2gtk-4.1").trim(), "99.0");
+    run(env.AR_x86_64_pc_windows_msvc, "-out:windows.lib", "a.obj");
+    run(env.AR_aarch64_apple_darwin, "cq", "libmac.a", "a.o");
+    run(env.CC_aarch64_apple_darwin, "-c", "a.c", "-o", "a.o");
+    run(env.CXX_aarch64_apple_darwin, "-c", "b.cpp", "-Fob.o");
+    run("llvm-rc", "/fo", "resource.lib", "app.rc");
+    for (const file of ["windows.lib", "libmac.a", "a.o", "b.o", "resource.lib"]) assert.ok(existsSync(join(root, file)), file);
+    const config = JSON.parse(env.TAURI_CONFIG);
+    assert.ok(existsSync(config.build.frontendDist));
+    assert.deepEqual(config.bundle, { externalBin: [], resources: [] });
+  });
+
+  it("names the rustup line for a missing target, without running cargo", (t) => {
+    const { check, called } = setUp(t, { targets: [] });
+    const result = check("windows");
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /rustup target add x86_64-pc-windows-msvc/);
+    assert.equal(called(), false);
+  });
+
+  it("sends the macOS check to a Mac when Apple's SDK is missing", { skip: process.platform === "darwin" }, (t) => {
+    const { check, called } = setUp(t, { appleSdk: false });
+    const result = check("macos");
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /run it on a Mac/);
+    assert.equal(called(), false);
+  });
+
+  it("fails with cargo's status and says so", (t) => {
+    const { check } = setUp(t, { cargoStatus: 101 });
+    const result = check("linux");
+    assert.equal(result.status, 101);
+    assert.match(result.stdout, /linux failed in \d+ s/);
+  });
+});
