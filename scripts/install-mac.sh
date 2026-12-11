@@ -22,17 +22,23 @@ export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$(pwd)/target/desktop-release}"
 # This build never offers the public release as an update (apps/desktop/src/main.ts).
 export VITE_OPENWHISPER_LOCAL_BUILD=1
+# The commit this build is made from; the stamp names it, not a later HEAD.
+built_commit="$(git rev-parse HEAD)"
 (cd apps/desktop && npm install && npm run tauri:build -- --bundles app)
 
 # Again, in case another agent installed while this one was building, and
 # never while James is dictating.
 "${keep_installed_work[@]}" --before-replacing
+if [ "$(git rev-parse HEAD)" != "$built_commit" ]; then
+  echo "install-mac: this checkout moved from $built_commit while building; install again" >&2
+  exit 1
+fi
 pkill -x openwhisper_desktop || true
 rm -rf "$installed_app"
 cp -R "$CARGO_TARGET_DIR/release/bundle/macos/OpenWhisper.app" "$installed_app"
 # Before signing, which seals the app's files.
 cat >"$installed_app/Contents/Resources/installed-from.txt" <<STAMP
-commit=$(git rev-parse HEAD)
+commit=$built_commit
 branch=$(git rev-parse --abbrev-ref HEAD)
 worktree=$(pwd)
 installed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
