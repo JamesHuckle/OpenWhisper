@@ -172,6 +172,27 @@ describe("browser fallback", () => {
     expect(log).toHaveBeenCalledWith("native microphone failed=no microphone; using the browser microphone");
   });
 
+  it("never opens the browser's microphone for a start discarded while the native one opened", async () => {
+    const events: string[] = [];
+    const native = captureStub("native", events);
+    let failOpening = (_error: Error) => undefined as void;
+    native.start.mockImplementation(async () => {
+      events.push("native start");
+      await new Promise<void>((_resolve, reject) => {
+        failOpening = reject;
+      });
+    });
+    const capture = withBrowserFallback(native, captureStub("browser", events), vi.fn());
+
+    const starting = capture.start(() => undefined);
+    capture.discard();
+    failOpening(new Error("no microphone"));
+    await starting;
+
+    expect(events).toEqual(["native start", "native discard"]);
+    expect(capture.isActive()).toBe(false);
+  });
+
   it("uses the native microphone again at the next recording", async () => {
     const events: string[] = [];
     const native = captureStub("native", events, true);

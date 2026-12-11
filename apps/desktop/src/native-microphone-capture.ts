@@ -125,12 +125,17 @@ export function withBrowserFallback<Browser extends MeteredCapture>(
   log: (message: string) => void,
 ): MeteredCapture {
   let active: MeteredCapture = native;
+  // Counts starts and discards, so a start discarded while the native
+  // microphone opened never falls back to the browser's.
+  let startNumber = 0;
   return {
     async start(onAudio) {
       active = native;
+      const thisStart = ++startNumber;
       try {
         await native.start(onAudio);
       } catch (error) {
+        if (thisStart !== startNumber) return;
         log(`native microphone failed=${errorMessage(error)}; using the browser microphone`);
         active = browser;
         await browser.start(onAudio);
@@ -138,7 +143,10 @@ export function withBrowserFallback<Browser extends MeteredCapture>(
     },
     isActive: () => active.isActive(),
     stop: () => active.stop(),
-    discard: () => active.discard(),
+    discard: () => {
+      startNumber++;
+      active.discard();
+    },
     meterInput: () => active.meterInput(),
   };
 }
