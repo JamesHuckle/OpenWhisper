@@ -2,7 +2,7 @@
 // against a fake installed app, the way install-mac.sh runs it before
 // replacing /Applications/OpenWhisper.app.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -44,8 +44,11 @@ function setUp(t) {
   const log = join(root, "openwhisper.log");
   writeFileSync(log, "[frontend] setState transcribing -> idle\n");
   const dictating = () => writeFileSync(log, "[frontend] setState idle -> starting\n[frontend] setState starting -> recording\n", { flag: "a" });
-  // A process that is running (this test's own node) stands in for the app.
-  const env = { ...process.env, OPENWHISPER_LOG: log, OPENWHISPER_PROCESS: "node", OPENWHISPER_IDLE_WAIT_SECONDS: "1" };
+  // A running sleep stands in for the app. Not this test's own node: its
+  // process name can be "MainThread", which pgrep -x node does not find.
+  const appStandIn = spawn("sleep", ["60"], { stdio: "ignore" });
+  t.after(() => appStandIn.kill());
+  const env = { ...process.env, OPENWHISPER_LOG: log, OPENWHISPER_PROCESS: "sleep", OPENWHISPER_IDLE_WAIT_SECONDS: "1" };
   const check = (...args) => spawnSync("bash", [join(repo, checkScript), app, ...args], { encoding: "utf8", env });
   const checkWithAppStopped = (...args) =>
     spawnSync("bash", [join(repo, checkScript), app, ...args], {
