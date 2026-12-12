@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the desktop app's Rust with the cargo on PATH, from Linux (macos: from a Mac):
+# Checks the desktop app's Rust with the cargo on PATH, from Linux or a Mac:
 #   scripts/check-desktop-rust.sh core|linux|windows|macos [cargo arguments]
 # core runs the openwhisper_core tests; the others type-check the app crate,
 # tests included, for that system. CI compiles Windows and macOS only when it
@@ -22,10 +22,12 @@ if [ -n "$target" ] && [ ! -d "$(rustc --print sysroot)/lib/rustlib/$target" ]; 
   exit 1
 fi
 # cpal's coreaudio-sys makes its bindings from Apple's SDK headers (found with
-# xcrun, or in COREAUDIO_SDK_PATH), which only a Mac has.
+# xcrun, or in COREAUDIO_SDK_PATH), which only a Mac has: without them, check
+# everything else, with the microphone stub in place of cpal.
+features=""
 if [ "$platform" = macos ] && [ "$(uname)" != Darwin ] && [ ! -d "${COREAUDIO_SDK_PATH:-}" ]; then
-  echo "The macOS check needs Apple's SDK headers for coreaudio-sys: run it on a Mac." >&2
-  exit 1
+  features=--no-default-features
+  echo "No Apple SDK headers: skipping the macOS microphone in native_microphone.rs; check it on a Mac."
 fi
 
 repository_root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -91,7 +93,7 @@ status=0
 if [ "$platform" = core ]; then
   cargo test --locked -p openwhisper_core "$@" || status=$?
 else
-  cargo check --locked ${target:+--target "$target"} -p openwhisper_desktop --tests "$@" || status=$?
+  cargo check --locked ${target:+--target "$target"} -p openwhisper_desktop --tests $features "$@" || status=$?
 fi
 if [ "$status" -eq 0 ]; then result=passed; else result=failed; fi
 echo "check-desktop-rust.sh $platform $result in $((SECONDS - started)) s"

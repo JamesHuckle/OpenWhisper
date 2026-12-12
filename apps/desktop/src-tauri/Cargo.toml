@@ -14,6 +14,13 @@ resolver = "2"
 name = "openwhisper_desktop_lib"
 crate-type = ["cdylib", "rlib"]
 
+# Without native-microphone, macOS builds use the microphone stub: what
+# scripts/check-desktop-rust.sh macos checks on Linux, which lacks the Apple
+# SDK headers cpal needs. Every real build keeps it on.
+[features]
+default = ["native-microphone"]
+native-microphone = ["dep:cpal"]
+
 [build-dependencies]
 # 2.6 is the first that writes the version in tauri.conf.json, not the one
 # above, into the Windows executable's file details.
@@ -53,7 +60,7 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "objc2-core-foundation", "NSArray", "NSData"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace", "NSPasteboard", "NSPasteboardItem"] }
 # The microphone as an input-only CoreAudio stream (src/native_microphone.rs).
-cpal = "0.15"
+cpal = { version = "0.15", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["async-secret-service", "crypto-rust", "async-io"] }

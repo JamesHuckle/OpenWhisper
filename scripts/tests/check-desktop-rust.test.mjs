@@ -103,12 +103,12 @@ describe("check-desktop-rust.sh", () => {
     assert.equal(called(), false);
   });
 
-  it("sends the macOS check to a Mac when Apple's SDK is missing", { skip: process.platform === "darwin" }, (t) => {
-    const { check, called } = setUp(t, { appleSdk: false });
+  it("checks macOS without its native microphone when Apple's SDK is missing", { skip: process.platform === "darwin" }, (t) => {
+    const { check, cargoCall } = setUp(t, { appleSdk: false });
     const result = check("macos");
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /run it on a Mac/);
-    assert.equal(called(), false);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /skipping the macOS microphone/);
+    assert.equal(cargoCall().args, `${expectedArgs.macos} --no-default-features`);
   });
 
   it("fails with cargo's status and says so", (t) => {

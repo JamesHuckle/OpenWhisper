@@ -67,7 +67,7 @@ pub fn native_microphone_list() -> Result<Vec<String>, String> {
     platform::list()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "native-microphone"))]
 mod platform {
     use super::NativeMicrophoneStarted;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -491,7 +491,7 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(all(target_os = "macos", feature = "native-microphone")))]
 mod platform {
     use super::NativeMicrophoneStarted;
     use tauri::ipc::{Channel, InvokeResponseBody};
