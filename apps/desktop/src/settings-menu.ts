@@ -11,6 +11,8 @@ import {
 import { createSettingsSaver } from "./settings-save";
 
 export type AppSettings = {
+  /** How many saves the app made before these settings; a newer answer has a higher one. */
+  revision: number;
   hasOpenaiApiKey: boolean;
   openaiApiKeyPreview: string | null;
   transcriptionModel: TranscriptionModel;
@@ -65,12 +67,12 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
     "menu-microphone-ready-select",
   ) as HTMLSelectElement | null;
 
-  // The settings the menu shows, null until the first load. Every change passes
-  // through applySettingsUi.
+  // The newest settings the app sent, or placeholders when the first load
+  // failed; null until then. Every change passes through applySettingsUi.
   let shownSettings: AppSettings | null = null;
-  // The same settings, so a recording does not ask the app each time; null when
-  // the last load failed and the menu shows placeholders.
-  let appSettings: AppSettings | null = null;
+  // The app's settings, so a recording does not ask the app each time; null
+  // while the menu shows placeholders.
+  const appSettings = () => (shownSettings && shownSettings.revision >= 0 ? shownSettings : null);
   let storedKeyPreview = "";
   let showingStoredKeyPreview = false;
   let keyInputDirty = false;
@@ -116,7 +118,10 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
   }
 
   function applySettingsUi(settings: AppSettings, configuredLabel = "Key configured") {
-    appSettings = shownSettings = settings;
+    // Saves of different settings can answer in any order: an older answer
+    // would undo a newer one, here and in the next dictation.
+    if (shownSettings && settings.revision < shownSettings.revision) return;
+    shownSettings = settings;
     if (!keyInputDirty) applyStoredKeyPreview(settings.openaiApiKeyPreview);
     menuKeyStatus.textContent = settings.hasOpenaiApiKey ? configuredLabel : "Not configured";
     menuKeyStatus.className = `menu-item ${settings.hasOpenaiApiKey ? "key-ok" : "key-missing"}`;
@@ -186,9 +191,9 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
       const settings = await invoke<AppSettings>("app_get_settings");
       applySettingsUi(settings);
     } catch {
-      applySettingsUi({ hasOpenaiApiKey: false, openaiApiKeyPreview: null, transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL, transcriptionPrompt: "", transcriptionLanguage: "", refineEnabled: true, refinePrompt: "", showIdlePill: true, holdToTalk: true, microphoneReady: "twoMinutes" });
-      // Those are placeholders, so a recording asks the app again.
-      appSettings = null;
+      // Shows the last settings the app sent again, undoing a failed change;
+      // placeholders (revision -1) only before any arrived, so a recording asks the app again.
+      applySettingsUi(shownSettings ?? { revision: -1, hasOpenaiApiKey: false, openaiApiKeyPreview: null, transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL, transcriptionPrompt: "", transcriptionLanguage: "", refineEnabled: true, refinePrompt: "", showIdlePill: true, holdToTalk: true, microphoneReady: "twoMinutes" });
     }
   }
 
@@ -196,7 +201,7 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
     // While the model saves, the page keeps an older answer back so it does not
     // undo a newer choice; ask the app, so the recording uses the model it will.
     if (isSaving("model")) return invoke<AppSettings>("app_get_settings");
-    return appSettings ?? invoke<AppSettings>("app_get_settings");
+    return appSettings() ?? invoke<AppSettings>("app_get_settings");
   }
 
   menuShowIdlePillToggle.addEventListener("change", () =>
@@ -348,7 +353,7 @@ export function createSettingsMenu(deps: SettingsMenuDeps) {
     /** The settings the menu shows, null until the first load. */
     shown: () => shownSettings,
     /** True when the settings are loaded and have no OpenAI key. */
-    apiKeyKnownMissing: () => appSettings?.hasOpenaiApiKey === false,
+    apiKeyKnownMissing: () => appSettings()?.hasOpenaiApiKey === false,
     focusKeyInput: () => menuKeyInput.focus(),
   };
 }

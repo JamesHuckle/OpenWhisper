@@ -36,8 +36,10 @@ const recordings = [
   },
 ];
 let listed: typeof recordings = recordings;
-// The settings the fake app has saved; app_save_settings changes them.
+// The settings the fake app has saved; app_save_settings changes them and
+// raises their revision.
 let savedSettings = {
+  revision: 0,
   hasOpenaiApiKey: true,
   openaiApiKeyPreview: "sk-...abcd" as string | null,
   transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL,
@@ -77,7 +79,9 @@ let startupCommands: string[] = [];
 async function answerLikeTheApp(command: string, args?: Record<string, unknown>) {
   if (command === "recording_list") return listed;
   if (command === "app_get_settings") return savedSettings;
-  if (command === "app_save_settings") return (savedSettings = { ...savedSettings, ...(args?.change as object) });
+  if (command === "app_save_settings") {
+    return (savedSettings = { ...savedSettings, ...(args?.change as object), revision: savedSettings.revision + 1 });
+  }
   if (command === "get_foreground_app") return null;
   if (dictating && command === "recording_begin") return "rec-live";
   if (dictating && command === "worker_start_session") return { session_id: "session-live" };
@@ -895,6 +899,7 @@ describe("settings the page shows", () => {
   const PILL = { width: 92, height: 28, visible: true };
   const PILL_WITH_BUBBLE = { width: 188, height: 72, visible: true };
   const completeSettings = {
+    revision: 0,
     hasOpenaiApiKey: true,
     openaiApiKeyPreview: "sk-...abcd" as string | null,
     transcriptionModel: LIVE_TRANSCRIPTION_MODEL,
@@ -1021,16 +1026,41 @@ describe("settings the page shows", () => {
     expect([bubbleShown(), layouts().at(-1)]).toEqual([true, PILL_WITH_BUBBLE]);
   });
 
-  it("shows the key bubble and the idle pill when reloading after a failed save fails too", async () => {
+  it("shows the last loaded settings again when reloading after a failed save fails too", async () => {
     savedSettings = completeSettings;
     await loadPage();
     answerWith({ app_save_settings: refuse("Disk is full"), app_get_settings: refuse("Disk is full") });
     await switchIdlePill(true);
 
-    expect([bubbleShown(), layouts()]).toEqual([true, [{ ...PILL, visible: false }, PILL_WITH_BUBBLE]]);
+    expect([bubbleShown(), field("menu-show-idle-pill-toggle").checked, layouts()]).toEqual([false, false, [{ ...PILL, visible: false }]]);
     invoke.mockImplementation(answerLikeTheApp);
     await startDictation("recording");
-    expect(commandCalls("app_get_settings")).toHaveLength(3);
+    expect(commandCalls("app_get_settings")).toHaveLength(2);
+    await returnToIdle();
+  });
+
+  it("keeps the newest settings when two saves answer in reverse order, in the menu and the next dictation", async () => {
+    // Bug (F1, 2026-12-11): Hold to talk's older answer, arriving after the
+    // model's, put Standard back, so the next dictation skipped Live audio.
+    savedSettings = { ...completeSettings, transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL };
+    await loadPage();
+    const answers: (() => void)[] = [];
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      const answer = answerLikeTheApp(command, args);
+      return command === "app_save_settings" ? new Promise((resolve) => answers.push(() => resolve(answer))) : answer;
+    });
+    field("menu-hold-to-talk-toggle").checked = true;
+    await switchHoldToTalk();
+    field("menu-model-select").value = LIVE_TRANSCRIPTION_MODEL;
+    field("menu-model-select").dispatchEvent(new Event("change"));
+    answers[1]();
+    await settled();
+    answers[0]();
+    await settled();
+
+    expect([field("menu-model-select").value, field("menu-hold-to-talk-toggle").checked]).toEqual([LIVE_TRANSCRIPTION_MODEL, true]);
+    await startDictation("recording");
+    expect([commandCalls("app_get_settings").length, commandCalls("worker_start_session").at(-1)?.[1]]).toEqual([1, { recordingId: "rec-live" }]);
     await returnToIdle();
   });
 

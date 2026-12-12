@@ -325,6 +325,8 @@ fn backup_may_hold_plain_api_key(settings_path: &Path) -> bool {
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendSettings {
+    /// How many saves these settings follow, so the menu shows only the newest.
+    revision: u64,
     has_openai_api_key: bool,
     openai_api_key_preview: Option<String>,
     /// A copy with both key fields cleared.
@@ -332,12 +334,13 @@ pub struct FrontendSettings {
     settings: AppSettings,
 }
 
-pub fn frontend_settings_from(settings: &AppSettings) -> FrontendSettings {
+pub fn frontend_settings_from(settings: &AppSettings, revision: u64) -> FrontendSettings {
     let openai_api_key_preview = masked_api_key_preview(&settings.openai_api_key);
     let mut settings = settings.clone();
     settings.openai_api_key.clear();
     settings.plain_openai_api_key.clear();
     FrontendSettings {
+        revision,
         has_openai_api_key: openai_api_key_preview.is_some(),
         openai_api_key_preview,
         settings,
@@ -972,11 +975,12 @@ mod tests {
             microphone_ready: MicrophoneReady::Always,
         };
 
-        let menu = serde_json::to_value(frontend_settings_from(&settings)).unwrap();
+        let menu = serde_json::to_value(frontend_settings_from(&settings, 7)).unwrap();
 
         assert_eq!(
             menu,
             json!({
+                "revision": 7,
                 "hasOpenaiApiKey": true,
                 "openaiApiKeyPreview": "sk-a********",
                 "transcriptionModel": "gpt-4o-transcribe",
@@ -990,13 +994,13 @@ mod tests {
             })
         );
         assert!(!menu.to_string().contains("secret"), "{menu}");
-        let debug = format!("{:?}", frontend_settings_from(&settings));
+        let debug = format!("{:?}", frontend_settings_from(&settings, 0));
         assert!(!debug.contains("secret"), "{debug}");
     }
 
     #[test]
     fn the_settings_menu_without_a_key_has_no_preview() {
-        let menu = serde_json::to_value(frontend_settings_from(&AppSettings::default())).unwrap();
+        let menu = serde_json::to_value(frontend_settings_from(&AppSettings::default(), 0)).unwrap();
 
         assert_eq!(menu["hasOpenaiApiKey"], json!(false));
         assert_eq!(menu["openaiApiKeyPreview"], json!(null));
@@ -1017,7 +1021,7 @@ mod tests {
 
         assert!(settings.show_idle_pill);
         assert_eq!(
-            serde_json::to_value(frontend_settings_from(&settings)).unwrap()["showIdlePill"],
+            serde_json::to_value(frontend_settings_from(&settings, 0)).unwrap()["showIdlePill"],
             json!(true)
         );
     }
@@ -1028,7 +1032,7 @@ mod tests {
 
         assert!(settings.hold_to_talk);
         assert_eq!(
-            serde_json::to_value(frontend_settings_from(&settings)).unwrap()["holdToTalk"],
+            serde_json::to_value(frontend_settings_from(&settings, 0)).unwrap()["holdToTalk"],
             json!(true)
         );
     }

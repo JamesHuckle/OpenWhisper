@@ -57,6 +57,9 @@ struct AppState {
     // for another, so Cancel and settings saves never queue behind one.
     transcription: OnceLock<Sessions>,
     settings: std::sync::Mutex<AppSettings>,
+    // Raised by each save while it holds `settings`, so the page can tell the
+    // newest settings when save replies arrive out of order. In memory only.
+    settings_revision: AtomicU64,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     pill: overlay_positioner::PillPlacement,
     // Microphone recordings in progress, by recording id. Each keeps its
@@ -270,8 +273,9 @@ fn transcription(state: &AppState) -> Result<&Sessions, String> {
 
 #[tauri::command]
 async fn app_get_settings(state: State<'_, Arc<AppState>>) -> Result<FrontendSettings, String> {
-    let settings = lock(&state.settings).clone();
-    Ok(frontend_settings_from(&settings))
+    let settings = lock(&state.settings);
+    let revision = state.settings_revision.load(Ordering::SeqCst);
+    Ok(frontend_settings_from(&settings, revision))
 }
 
 #[tauri::command]
@@ -293,13 +297,17 @@ async fn app_save_settings(
     let path = settings_path(&app_handle).map_err(|e| e.to_string())?;
     let current = lock(&state.settings).clone();
     let updated = settings::save_change(&path, current, change, &api_key_store(&path))?;
-    *lock(&state.settings) = updated.clone();
+    let revision = {
+        let mut saved = lock(&state.settings);
+        *saved = updated.clone();
+        state.settings_revision.fetch_add(1, Ordering::SeqCst) + 1
+    };
 
     CTRL_SPACE.set_hold_to_talk_enabled(updated.hold_to_talk);
     native_microphone::set_microphone_ready(updated.microphone_ready);
 
     // The next dictation reads the new settings when it starts.
-    Ok(frontend_settings_from(&updated))
+    Ok(frontend_settings_from(&updated, revision))
 }
 
 // The session commands keep their worker_ names so the window's calls stay
