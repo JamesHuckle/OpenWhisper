@@ -86,6 +86,15 @@ describe("check-desktop-rust.sh", () => {
     assert.ok(!existsSync(join(root, "target")));
   });
 
+  it("core: leaves the real C compiler and archiver, since its tests link", (t) => {
+    const { check, cargoCall } = setUp(t);
+    assert.equal(check("core").status, 0);
+    const { env } = cargoCall();
+    for (const name of ["AR_x86_64_pc_windows_msvc", "AR_aarch64_apple_darwin", "CC_aarch64_apple_darwin", "CXX_aarch64_apple_darwin"]) {
+      assert.equal(env[name], process.env[name], name);
+    }
+  });
+
   it("names the rustup line for a missing target, without running cargo", (t) => {
     const { check, called } = setUp(t, { targets: [] });
     const result = check("windows");

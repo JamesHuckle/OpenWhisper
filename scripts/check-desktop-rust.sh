@@ -76,8 +76,11 @@ EOF
 chmod +x "$stubs"/*-stub "$stubs/llvm-rc"
 export PATH="$stubs:$PATH"
 export PKG_CONFIG="$stubs/pkg-config-stub"
-export AR_x86_64_pc_windows_msvc="$stubs/archiver-stub"
-export AR_aarch64_apple_darwin="$stubs/archiver-stub" CC_aarch64_apple_darwin="$stubs/c-compiler-stub" CXX_aarch64_apple_darwin="$stubs/c-compiler-stub"
+# Not for core: its tests link, and on an Apple-silicon Mac its own build uses these.
+if [ "$platform" != core ]; then
+  export AR_x86_64_pc_windows_msvc="$stubs/archiver-stub"
+  export AR_aarch64_apple_darwin="$stubs/archiver-stub" CC_aarch64_apple_darwin="$stubs/c-compiler-stub" CXX_aarch64_apple_darwin="$stubs/c-compiler-stub"
+fi
 # No built web page and no sidecar binaries: both are made only by a release build.
 export TAURI_CONFIG="{\"build\":{\"frontendDist\":\"$stubs/empty-frontend\"},\"bundle\":{\"externalBin\":[],\"resources\":[]}}"
 
