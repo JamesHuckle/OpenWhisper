@@ -29,12 +29,13 @@ function setUp(t, { cargoStatus = 0, targets = ["x86_64-pc-windows-msvc", "aarch
   delete env.CARGO_TARGET_DIR;
   delete env.CARGO_BUILD_JOBS;
   const check = (...args) => spawnSync("bash", [join(repo, checkScript), ...args], { encoding: "utf8", env });
+  const checkFrom = ({ cwd, ...extraEnv }, ...args) => spawnSync("bash", [join(repo, checkScript), ...args], { cwd, encoding: "utf8", env: { ...env, ...extraEnv } });
   const cargoCall = () => ({
     args: readFileSync(`${call}.args`, "utf8").trim(),
     directory: readFileSync(`${call}.pwd`, "utf8").trim(),
     env: Object.fromEntries(readFileSync(`${call}.env`, "utf8").trim().split("\n").map((line) => line.split(/=(.*)/s).slice(0, 2))),
   });
-  return { root, repo, check, cargoCall, called: () => existsSync(`${call}.args`) };
+  return { root, repo, check, checkFrom, cargoCall, called: () => existsSync(`${call}.args`) };
 }
 
 describe("check-desktop-rust.sh", () => {
@@ -73,6 +74,16 @@ describe("check-desktop-rust.sh", () => {
     const config = JSON.parse(env.TAURI_CONFIG);
     assert.ok(existsSync(config.build.frontendDist));
     assert.deepEqual(config.bundle, { externalBin: [], resources: [] });
+  });
+
+  it("makes a relative CARGO_TARGET_DIR absolute, so its stand-ins still run from src-tauri", (t) => {
+    const { root, repo, checkFrom, cargoCall } = setUp(t);
+    assert.equal(checkFrom({ cwd: repo, CARGO_TARGET_DIR: "target/relative-check" }, "linux").status, 0);
+    const { env, directory } = cargoCall();
+    assert.equal(env.CARGO_TARGET_DIR, join(repo, "target", "relative-check"));
+    assert.equal(execFileSync(env.PKG_CONFIG, ["--modversion", "gtk+-3.0"], { cwd: directory, encoding: "utf8" }).trim(), "99.0");
+    assert.ok(existsSync(JSON.parse(env.TAURI_CONFIG).build.frontendDist));
+    assert.ok(!existsSync(join(root, "target")));
   });
 
   it("names the rustup line for a missing target, without running cargo", (t) => {

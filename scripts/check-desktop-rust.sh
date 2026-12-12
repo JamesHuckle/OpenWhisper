@@ -29,7 +29,10 @@ if [ "$platform" = macos ] && [ "$(uname)" != Darwin ] && [ ! -d "${COREAUDIO_SD
 fi
 
 repository_root="$(cd "$(dirname "$0")/.." && pwd)"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repository_root/target/desktop-check}"
+CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repository_root/target/desktop-check}"
+# Made absolute here: the stand-in paths below must still work after the cd.
+mkdir -p "$CARGO_TARGET_DIR"
+export CARGO_TARGET_DIR="$(cd "$CARGO_TARGET_DIR" && pwd)"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 # Stand-ins for the tools a Linux machine lacks, named so they never replace a
 # real one on PATH (only llvm-rc must be found there). The build scripts only need
