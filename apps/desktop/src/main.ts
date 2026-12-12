@@ -328,6 +328,10 @@ const browserMicrophone = createMicrophoneCapture({
       8000,
     );
   },
+  onEndedEarly() {
+    showToast("Recording stopped early: the audio device failed. Transcribing what was recorded.", 8000);
+    void dictation.stopRecording();
+  },
   log: logDebug,
 });
 // The Mac records with its native microphone (native-microphone-capture.ts),

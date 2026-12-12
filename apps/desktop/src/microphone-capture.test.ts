@@ -89,6 +89,7 @@ function setup(selectedMicrophoneId = "default") {
     }),
     onSourceChanged: vi.fn(),
     onAudioLost: vi.fn(),
+    onEndedEarly: vi.fn(),
     log: vi.fn(),
   };
   const onAudio = (chunk: ArrayBuffer) => events.push(`audio ${chunk.byteLength} bytes`);
@@ -469,6 +470,31 @@ describe("microphone capture", () => {
         "audio clock still at 50% of real time after a rebuild; audio is being lost",
       );
       expect(capture.isActive()).toBe(true);
+    });
+
+    it("ends the recording early, keeping its audio, when the fresh context cannot be built", async () => {
+      // Bug: the microphone stayed open and the recording ran on with no audio.
+      clockSpeeds = [0.45];
+      const { capture, deps, onAudio } = setup();
+      await capture.start(onAudio);
+      events = [];
+      hearSound();
+      failNextWorkletLoad = true;
+
+      await vi.advanceTimersByTimeAsync(FIRST_VERDICT_MS);
+
+      expect(events).toEqual([
+        "audio 6 bytes",
+        `asked for ${PCM_FLUSH_REQUEST}`,
+        "audio 512 bytes",
+        "source disconnected",
+        "worklet disconnected",
+        "gain disconnected",
+        "microphone closed",
+      ]);
+      expect(capture.isActive()).toBe(false);
+      expect(deps.onEndedEarly).toHaveBeenCalledTimes(1);
+      expect(deps.onAudioLost).not.toHaveBeenCalled();
     });
 
     it("leaves a clock that keeps real time alone", async () => {

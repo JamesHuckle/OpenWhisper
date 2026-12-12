@@ -23,6 +23,12 @@ export type MicrophoneCaptureDeps = {
   onSourceChanged: () => void;
   /** The audio clock still runs slow after a rebuild: only this share (0-1) of the sound is kept. */
   onAudioLost: (keptShare: number) => void;
+  /**
+   * The fresh context after a slow clock could not be built: the microphone is
+   * closed and capture has ended, with all its audio so far delivered. Finish
+   * the recording with that audio.
+   */
+  onEndedEarly: () => void;
   log: (message: string) => void;
 };
 
@@ -232,7 +238,8 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
   }
 
   // The first slow reading of a recording moves it to a fresh context; a
-  // second one is reported, since a rebuild did not help.
+  // second one is reported, since a rebuild did not help. A move that fails
+  // ends the recording early, keeping the audio it already has.
   async function onSlowAudioClock(capture: Capture, share: number) {
     const graph = capture.graph;
     if (!graph || currentCapture !== capture || !capture.stream) return;
@@ -255,8 +262,13 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       void graph.context.close();
       await connectGraph(capture, capture.stream);
     } catch (error) {
-      deps.log(`audio capture rebuild failed=${errorMessage(error)}`);
-      deps.onAudioLost(share);
+      deps.log(`audio capture rebuild failed=${errorMessage(error)}; ending the recording early`);
+      // Stopped or discarded meanwhile: that already closed the microphone.
+      if (currentCapture !== capture) return;
+      // The old worklet's audio, its tail included, is already delivered.
+      await tearDown(capture);
+      capture.timing.logKept();
+      deps.onEndedEarly();
       return;
     } finally {
       capture.rebuilding = false;
