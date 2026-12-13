@@ -173,8 +173,10 @@ pub fn capture_target() {
     *lock(&SESSION) = Some(TRACKED_PID.load(Ordering::Relaxed));
 }
 
-/// The tracked app's name, such as "Safari".
+/// The tracked app's name, such as "Safari", refreshed first: macOS has no
+/// app-switch hook, so without this the menu names the app last dictated in.
 pub fn foreground_app_name() -> Option<String> {
+    track_foreground();
     let app = running_app(TRACKED_PID.load(Ordering::Relaxed))?;
     #[allow(unused_unsafe)]
     let name = unsafe { app.localizedName() }?;
