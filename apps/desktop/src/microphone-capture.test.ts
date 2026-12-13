@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CLOCK_CHECK_INTERVAL_MS,
   createMicrophoneCapture,
+  REBUILD_DEADLINE_MS,
 } from "./microphone-capture";
 import { PCM_FLUSH_REQUEST, PCM_FLUSHED, PCM_SAMPLE_RATE } from "./pcm-capture";
 
@@ -12,6 +13,8 @@ let events: string[];
 let contexts: FakeAudioContext[];
 let workletNodes: FakeAudioWorkletNode[];
 let failNextWorkletLoad: boolean;
+// The next context's resume() never settles (WebKit during an audio interruption).
+let stallNextResume: boolean;
 // What the worklet does when the page asks for the tail: reply with it, or
 // never answer (a stalled audio thread).
 let workletAnswersFlush: boolean;
@@ -45,7 +48,9 @@ class FakeAudioContext {
     this.sampleRate = options.sampleRate!;
     contexts.push(this);
   }
-  resume = async () => void (this.state = "running");
+  private readonly resumeStalls = stallNextResume && !(stallNextResume = false);
+  resume = () =>
+    this.resumeStalls ? new Promise<void>(() => undefined) : Promise.resolve(void (this.state = "running"));
   suspend = async () => void (this.state = "suspended");
   close = async () => void (this.state = "closed");
   createMediaStreamSource = () => audioNode("source");
@@ -101,6 +106,7 @@ beforeEach(() => {
   contexts = [];
   workletNodes = [];
   failNextWorkletLoad = false;
+  stallNextResume = false;
   workletAnswersFlush = true;
   clockSpeeds = [];
   getUserMedia.mockReset().mockImplementation(async () => microphone());
@@ -495,6 +501,33 @@ describe("microphone capture", () => {
       expect(capture.isActive()).toBe(false);
       expect(deps.onEndedEarly).toHaveBeenCalledTimes(1);
       expect(deps.onAudioLost).not.toHaveBeenCalled();
+    });
+
+    it("ends the recording early, keeping its audio, when the fresh context never starts", async () => {
+      // Bug: a resume() left pending kept the recording running with no audio
+      // and the microphone open.
+      clockSpeeds = [0.45];
+      const { capture, deps, onAudio } = setup();
+      await capture.start(onAudio);
+      hearSound();
+      stallNextResume = true;
+      await vi.advanceTimersByTimeAsync(FIRST_VERDICT_MS);
+      events = [];
+
+      await vi.advanceTimersByTimeAsync(REBUILD_DEADLINE_MS);
+
+      expect(events).toEqual(["microphone closed"]);
+      expect(capture.isActive()).toBe(false);
+      expect(capture.source()).toBeNull();
+      expect(contexts).toHaveLength(2);
+      expect(contexts[1].state).toBe("closed");
+      expect(deps.onEndedEarly).toHaveBeenCalledTimes(1);
+      expect(deps.onSourceChanged).not.toHaveBeenCalled();
+
+      // The next recording builds a context of its own.
+      await capture.start(onAudio);
+      expect(contexts).toHaveLength(3);
+      expect(capture.isActive()).toBe(true);
     });
 
     it("leaves a clock that keeps real time alone", async () => {

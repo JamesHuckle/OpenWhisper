@@ -65,6 +65,10 @@ const CAPTURE_CONTEXT_OPTIONS = {
 export const CLOCK_CHECK_INTERVAL_MS = 250;
 const CLOCK_CHECK_WINDOW_TICKS = 2;
 export const SLOW_CLOCK_SHARE = 0.9;
+// The fresh context must be running within this time. WebKit can leave its
+// resume() pending through an audio interruption, which left the recording
+// running with no audio; past the deadline the recording ends early instead.
+export const REBUILD_DEADLINE_MS = 3000;
 
 // One recording's capture, from before its microphone opens until it is torn down.
 type Capture = {
@@ -120,6 +124,18 @@ function watchAudioClock(context: AudioContext, onSlow: (share: number) => void)
 }
 
 const percent = (share: number) => `${Math.round(share * 100)}%`;
+
+async function withDeadline<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): MicrophoneCapture {
   // Built once at the upload rate with the worklet loaded, then suspended
@@ -260,11 +276,20 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       capture.graph = undefined;
       pcmContextReady = null;
       void graph.context.close();
-      await connectGraph(capture, capture.stream);
+      await withDeadline(
+        connectGraph(capture, capture.stream),
+        REBUILD_DEADLINE_MS,
+        `fresh audio context not running after ${REBUILD_DEADLINE_MS} ms`,
+      );
     } catch (error) {
       deps.log(`audio capture rebuild failed=${errorMessage(error)}; ending the recording early`);
       // Stopped or discarded meanwhile: that already closed the microphone.
       if (currentCapture !== capture) return;
+      // A fresh context that never started is closed and built anew next time.
+      // Its late start attaches nothing: this capture is torn down below.
+      const abandoned = pcmContextReady;
+      pcmContextReady = null;
+      void abandoned?.then((context) => context.close()).catch(() => undefined);
       // The old worklet's audio, its tail included, is already delivered.
       await tearDown(capture);
       capture.timing.logKept();
