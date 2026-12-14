@@ -1,7 +1,7 @@
 // The page's microphone capture: opens the picked microphone and runs it
 // through the PCM worklet (pcm-capture.worklet.ts) in one audio context,
-// built once and kept suspended between recordings. main.ts wires it to the
-// dictation flow, the level meter and the microphone menu.
+// built once and kept suspended between recordings. microphone-menu.ts wires
+// it to the level meter and the microphone menu; main.ts to the dictation flow.
 import { timeCapture, type CaptureTiming } from "./capture-timing";
 import type { AudioCapture } from "./dictation-controller";
 import { errorMessage } from "./error-message";

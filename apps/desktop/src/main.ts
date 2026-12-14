@@ -1,4 +1,4 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   enable as enableAutostart,
@@ -16,8 +16,8 @@ import {
   isOverlayVisible,
 } from "./overlay-layout";
 import { REFINE_MODEL, transcriptionModelOptionsHtml } from "./models";
-import { createMicrophoneCapture } from "./microphone-capture";
-import { createNativeMicrophoneCapture, isMacApp, withBrowserFallback } from "./native-microphone-capture";
+import { createMicrophoneMenu } from "./microphone-menu";
+import { isMacApp } from "./native-microphone-capture";
 import {
   createDictationController,
   type WidgetState,
@@ -27,21 +27,11 @@ import { errorMessage } from "./error-message";
 import { createSettingsMenu } from "./settings-menu";
 import { createRecordingsMenu } from "./recordings-menu";
 import { createRealtimeSmokeRun } from "./realtime-smoke";
-import { METER_SLICES, startMeter } from "./meter";
 import "./styles.css";
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-type MicDevice = { id: string; label: string };
 
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
-// Stops the recording meter; null when none is running.
-let meterStop: (() => void) | null = null;
-let micDevices: MicDevice[] = [];
-let selectedMicId = "default";
 let menuOpen = false;
 
 const HOVER_EXPAND_DELAY_MS = 40;
@@ -247,11 +237,9 @@ app.innerHTML = `
 
 const apiKeyBubble = document.getElementById("api-key-bubble")!;
 const widget = document.getElementById("widget")!;
-const meterCanvas = document.getElementById("meter-canvas") as HTMLCanvasElement;
 const btnMic = document.getElementById("btn-mic") as HTMLButtonElement;
 const btnDropdown = document.getElementById("btn-dropdown") as HTMLButtonElement;
 const micMenu = document.getElementById("mic-menu")!;
-const micList = document.getElementById("mic-list")!;
 const toast = document.getElementById("toast")!;
 const menuTargetAppName = document.getElementById("menu-target-app-name")!;
 const failurePanel = document.getElementById("failure-panel")!;
@@ -313,82 +301,32 @@ const recordingCards = createRecordingsMenu({
 // Dictation: dictation-controller.ts runs the flow and holds its state; the
 // page gives it the microphone and shows what it does.
 // ---------------------------------------------------------------------------
-const browserMicrophone = createMicrophoneCapture({
-  selectedMicrophoneId: () => selectedMicId,
-  onFellBackToDefaultMicrophone() {
-    selectedMicId = "default";
-    renderMicList();
-  },
-  onSourceChanged() {
-    if (meterStop) startLevelMeter();
-  },
-  onAudioLost(keptShare) {
-    showToast(
-      `Only ${Math.round(keptShare * 100)}% of your sound is being recorded. Switch your speaker or headphones, then record again.`,
-      8000,
-    );
-  },
-  onEndedEarly() {
-    showToast("Recording stopped early: the audio device failed. Transcribing what was recorded.", 8000);
-    void dictation.stopRecording();
-  },
+// The microphone choices, the capture and the meter (microphone-menu.ts).
+const microphone = createMicrophoneMenu({
+  invoke,
+  isRecording: () => dictation.state === "recording",
+  showToast,
+  endRecordingEarly: () => void dictation.stopRecording(),
+  closeMenu: () => void collapseOverlay(),
   log: logDebug,
 });
-// The Mac records with its native microphone (native-microphone-capture.ts),
-// which gives its first sound about 0.5 s sooner than WebKit's.
-const macApp = isMacApp();
-const microphoneCapture = macApp
-  ? withBrowserFallback(
-      createNativeMicrophoneCapture({
-        invoke,
-        openChannel: (onMessage) => new Channel<ArrayBuffer>(onMessage),
-        selectedMicrophoneId: () => selectedMicId,
-        onFellBackToDefaultMicrophone() {
-          selectedMicId = "default";
-          renderMicList();
-        },
-        log: logDebug,
-      }),
-      browserMicrophone,
-      logDebug,
-    )
-  : browserMicrophone;
-
-function startLevelMeter() {
-  widget.dataset.silent = "true";
-  meterStop?.();
-  const input = microphoneCapture.meterInput();
-  meterStop = input && startMeter(input, {
-    draw: drawMeter,
-    isRecording: () => dictation.state === "recording",
-    setSilent: (silent) => {
-      widget.dataset.silent = String(silent);
-    },
-  });
-}
 // Development builds can play test audio in place of the microphone (the
 // smoke hook below).
 const realtimeSmokeRun = import.meta.env.DEV
-  ? createRealtimeSmokeRun(microphoneCapture, settings.current)
+  ? createRealtimeSmokeRun(microphone.capture, settings.current)
   : null;
 
 const dictation = createDictationController({
   invoke,
-  capture: realtimeSmokeRun?.capture ?? microphoneCapture,
+  capture: realtimeSmokeRun?.capture ?? microphone.capture,
   settings: settings.current,
   apiKeyKnownMissing: settings.apiKeyKnownMissing,
   setState,
   showToast,
   showFailure,
   clearNotice: clearWidgetNotice,
-  startMeter: startLevelMeter,
-  stopMeter() {
-    if (meterStop) {
-      meterStop();
-      meterStop = null;
-      delete widget.dataset.silent;
-    }
-  },
+  startMeter: microphone.startMeter,
+  stopMeter: microphone.stopMeter,
   showTranscript(text, final) {
     widget.dataset.liveTranscript = text;
     widget.setAttribute("aria-label", `${final ? "Transcription" : "Live transcription"}: ${text}`);
@@ -490,56 +428,6 @@ async function applyOverlayLayout(force = false) {
   });
   syncPillKeyboard();
   await windowLayoutQueue.apply({ ...layout, visible }, force);
-}
-
-// ---------------------------------------------------------------------------
-// Mic devices
-// ---------------------------------------------------------------------------
-async function listMicrophones() {
-  const devices = await navigator.mediaDevices.enumerateDevices();
-  return devices.filter((d) => d.kind === "audioinput");
-}
-
-async function refreshMicDevices() {
-  // The Mac's native microphone opens microphones by name.
-  if (macApp) {
-    const names = (await invoke("native_microphone_list").catch(() => [])) as string[];
-    micDevices = names.map((name) => ({ id: name, label: name }));
-    renderMicList();
-    return;
-  }
-  let microphones = await listMicrophones();
-  // Names stay hidden until the microphone is allowed; opening one asks for that.
-  if (microphones.some((d) => !d.label)) {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach((t) => t.stop());
-    } catch {
-      // permission denied — unnamed microphones are numbered
-    }
-    microphones = await listMicrophones();
-  }
-  micDevices = microphones.map((d, i) => ({ id: d.deviceId, label: d.label || `Microphone ${i + 1}` }));
-  renderMicList();
-}
-
-function renderMicList() {
-  micList.innerHTML = "";
-  const all: MicDevice[] = [{ id: "default", label: "System default" }, ...micDevices];
-  for (const dev of all) {
-    const selected = dev.id === selectedMicId;
-    const el = document.createElement("button");
-    el.type = "button";
-    el.className = `menu-item${selected ? " selected" : ""}`;
-    el.setAttribute("aria-pressed", String(selected));
-    el.textContent = dev.label;
-    el.addEventListener("click", () => {
-      selectedMicId = dev.id;
-      renderMicList();
-      void collapseOverlay();
-    });
-    micList.appendChild(el);
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -712,32 +600,6 @@ function setState(next: WidgetState) {
     recordingCards.idle();
   }
   void applyOverlayLayout();
-}
-
-// ---------------------------------------------------------------------------
-// Meter
-// ---------------------------------------------------------------------------
-// The scrolling waveform while recording; new bars enter on the right.
-const METER_BAR_WIDTH = 3;
-const METER_COLOR = "#9ef0c9";
-
-function drawMeter(history: readonly number[]) {
-  const canvas = meterCanvas;
-  const context = canvas.getContext("2d");
-  if (!context) return;
-  const { width, height } = canvas;
-  context.fillStyle = METER_COLOR;
-  context.clearRect(0, 0, width, height);
-  context.beginPath();
-  const sliceWidth = width / METER_SLICES;
-  const firstSlice = METER_SLICES - history.length;
-  history.forEach((value, index) => {
-    let fraction = value / 255;
-    if (fraction < 0.05) fraction += 0.05;
-    const top = (height / 2) * fraction;
-    context.rect((firstSlice + index) * sliceWidth, top, METER_BAR_WIDTH, height - 2 * top);
-  });
-  context.fill();
 }
 
 // ---------------------------------------------------------------------------
@@ -921,15 +783,6 @@ void settings.load().then(() => applyOverlayLayout(true));
 if (import.meta.env.PROD) {
   void ensureAutostartEnabled();
 }
-void refreshMicDevices();
-// Ready before the first shortcut press; a failure is retried then. The Mac
-// builds it only if its native microphone fails.
-if (!macApp) browserMicrophone.warmUp();
-
-if (navigator.mediaDevices?.addEventListener) {
-  navigator.mediaDevices.addEventListener("devicechange", () => void refreshMicDevices());
-}
-
 // Installed builds update automatically. Development and automated UI runs
 // must never replace or relaunch the executable under test. Developer builds
 // from scripts/install-mac.sh never update either: the release is signed with
