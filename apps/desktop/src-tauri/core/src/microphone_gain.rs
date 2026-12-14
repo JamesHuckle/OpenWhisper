@@ -15,8 +15,8 @@
 //! down by NOISE_GAIN, so a silent recording still reads as silent. The
 //! output runs LOOKAHEAD_BLOCKS behind, so the gain is already open when a
 //! word starts. A word spoken the moment recording starts has no quiet
-//! before it to measure, so for the first SEED_BLOCKS the noise estimate is
-//! at most the room noise the last recording measured (or
+//! before it to measure, so until SEED_BLOCKS have been measured the noise
+//! estimate is at most the room noise the last recording measured (or
 //! DEFAULT_ROOM_NOISE).
 
 use std::collections::VecDeque;
@@ -44,7 +44,8 @@ const SPEECH_OVER_NOISE: f32 = 4.0;
 /// Room noise assumed before any recording has measured it: -57 dBFS, the
 /// built-in microphone's level on 10 Dec 2026.
 const DEFAULT_ROOM_NOISE: f32 = 0.0014;
-/// How long the last recording's room noise counts: 500 ms.
+/// How long the last recording's room noise counts: 500 ms of measured
+/// room, so a microphone's long silent start does not use it up.
 const SEED_BLOCKS: usize = 50;
 /// The noise estimate is the quietest smoothed level of the last 3 s.
 const NOISE_WINDOW_BLOCKS: usize = 300;
@@ -175,7 +176,7 @@ impl MicrophoneGain {
         }
         self.blocks_heard += 1;
         let mut noise = self.recent_levels.iter().copied().fold(f32::MAX, f32::min);
-        if self.blocks_heard <= SEED_BLOCKS {
+        if self.recent_levels.len() <= SEED_BLOCKS {
             noise = noise.min(self.seed_noise);
         }
         let speech = level > NOISE_FLOOR_RMS && level > noise * SPEECH_OVER_NOISE;
@@ -319,10 +320,14 @@ mod tests {
 
     #[test]
     fn hears_a_word_spoken_the_moment_recording_starts() {
-        let input = speech(0.01, 0.8);
-        let output = gained(&input, 512);
-        let gain = rms_db(seconds(&output, 0.05, 0.25)) - rms_db(seconds(&input, 0.05, 0.25));
-        assert!(gain > 15.0, "gain {gain} dB");
+        // Also once a slow microphone's zeros end, 600 ms in.
+        for zeros in [0.0, 0.6] {
+            let input = [vec![0.0; (RATE * zeros) as usize], speech(0.01, 0.8)].concat();
+            let output = gained(&input, 512);
+            let word = |samples| rms_db(seconds(samples, zeros + 0.05, zeros + 0.25));
+            let gain = word(&output) - word(&input);
+            assert!(gain > 15.0, "after {zeros} s of zeros: gain {gain} dB");
+        }
     }
 
     #[test]
