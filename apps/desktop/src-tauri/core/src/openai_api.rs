@@ -147,6 +147,10 @@ fn is_plain_code(code: &str) -> bool {
 /// What the transcriber needs from OpenAI. The app uses [`HttpApi`]; tests
 /// use stand-ins.
 pub trait OpenAiApi: Send + Sync {
+    /// The spoken language each transcription is sent with ("en"), or empty
+    /// when the service detects it.
+    fn language(&self) -> &str;
+
     /// The text of one audio file.
     fn transcribe(
         &self,
@@ -298,6 +302,10 @@ impl HttpApi {
 }
 
 impl OpenAiApi for HttpApi {
+    fn language(&self) -> &str {
+        &self.language
+    }
+
     async fn transcribe(
         &self,
         audio: Vec<u8>,

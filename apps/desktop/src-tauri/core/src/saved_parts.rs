@@ -3,9 +3,9 @@
 //! A long recording is sent in parts. Each part's text is saved as soon as it
 //! arrives, so a retry after a failure uploads (and pays for) only the parts
 //! that did not finish. The file is tagged with a key made from the audio's
-//! size and modified time, the model, the prompt and the chunking version:
-//! when any of them changes, the saved parts are ignored and the
-//! transcription starts fresh.
+//! size and modified time, the model, the spoken language (empty when it is
+//! detected), the prompt and the chunking version: when any of them changes,
+//! the saved parts are ignored and the transcription starts fresh.
 //!
 //! The desktop names the file (`parts.json` in the recording's folder) and
 //! deletes it when the transcription completes or the recording is pruned.
@@ -48,23 +48,35 @@ struct PartsFile {
 }
 
 /// The key saved parts must carry to be used for this audio and these settings.
-pub fn parts_key(audio_path: &Path, model: &str, prompt: &str) -> io::Result<String> {
+pub fn parts_key(
+    audio_path: &Path,
+    model: &str,
+    language: &str,
+    prompt: &str,
+) -> io::Result<String> {
     let metadata = fs::metadata(audio_path)?;
     let modified_ns = metadata
         .modified()?
         .duration_since(UNIX_EPOCH)
         .map(|age| age.as_nanos())
         .unwrap_or(0);
-    Ok(parts_key_for(metadata.len(), modified_ns, model, prompt))
+    Ok(parts_key_for(metadata.len(), modified_ns, model, language, prompt))
 }
 
 /// The key for audio of `audio_bytes` last changed at `modified_ns`
 /// (nanoseconds since 1970): a SHA-256 hash of every input, in hex.
-fn parts_key_for(audio_bytes: u64, modified_ns: u128, model: &str, prompt: &str) -> String {
+fn parts_key_for(
+    audio_bytes: u64,
+    modified_ns: u128,
+    model: &str,
+    language: &str,
+    prompt: &str,
+) -> String {
     let material = serde_json::to_vec(&(
         audio_bytes,
         modified_ns.to_string(),
         model,
+        language,
         prompt,
         CHUNKING_VERSION,
     ))
@@ -151,25 +163,26 @@ mod tests {
     #[test]
     fn the_same_audio_and_settings_always_get_the_same_key() {
         let prompt = "Glossary: Zoon \u{2014} caf\u{e9} \u{1f600}\n\"q\"\t\\";
-        let key = parts_key_for(1234, 1_700_000_000_123_456_789, "gpt-transcribe", prompt);
+        let key = parts_key_for(1234, 1_700_000_000_123_456_789, "gpt-transcribe", "en", prompt);
         assert_eq!(
             key,
-            parts_key_for(1234, 1_700_000_000_123_456_789, "gpt-transcribe", prompt)
+            parts_key_for(1234, 1_700_000_000_123_456_789, "gpt-transcribe", "en", prompt)
         );
         assert_eq!(key.len(), 64);
         assert!(key.bytes().all(|byte| byte.is_ascii_hexdigit()));
     }
 
     #[test]
-    fn another_size_time_model_or_prompt_gets_its_own_key() {
-        let key = parts_key_for(10, 20, "gpt-transcribe", "Zoon");
-        assert_ne!(key, parts_key_for(10, 20, "gpt-transcribe-next", "Zoon"));
+    fn another_size_time_model_language_or_prompt_gets_its_own_key() {
+        let key = parts_key_for(10, 20, "gpt-transcribe", "", "Zoon");
+        assert_ne!(key, parts_key_for(10, 20, "gpt-transcribe-next", "", "Zoon"));
+        assert_ne!(key, parts_key_for(10, 20, "gpt-transcribe", "en", "Zoon"));
         assert_ne!(
             key,
-            parts_key_for(10, 20, "gpt-transcribe", "Zoon Robotics")
+            parts_key_for(10, 20, "gpt-transcribe", "", "Zoon Robotics")
         );
-        assert_ne!(key, parts_key_for(10, 21, "gpt-transcribe", "Zoon"));
-        assert_ne!(key, parts_key_for(11, 20, "gpt-transcribe", "Zoon"));
+        assert_ne!(key, parts_key_for(10, 21, "gpt-transcribe", "", "Zoon"));
+        assert_ne!(key, parts_key_for(11, 20, "gpt-transcribe", "", "Zoon"));
     }
 
     #[test]

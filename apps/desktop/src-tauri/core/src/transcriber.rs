@@ -132,7 +132,7 @@ impl<A: OpenAiApi> Transcriber<A> {
     /// any microphone WAV, goes in parts (`transcribe_wav_file`). With a
     /// `parts_path`, each finished part of a recording sent in more than one
     /// part is saved there and a later call with the same audio and settings
-    /// sends only the rest.
+    /// (spoken language included) sends only the rest.
     pub async fn transcribe_recording(
         &self,
         audio: &SavedAudio,
@@ -195,7 +195,7 @@ impl<A: OpenAiApi> Transcriber<A> {
         // A recording sent in one request saves no parts: a retry sends it
         // whole again anyway.
         let parts_path = audio.parts_path.as_ref().filter(|_| parts.len() > 1);
-        let key = parts_key(path, &self.model, prompt)?;
+        let key = parts_key(path, &self.model, self.api.language(), prompt)?;
         let mut saved = SavedParts::new(parts_path.cloned(), key);
         let mut flac = audio.microphone && format.sample_width == 2;
 
@@ -654,6 +654,8 @@ mod tests {
         wavs: Mutex<Vec<Vec<u8>>>,
         /// Each tidy request's text and effort.
         tidied: Mutex<Vec<(String, String)>>,
+        /// The spoken language chosen, or empty to detect it.
+        language: String,
     }
 
     impl FakeApi {
@@ -666,6 +668,10 @@ mod tests {
     }
 
     impl OpenAiApi for FakeApi {
+        fn language(&self) -> &str {
+            &self.language
+        }
+
         async fn transcribe(
             &self,
             audio: Vec<u8>,
@@ -786,15 +792,29 @@ mod tests {
     }
 
     /// Transcribes the WAV at `path` with its parts saved beside it, as a
-    /// microphone recording or an import.
+    /// microphone recording or an import, detecting the spoken language.
     async fn transcribe_long(
         path: &Path,
         replies: Vec<Result<String, ApiError>>,
         prompt: &str,
         microphone: bool,
     ) -> LongRun {
+        transcribe_long_in("", path, replies, prompt, microphone).await
+    }
+
+    /// `transcribe_long` with `language` chosen ("en"), or detected when empty.
+    async fn transcribe_long_in(
+        language: &str,
+        path: &Path,
+        replies: Vec<Result<String, ApiError>>,
+        prompt: &str,
+        microphone: bool,
+    ) -> LongRun {
         let count = replies.len();
-        let transcriber = transcriber(FakeApi::transcribing(replies));
+        let transcriber = transcriber(FakeApi {
+            language: language.into(),
+            ..FakeApi::transcribing(replies)
+        });
         // Each test has its own folder, so reads of `path` are this run's.
         let reads_before = audio_reads(path).len();
         let recording = SavedAudio {
@@ -1171,25 +1191,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_retry_after_a_failed_last_part_sends_only_that_part() {
+    async fn a_retry_after_a_failed_last_part_sends_only_that_part_in_the_same_language() {
         let dir = tempfile::tempdir().unwrap();
         let path = long_wav(dir.path(), &[SPEECH; 3]);
-        let network = ApiError::Connection("reset".into());
-
-        let failed = transcribe_long(
-            &path,
+        let two_parts_then_a_failure = || {
             vec![
                 Ok("First part.".into()),
                 Ok("Second part.".into()),
-                Err(network),
-            ],
-            "Zoon",
-            false,
-        )
-        .await;
-        let retry = transcribe_long(&path, ok(&["Third part."]), "Zoon", false).await;
+                Err(ApiError::Connection("reset".into())),
+            ]
+        };
+
+        let failed = transcribe_long(&path, two_parts_then_a_failure(), "Zoon", false).await;
+        // Parts saved while the language was detected are not reused once
+        // English is chosen, and the other way round.
+        let english =
+            transcribe_long_in("en", &path, two_parts_then_a_failure(), "Zoon", false).await;
+        let retry = transcribe_long_in("en", &path, ok(&["Third part."]), "Zoon", false).await;
 
         assert!(failed.result.is_err());
+        assert!(english.result.is_err());
+        assert_eq!(english.sent.len(), 3);
         assert_eq!(
             retry.result.unwrap(),
             "First part. Second part. Third part."

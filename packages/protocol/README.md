@@ -86,9 +86,11 @@ building the next part's prompt from the saved text. A part that never
 reaches `silent_pcm_peak` is not uploaded: it is saved as finished with no
 text, so a retry skips it too, and the next part's prompt quotes the last
 part that had text. The key is the SHA-256 of the compact JSON array
-`[audio_bytes, "audio_modified_ns", "model", "prompt", 5]`, made from the
-audio's size and modified time (nanoseconds, as a string), the model, the
-vocabulary prompt and the chunking version (5); when any of them changes, the transcription starts fresh.
+`[audio_bytes, "audio_modified_ns", "model", "language", "prompt", 5]`, made
+from the audio's size and modified time (nanoseconds, as a string), the model,
+the spoken language (`"en"`, or `""` when it is detected), the vocabulary
+prompt and the chunking version (5); when any of them changes, the
+transcription starts fresh.
 The tidy pass is not part of the key, so changing its prompt never uploads
 audio again. The desktop deletes the file when the transcription completes
 (so transcribing a finished recording again starts fresh) and when the
