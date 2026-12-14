@@ -97,6 +97,9 @@ pub struct MicrophoneGain {
     blocks_live: u32,
     /// Blocks heard past a fade-in, which could be measured as room noise.
     blocks_measurable: usize,
+    /// The quietest level taken for speech against the seed and so not
+    /// measured: the room's level if the seed runs out first.
+    seeded_speech_quietest: f32,
     /// The quietest smoothed level of this whole recording.
     quietest: f32,
 }
@@ -123,6 +126,7 @@ impl MicrophoneGain {
             blocks_heard: 0,
             blocks_live: 0,
             blocks_measurable: 0,
+            seeded_speech_quietest: f32::MAX,
             quietest: f32::MAX,
         }
     }
@@ -177,17 +181,22 @@ impl MicrophoneGain {
         self.blocks_measurable += measurable as usize;
         let seeded = self.recent_levels.len() < SEED_BLOCKS
             && self.blocks_measurable <= NOISE_WINDOW_BLOCKS;
+        // A room louder than the last one counts from the seed's end with the
+        // quietest level heard meanwhile, not with what is heard at its end,
+        // which may be speech.
+        if !seeded && self.seeded_speech_quietest < f32::MAX {
+            self.measure(self.seeded_speech_quietest);
+            self.seeded_speech_quietest = f32::MAX;
+        }
         let mut noise = self.recent_levels.iter().copied().fold(f32::MAX, f32::min);
         if seeded {
             noise = noise.min(self.seed_noise);
         }
         let speech = level > NOISE_FLOOR_RMS && level > noise * SPEECH_OVER_NOISE;
-        if measurable && !(seeded && speech) {
-            if self.recent_levels.len() == NOISE_WINDOW_BLOCKS {
-                self.recent_levels.pop_front();
-            }
-            self.recent_levels.push_back(level);
-            self.quietest = self.quietest.min(level);
+        if measurable && seeded && speech {
+            self.seeded_speech_quietest = self.seeded_speech_quietest.min(level);
+        } else if measurable {
+            self.measure(level);
         }
         if speech {
             self.hold = HOLD_BLOCKS;
@@ -208,6 +217,14 @@ impl MicrophoneGain {
             let block = self.waiting.pop_front().expect("a waiting block");
             self.send_block(block, output);
         }
+    }
+
+    fn measure(&mut self, level: f32) {
+        if self.recent_levels.len() == NOISE_WINDOW_BLOCKS {
+            self.recent_levels.pop_front();
+        }
+        self.recent_levels.push_back(level);
+        self.quietest = self.quietest.min(level);
     }
 
     fn send_block(&mut self, block: Block, output: &mut Vec<f32>) {
@@ -392,6 +409,20 @@ mod tests {
         let peak_16_bit = peak(seconds(&output, 4.0, 5.0)) * 32768.0;
         assert!(peak_16_bit < 100.0, "16-bit peak {peak_16_bit}");
         assert!(gain.room_noise().unwrap() > 0.007);
+    }
+
+    #[test]
+    fn hears_a_phrase_begun_as_the_seed_for_a_louder_room_runs_out() {
+        // -42 dBFS room, then a phrase at -28 settling to -29 dBFS from 3.0 s,
+        // just before the seed runs out at 3.11 s.
+        let room = 0.008;
+        let rms_peak = std::f32::consts::SQRT_2;
+        let phrase = [tone(0.040 * rms_peak, 0.2), tone(0.034 * rms_peak, 1.5)].concat();
+        let input = [noise(room, 3.0), add(&phrase, &noise(room, 1.7))].concat();
+        let output = gained(&input, 512);
+        let part = |samples| rms_db(seconds(samples, 4.0, 4.6));
+        let gain = part(&output) - part(&input);
+        assert!(gain > 0.0, "gain {gain} dB");
     }
 
     #[test]
