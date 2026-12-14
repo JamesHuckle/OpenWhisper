@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Release steps for the GitHub Actions release workflow
-// (.github/workflows/release.yml). Every push to main runs it.
+// (.github/workflows/release.yml). Pushes test, dispatches release.
 //
 //   node scripts/release.mjs plan
 //     Prints release=, version= and tag= lines for
@@ -87,14 +87,8 @@ export function androidVersionCode(version) {
 // ── What needs a release ──────────────────────────────────────────────────────
 
 // Paths that end up inside the Windows installer, the macOS app or the Android APK.
-const appPaths = [
-  "apps/desktop/",
-  "apps/android/",
-  "packages/protocol/",
-  "scripts/build-windows-installer.ps1",
-  "scripts/build-macos-release.sh",
-  "scripts/build-android-release.ps1",
-];
+const desktopPaths = ["apps/desktop/", "scripts/build-windows-installer.ps1", "scripts/build-macos-release.sh"];
+const androidPaths = ["apps/android/", "scripts/build-android-release.ps1"];
 
 // Files under those paths that never reach users.
 const nonAppPatterns = [
@@ -105,13 +99,22 @@ const nonAppPatterns = [
   /^packages\/protocol\/audio-examples\//,
 ];
 
-export function isAppChange(path) {
-  return appPaths.some((prefix) => path.startsWith(prefix)) &&
+function affectsApp(path, paths) {
+  return (path.startsWith("packages/protocol/") || paths.some((prefix) => path.startsWith(prefix))) &&
     !nonAppPatterns.some((pattern) => pattern.test(path));
+}
+
+export function isAppChange(path) {
+  return affectsApp(path, desktopPaths) || affectsApp(path, androidPaths);
 }
 
 export function needsRelease(lastTag, changedPaths) {
   return !lastTag || changedPaths.some(isAppChange);
+}
+
+export function releaseTargets(lastTag, changedPaths) {
+  const changed = (paths) => !lastTag || changedPaths.some((path) => affectsApp(path, paths));
+  return { desktop: changed(desktopPaths), android: changed(androidPaths) };
 }
 
 // ── The app version ───────────────────────────────────────────────────────────
@@ -133,7 +136,7 @@ export function setVersion(root, version) {
 
 // ── Release files and update feeds ────────────────────────────────────────────
 
-export function releaseAssetNames(version) {
+export function releaseAssetNames(version, androidVersion = version) {
   return {
     windowsInstaller: `${productName}_${version}_x64-setup.exe`,
     windowsSignature: `${productName}_${version}_x64-setup.exe.sig`,
@@ -143,9 +146,9 @@ export function releaseAssetNames(version) {
     macosUpdateArchive: `${productName}_${version}_aarch64.app.tar.gz`,
     macosUpdateArchiveSignature: `${productName}_${version}_aarch64.app.tar.gz.sig`,
     desktopFeed: "latest.json",
-    androidApk: `${productName}-Android-v${version}.apk`,
+    androidApk: `${productName}-Android-v${androidVersion}.apk`,
     androidStableApk: `${productName}-Android.apk`,
-    androidChecksum: `${productName}-Android-v${version}.apk.sha256`,
+    androidChecksum: `${productName}-Android-v${androidVersion}.apk.sha256`,
     androidFeed: `${productName}-Android-update.json`,
   };
 }
@@ -219,14 +222,15 @@ function isPublishDate(text) {
 // stageRelease builds for these files, with no field or platform changed,
 // missing or added. Only the publish date comes from the feed itself, so it
 // is checked on its own.
-export function checkFeeds({ repository, version, windowsSignature, macosSignature, apkSha256, desktop, android }) {
+export function checkFeeds({ repository, version, desktopVersion = version, androidVersion = version,
+  windowsSignature, macosSignature, apkSha256, desktop, android }) {
   const problems = [];
   const names = releaseAssetNames(version);
   const pubDate = desktop?.pub_date;
   if (!isPublishDate(pubDate)) problems.push(`${names.desktopFeed} has the publish date ${JSON.stringify(pubDate)}.`);
   for (const [name, actual, expected] of [
-    [names.desktopFeed, desktop, desktopFeed({ repository, version, windowsSignature, macosSignature, pubDate })],
-    [names.androidFeed, android, androidFeed({ repository, version, sha256: apkSha256 })],
+    [names.desktopFeed, desktop, desktopFeed({ repository, version: desktopVersion, windowsSignature, macosSignature, pubDate })],
+    [names.androidFeed, android, androidFeed({ repository, version: androidVersion, sha256: apkSha256 })],
   ]) {
     if (!isDeepStrictEqual(actual, expected)) {
       problems.push(`${name} is wrong.\n  expected ${JSON.stringify(expected)}\n  actual   ${JSON.stringify(actual)}`);
@@ -294,7 +298,7 @@ export function planRelease({ run, committed, head = "HEAD", onMain = true }) {
   const commit = commitOf(run, head);
   const lastTag = latestTag(run("tag", "--list", "v*").split("\n").filter(Boolean));
   const version = nextVersion(lastTag, committed);
-  if (!lastTag) return { release: true, version, message: `No release tag yet: releasing v${version}.` };
+  if (!lastTag) return { release: true, ...releaseTargets(null, []), version, message: `No release tag yet: releasing v${version}.` };
 
   const order = commitOrder(run, commitOf(run, lastTag), commit);
   if (order === "same" || order === "before") {
@@ -312,10 +316,13 @@ export function planRelease({ run, committed, head = "HEAD", onMain = true }) {
     throw new Error(`${message} Releasing it would replace newer code; merge ${lastTag} into main first.`);
   }
 
-  const changed = run("diff", "--name-only", lastTag, commit).split("\n").filter(Boolean);
-  const release = needsRelease(lastTag, changed);
+  // Include both sides of a move between apps.
+  const changed = run("diff", "--no-renames", "--name-only", lastTag, commit).split("\n").filter(Boolean);
+  const { desktop, android } = releaseTargets(lastTag, changed);
+  const release = desktop || android;
   return {
     release,
+    desktop, android, lastTag,
     version,
     message: release
       ? `App code changed since ${lastTag}: releasing v${version}.`
@@ -325,14 +332,16 @@ export function planRelease({ run, committed, head = "HEAD", onMain = true }) {
 
 function plan() {
   const ref = process.env.GITHUB_REF;
-  const { release, version, message } = planRelease({
+  const { release, desktop, android, lastTag, version, message } = planRelease({
     run: repositoryGit,
     committed: committedVersion(repositoryRoot),
     onMain: !ref || ref === "refs/heads/main",
   });
   // Fails the plan, not the Android build, when the version does not fit a versionCode.
   androidVersionCode(version);
-  console.log([`release=${release}`, `version=${version}`, `tag=v${version}`].join("\n"));
+  const reuse = !release || (desktop && android) ? "none" : desktop ? "android" : "desktop";
+  console.log([`release=${release}`, `version=${version}`, `tag=v${version}`,
+    `reuse=${reuse}`, `previous=${lastTag ?? "none"}`].join("\n"));
   console.error(message);
 }
 
@@ -397,13 +406,46 @@ export function checkReleaseAssets(release, expected) {
   return problems;
 }
 
+// A later release may already contain an older app. Read its actual version
+// from the pinned feed, never from the enclosing release's tag.
+export function reuseBuild({ gh, repository, assets, previous, reuse }) {
+  if (!previous || previous.draft || !["desktop", "android"].includes(reuse)) {
+    throw new Error("Missing previous release or invalid app to reuse.");
+  }
+  const download = (...files) => {
+    gh("release", "download", previous.tag_name, "--repo", repository, "--dir", assets,
+      ...files.flatMap((file) => ["--pattern", file]));
+    for (const file of files) {
+      const asset = previous.assets.find((entry) => entry.name === file);
+      if (asset?.digest !== `sha256:${sha256(join(assets, file))}`) {
+        throw new Error(`Previous release digest mismatch for ${file}.`);
+      }
+    }
+  };
+  const feedName = releaseAssetNames(previous.tag_name.slice(1))[`${reuse}Feed`];
+  download(feedName);
+  const feed = JSON.parse(readFileSync(join(assets, feedName), "utf8"));
+  const version = reuse === "desktop" ? feed.version : feed.versionName;
+  if (!parseVersion(version) || compareVersions(parseVersion(version), parseVersion(previous.tag_name)) > 0) {
+    throw new Error(`Invalid previous version in ${feedName}.`);
+  }
+  const names = releaseAssetNames(version);
+  if (reuse === "desktop") {
+    download(names.windowsInstaller, names.windowsSignature, names.macosDiskImage,
+      names.macosUpdateArchive, names.macosUpdateArchiveSignature);
+    return { desktopVersion: version, pubDate: feed.pub_date };
+  }
+  download(names.androidApk, names.androidChecksum);
+  return { androidVersion: version };
+}
+
 // The build jobs hand over only the versioned files: the Windows installer,
 // the macOS disk image and update archive, their updater signatures, the APK
 // and its checksum. This adds the fixed-name copies the latest-download links
 // use and both update feeds, so `directory` holds every release file. Returns
 // the signatures and APK digest the feeds carry and the names to upload.
-export function stageRelease({ directory, repository, version, pubDate }) {
-  const names = releaseAssetNames(version);
+export function stageRelease({ directory, repository, version, desktopVersion = version, androidVersion = version, pubDate }) {
+  const names = releaseAssetNames(desktopVersion, androidVersion);
   const path = (name) => join(resolve(directory), name);
   for (const name of [
     names.windowsInstaller,
@@ -433,11 +475,15 @@ export function stageRelease({ directory, repository, version, pubDate }) {
   copyFileSync(path(names.windowsInstaller), path(names.windowsStableInstaller));
   copyFileSync(path(names.macosDiskImage), path(names.macosStableDiskImage));
   copyFileSync(path(names.androidApk), path(names.androidStableApk));
-  writeFileSync(
-    path(names.desktopFeed),
-    JSON.stringify(desktopFeed({ repository, version, windowsSignature, macosSignature, pubDate })),
-  );
-  writeFileSync(path(names.androidFeed), JSON.stringify(androidFeed({ repository, version, sha256: apkSha256 })));
+  const stageFeed = (name, feed, reused) => {
+    if (!reused) writeFileSync(path(name), JSON.stringify(feed));
+    else if (!isDeepStrictEqual(JSON.parse(readFileSync(path(name), "utf8")), feed)) {
+      throw new Error(`Previous ${name} does not match the signed files.`);
+    }
+  };
+  stageFeed(names.desktopFeed, desktopFeed({ repository, version: desktopVersion, windowsSignature, macosSignature, pubDate }),
+    desktopVersion !== version);
+  stageFeed(names.androidFeed, androidFeed({ repository, version: androidVersion, sha256: apkSha256 }), androidVersion !== version);
   return { windowsSignature, macosSignature, apkSha256, uploads: Object.values(names) };
 }
 
@@ -472,18 +518,7 @@ export async function publish(options, { git = repositoryGit, gh = githubCli, do
     throw new Error("publish needs --version, --assets, --target and GITHUB_REPOSITORY.");
   }
   const tag = `v${version}`;
-  const names = releaseAssetNames(version);
   const path = (name) => join(resolve(assets), name);
-  const { windowsSignature, macosSignature, apkSha256, uploads } = stageRelease({
-    directory: assets,
-    repository,
-    version,
-    pubDate: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
-  });
-  // Each run takes one of the two branches below, so this reads every size once;
-  // a new draft reads them after its upload.
-  const expectedSizes = () => Object.fromEntries(uploads.map((name) => [name, statSync(path(name)).size]));
-
   const releaseList = () =>
     JSON.parse(gh("api", `repos/${repository}/releases`, "--paginate", "--slurp")).flat();
   const confirmOrder = () => {
@@ -494,6 +529,16 @@ export async function publish(options, { git = repositoryGit, gh = githubCli, do
   };
 
   const first = confirmOrder();
+  const previous = first.releases.find((release) => !release.draft && release.tag_name === options.previous);
+  const reused = options.reuse && options.reuse !== "none"
+    ? reuseBuild({ gh, repository, assets, previous, reuse: options.reuse }) : {};
+  const names = releaseAssetNames(reused.desktopVersion ?? version, reused.androidVersion ?? version);
+  const { windowsSignature, macosSignature, apkSha256, uploads } = stageRelease({
+    directory: assets, repository, version,
+    pubDate: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+    ...reused,
+  });
+  const expectedSizes = () => Object.fromEntries(uploads.map((name) => [name, statSync(path(name)).size]));
   if (first.action === "finish") {
     // An earlier run published this tag from this commit and then stopped.
     console.log(`==> ${tag} is already published from ${target}; checking its files`);
@@ -513,7 +558,8 @@ export async function publish(options, { git = repositoryGit, gh = githubCli, do
     const notesDirectory = mkdtempSync(join(tmpdir(), "openwhisper-release-"));
     try {
       const notesPath = join(notesDirectory, "notes.md");
-      writeFileSync(notesPath, releaseNotes(repository, version));
+      const summary = `Desktop v${reused.desktopVersion ?? version} · Android v${reused.androidVersion ?? version}`;
+      writeFileSync(notesPath, `${summary}\n\n${releaseNotes(repository, version)}`);
       console.log(`==> Creating draft release ${tag} for ${target}`);
       gh("release", "create", tag, "--repo", repository, "--draft", "--target", target,
         "--title", `${productName} ${tag}`, "--generate-notes", "--notes-file", notesPath);
@@ -529,6 +575,7 @@ export async function publish(options, { git = repositoryGit, gh = githubCli, do
       gh("release", "download", tag, "--repo", repository, "--dir", downloads,
         "--pattern", names.desktopFeed, "--pattern", names.androidFeed);
       const draftProblems = checkFeeds({
+        ...reused,
         repository,
         version,
         windowsSignature,
@@ -551,6 +598,7 @@ export async function publish(options, { git = repositoryGit, gh = githubCli, do
   console.log("==> Checking the public update feeds, disk image and APK");
   const latest = (name) => `https://github.com/${repository}/releases/latest/download/${name}`;
   const publicProblems = checkFeeds({
+    ...reused,
     repository,
     version,
     windowsSignature,
@@ -569,7 +617,7 @@ export async function publish(options, { git = repositoryGit, gh = githubCli, do
     }
   }
   if (publicProblems.length) throw new Error(`The public release is wrong:\n${publicProblems.join("\n")}`);
-  console.log(`${productName} ${tag} is live for Windows, macOS and Android users.`);
+  console.log(`${productName} ${tag} is live. Desktop v${reused.desktopVersion ?? version}, Android v${reused.androidVersion ?? version}.`);
 }
 
 async function main([command, ...args]) {

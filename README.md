@@ -30,25 +30,24 @@ The Mac app updates itself like the Windows one: it announces a new version
 at startup and installs it when you confirm. Updates are signed with the same
 certificate, so macOS keeps its permissions.
 
-## Push-to-release contract (read this first)
+## Daily releases
 
-Every push to `main` runs the release workflow in GitHub Actions
-(`.github/workflows/release.yml`). It does not matter which machine pushed: a
-Windows PC, a Linux VM and an agent's worktree all release the same way.
+Pushes to `main` run the website, desktop, Android and release checks.
+At 07:10 London time each day, Code Sweep dispatches the Release workflow
+on `main`. To release early, run `gh workflow run release.yml --ref main`.
+A dispatch on another branch only runs tests.
 
-1. It runs every test: the website, the desktop's Rust logic and UI, the
-   Android unit tests and the release steps themselves.
-2. When app code changed since the last release tag (anything under
-   `apps/desktop`, `apps/android` or `packages/protocol`, or the
-   three build scripts, except tests, the examples they read in
-   `packages/protocol/audio-examples`, and Markdown), it builds and signs the
-   Windows installer, the Apple silicon macOS app (disk image and update
-   archive) and the Android APK. Website-only, docs-only and test-only pushes
-   stop after the tests.
-3. It uploads the three builds and both update feeds to a draft GitHub Release,
-   checks the draft, publishes it as the latest release and then checks the
-   public feeds. The release tag is created only at that point, on the pushed
-   commit, so users only ever get code that is on `main`.
+1. Compare the selected commit with the last release tag. Skip publication
+   if the only changes are to the website, documentation, tests or examples.
+2. Test the batch before signing new builds. Desktop changes build Windows
+   and Apple silicon macOS together. Android changes build the APK. Shared
+   protocol changes build both apps. Each app's build scripts count too.
+3. For an unchanged app, verify and reuse its signed downloads and update
+   feed from the previous release. It keeps its version and download URLs.
+   The stable download links keep working without a new update prompt.
+4. Check the draft's files and both feeds before publishing one release.
+   GitHub tags the selected commit at publication. Check the public downloads
+   and feeds again afterwards.
 
 The workflow sets the version (the last release tag + 1) in its own copy of the
 code, so commits never change it. To start a new minor or major version, raise
@@ -68,9 +67,8 @@ Vercel deploys `apps/web` from `main`. Users receive updates as follows:
 - The web app is replaced by the Vercel deployment; visitors receive the new
   version on their next page load.
 
-If a release fails, fix the reported problem and push again, or rerun the
-workflow from the Actions tab: a rerun replaces the unfinished draft. Nothing
-reaches users until all three builds and both feeds are checked.
+If a release fails, push a fix and wait for the next check or dispatch it
+early. Rerunning a failed dispatch replaces its unfinished draft.
 
 Re-running an old run is safe. Only a commit that comes after the newest
 release tag is released, so an older commit is skipped ("already in vX") and a
@@ -241,9 +239,8 @@ The OpenAI API key is not read from `.env`: paste it in the desktop app's Settin
 
 ## Releasing a new version
 
-Releases happen **automatically** in GitHub Actions when a push to `main`
-changes app code (see the push-to-release contract above). Releasing needs no
-local tools: commit and push normally.
+The daily Release workflow in GitHub Actions publishes pending app changes
+from `main`. See [Daily releases](#daily-releases) for manual dispatch.
 
 The workflow caches npm, Cargo and Gradle downloads and builds (the checked-in
 Gradle wrapper fetches Gradle itself), and the JDK and Android SDK that
@@ -287,7 +284,7 @@ base64 -w0 openwhisper-release.jks | gh secret set OPENWHISPER_ANDROID_KEYSTORE_
    `scripts/build-android-release.ps1`.
 2. Decide whether app code changed since the last tag and choose the version
    (`node scripts/release.mjs plan`).
-3. On Windows runners, set that version (`set-version`), then build and sign
+3. For each changed app, set that version (`set-version`), then build and sign
    the Tauri NSIS installer and updater signature
    (`scripts/build-windows-installer.ps1`) and, in parallel, test, lint, build,
    sign and verify the Android APK (`scripts/bootstrap-android.ps1`, then
@@ -297,7 +294,8 @@ base64 -w0 openwhisper-release.jks | gh secret set OPENWHISPER_ANDROID_KEYSTORE_
    with the release certificate (no hardened runtime, not notarised), its disk
    image and the updater archive with its signature
    (`scripts/build-macos-release.sh`).
-4. Copy the fixed-name `OpenWhisper_x64-setup.exe`, `OpenWhisper-macOS.dmg` and
+4. Retrieve any unchanged builds and their feed from the previous release.
+   Check their SHA-256 digests against GitHub. Copy the fixed-name `OpenWhisper_x64-setup.exe`, `OpenWhisper-macOS.dmg` and
    `OpenWhisper-Android.apk` from the versioned builds, then upload the
    installers, disk images, Mac update archive, APKs, checksum and
    both update feeds (`latest.json` and `OpenWhisper-Android-update.json`) to a

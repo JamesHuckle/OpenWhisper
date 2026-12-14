@@ -22,6 +22,7 @@ import {
   planRelease,
   publish,
   releaseAssetNames,
+  releaseTargets,
   repositoryRoot,
   setVersion,
   stageRelease,
@@ -52,6 +53,17 @@ describe("release version", () => {
 });
 
 describe("release decision", () => {
+  it("batches the full diff and only rebuilds apps affected by it", () => {
+    const desktop = ["apps/desktop/src/main.ts", "apps/desktop/src-tauri/src/lib.rs", "packages/protocol/README.md"];
+    const android = ["apps/android/app/build.gradle.kts", "scripts/build-android-release.ps1"];
+    const targets = (paths) => releaseTargets("v0.2.27", paths);
+    assert.deepEqual(targets(desktop), { desktop: true, android: false });
+    assert.deepEqual(targets(android), { desktop: false, android: true });
+    assert.deepEqual(targets([...desktop, ...android]), { desktop: true, android: true });
+    assert.deepEqual(targets(["packages/protocol/models.json"]), { desktop: true, android: true });
+    assert.deepEqual(targets(["apps/web/page.tsx", "apps/desktop/tests/foo.ts"]), { desktop: false, android: false });
+  });
+
   it("releases for app code and not for the website, docs or tests", () => {
     for (const path of [
       "apps/android/app/src/main/java/com/openwhisper/android/MainActivity.kt",
@@ -481,7 +493,7 @@ describe("update feeds", () => {
 // publish() as the release workflow runs it, on a throwaway history (see
 // releaseHistory) with GitHub faked in memory. Every gh command and git fetch
 // is recorded; `changeDraft` can spoil the draft's files after the upload.
-async function runPublish(t, { history, releases, changeDraft = () => {} }) {
+async function runPublish(t, { history, releases, changeDraft = () => {}, reuse, corrupt }) {
   t.mock.method(console, "log", () => {});
   const repository = "owner/OpenWhisper";
   const version = "0.2.28";
@@ -499,6 +511,27 @@ async function runPublish(t, { history, releases, changeDraft = () => {} }) {
 
   const commands = [];
   const list = typeof releases === "function" ? releases(assets) : releases;
+  // The previous tag (0.2.27) already carried this app from 0.2.26.
+  const priorFiles = new Map();
+  if (reuse) {
+    const old = "0.2.26";
+    const prior = releaseAssetNames(old);
+    const keys = reuse === "android" ? ["androidApk", "androidChecksum"] :
+      ["windowsInstaller", "windowsSignature", "macosDiskImage", "macosUpdateArchive", "macosUpdateArchiveSignature"];
+    for (const key of keys) {
+      const file = join(assets, names[key]);
+      priorFiles.set(prior[key], readFileSync(file, "utf8").replace(names.androidApk, prior.androidApk));
+      rmSync(file);
+    }
+    const feed = reuse === "android" ? androidFeed({ repository, version: old, sha256: apkSha256 }) :
+      desktopFeed({ repository, version: old, pubDate: "2026-11-01T00:00:00Z",
+        windowsSignature: priorFiles.get(prior.windowsSignature), macosSignature: priorFiles.get(prior.macosUpdateArchiveSignature) });
+    priorFiles.set(prior[`${reuse}Feed`], JSON.stringify(feed));
+    list[0].assets = [...priorFiles].map(([name, data]) => ({
+      name, digest: "sha256:" + createHash("sha256").update(data).digest("hex"),
+    }));
+    if (corrupt) priorFiles.set(prior.androidApk, "damaged");
+  }
   const draftFiles = new Map();
   const gh = (...args) => {
     commands.push(args);
@@ -517,7 +550,8 @@ async function runPublish(t, { history, releases, changeDraft = () => {} }) {
       const directory = args[args.indexOf("--dir") + 1];
       mkdirSync(directory, { recursive: true });
       for (const [index, arg] of args.entries()) {
-        if (arg === "--pattern") writeFileSync(join(directory, args[index + 1]), draftFiles.get(args[index + 1]));
+        const files = args[2] === "v0.2.27" ? priorFiles : draftFiles;
+        if (arg === "--pattern") writeFileSync(join(directory, args[index + 1]), files.get(args[index + 1]));
       }
     }
     return "";
@@ -529,8 +563,8 @@ async function runPublish(t, { history, releases, changeDraft = () => {} }) {
   };
   // The public links serve the files publish staged.
   const download = async (url) => readFileSync(join(assets, basename(url)));
-  const run = publish({ version, assets, target: history.next, repository }, { git, gh, download });
-  return { run, commands, names, kinds: () => commands.map((command) => command.slice(0, 2).join(" ")) };
+  const run = publish({ version, assets, target: history.next, repository, reuse, previous: "v0.2.27" }, { git, gh, download });
+  return { run, commands, names, draftFiles, priorFiles, kinds: () => commands.map((command) => command.slice(0, 2).join(" ")) };
 }
 
 describe("release publish", () => {
@@ -544,6 +578,27 @@ describe("release publish", () => {
 
   const published = (tag, extra = {}) => ({ tag_name: tag, draft: false, assets: [], ...extra });
   const newRelease = ["git fetch", "api repos/owner/OpenWhisper/releases", "release create", "release upload", "release view"];
+
+  for (const reuse of ["android", "desktop"]) {
+    it(`keeps the ${reuse} version and signed downloads intact across consecutive releases`, async (t) => {
+      const history = releaseHistory();
+      t.after(history.cleanup);
+      const { run, priorFiles, draftFiles, names } = await runPublish(t, { history, releases: [published("v0.2.27")], reuse });
+      await run;
+      for (const [name, data] of priorFiles) assert.equal(draftFiles.get(name).toString(), data);
+      assert.equal(draftFiles.size, 12);
+      assert.equal(JSON.parse(draftFiles.get(names.desktopFeed)).version, reuse === "desktop" ? "0.2.26" : "0.2.28");
+      assert.equal(JSON.parse(draftFiles.get(names.androidFeed)).versionCode, reuse === "android" ? 2026 : 2028);
+    });
+  }
+
+  it("stops before creating a draft when a carried download fails its digest", async (t) => {
+    const history = releaseHistory();
+    t.after(history.cleanup);
+    const { run, kinds } = await runPublish(t, { history, releases: [published("v0.2.27")], reuse: "android", corrupt: true });
+    await assert.rejects(run, /digest mismatch/);
+    assert.ok(!kinds().includes("release create"));
+  });
 
   it("publishes a complete, correct draft as latest", async (t) => {
     const history = releaseHistory();
@@ -620,17 +675,25 @@ const job = (name) => {
 const readRepo = (path) => readFileSync(join(repositoryRoot, path), "utf8");
 
 describe("release workflow", () => {
-  it("releases every main push only after all tests, through a checked draft", () => {
+  it("tests pushes but builds and publishes only on dispatch after the required checks", () => {
     assert.match(workflow, /on:\n  push:\n    branches: \[main\]/);
+    assert.match(workflow, /group: release-.*github.event_name/);
+    for (const name of ["test-android", "test-desktop", "test-web"]) assert.match(job(name), /github.event_name == 'push'/);
+    const dispatch = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'";
     for (const name of ["build-windows", "build-macos", "build-android"]) {
       for (const line of [
         "needs: [plan, test-web, test-desktop, test-android]",
-        "if: needs.plan.outputs.release == 'true'",
+        dispatch,
+        "needs.plan.outputs.release == 'true'",
+        `needs.plan.outputs.reuse != '${name === "build-android" ? "android" : "desktop"}'`,
         "node scripts/release.mjs set-version",
       ]) {
         assert.ok(job(name).includes(line), `${name}: ${line}`);
       }
     }
+    assert.ok(job("publish").includes(dispatch));
+    assert.match(job("publish"), /!cancelled\(\)[\s\S]*needs.build-windows.result == 'success' && needs.build-macos.result == 'success'/);
+    assert.match(job("publish"), /needs.plan.outputs.reuse == 'android' \|\| needs.build-android.result == 'success'/);
     assert.match(job("publish"), /needs: \[plan, build-windows, build-macos, build-android\][\s\S]*node scripts\/release\.mjs publish/);
     // publish() runs gh itself; the draft is checked before it is made latest.
     const steps = readRepo("scripts/release.mjs");

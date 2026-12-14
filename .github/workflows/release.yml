@@ -1,12 +1,5 @@
-# Every push to main runs every test. When app code changed since the last
-# release tag, it then builds signed Windows, macOS (Apple silicon) and Android
-# releases, uploads them to a draft GitHub Release, checks both update feeds
-# and publishes the draft as latest. Website-only pushes stop after the tests (Vercel deploys apps/web).
-# A re-run of an old run never publishes: only a commit that comes after the
-# newest release is released.
-# The release steps live in scripts/release.mjs.
-# Every job caches what it downloads or compiles (npm, Cargo, Gradle and
-# the Android toolchain), so a release only rebuilds what changed.
+# Pushes test main. The daily and manual dispatches build changed apps only.
+# Both update feeds and the stable downloads remain available on every release.
 name: Release
 
 on:
@@ -16,7 +9,7 @@ on:
 
 # One release at a time, so two pushes never take the same version.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
 
 permissions:
@@ -30,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       release: ${{ steps.plan.outputs.release }}
+      reuse: ${{ steps.plan.outputs.reuse }}
+      previous: ${{ steps.plan.outputs.previous }}
       version: ${{ steps.plan.outputs.version }}
       tag: ${{ steps.plan.outputs.tag }}
     steps:
@@ -47,6 +42,8 @@ jobs:
         run: node scripts/release.mjs plan >> "$GITHUB_OUTPUT"
 
   test-web:
+    needs: plan
+    if: github.event_name == 'push' || github.ref != 'refs/heads/main' || needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -63,6 +60,8 @@ jobs:
       - run: npm run build
 
   test-desktop:
+    needs: plan
+    if: github.event_name == 'push' || github.ref != 'refs/heads/main' || needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -88,6 +87,8 @@ jobs:
           npm test
 
   test-android:
+    needs: plan
+    if: github.event_name == 'push' || github.ref != 'refs/heads/main' || needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -105,8 +106,9 @@ jobs:
 
   build-windows:
     needs: [plan, test-web, test-desktop, test-android]
-    # A manual run on another branch only tests; releases come from main.
-    if: needs.plan.outputs.release == 'true' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      needs.plan.outputs.release == 'true' && needs.plan.outputs.reuse != 'desktop'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -143,8 +145,9 @@ jobs:
 
   build-macos:
     needs: [plan, test-web, test-desktop, test-android]
-    # A manual run on another branch only tests; releases come from main.
-    if: needs.plan.outputs.release == 'true' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      needs.plan.outputs.release == 'true' && needs.plan.outputs.reuse != 'desktop'
     # Apple silicon. Signed with the self-signed open-source release
     # certificate, not notarised (no Apple Developer ID).
     runs-on: macos-latest
@@ -179,8 +182,9 @@ jobs:
 
   build-android:
     needs: [plan, test-web, test-desktop, test-android]
-    # A manual run on another branch only tests; releases come from main.
-    if: needs.plan.outputs.release == 'true' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      needs.plan.outputs.release == 'true' && needs.plan.outputs.reuse != 'android'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -233,6 +237,12 @@ jobs:
 
   publish:
     needs: [plan, build-windows, build-macos, build-android]
+    # Only the jobs for a carried app may be skipped.
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      needs.plan.outputs.release == 'true' &&
+      (needs.plan.outputs.reuse == 'desktop' || (needs.build-windows.result == 'success' && needs.build-macos.result == 'success')) &&
+      (needs.plan.outputs.reuse == 'android' || needs.build-android.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -257,5 +267,7 @@ jobs:
         run: >-
           node scripts/release.mjs publish
           --version ${{ needs.plan.outputs.version }}
+          --reuse ${{ needs.plan.outputs.reuse }}
+          --previous ${{ needs.plan.outputs.previous }}
           --assets release-assets
           --target ${{ github.sha }}
