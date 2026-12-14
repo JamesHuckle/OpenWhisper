@@ -65,8 +65,8 @@ describe("overlay visibility", () => {
 });
 
 describe("window layout queue", () => {
-  const shown: WindowLayout = { width: 92, height: 28, visible: true };
-  const withMenu: WindowLayout = { width: 200, height: 180, visible: true };
+  const shown: WindowLayout = { width: 92, height: 28, devicePixelRatio: 2, visible: true };
+  const withMenu: WindowLayout = { width: 200, height: 180, devicePixelRatio: 2.28, visible: true };
 
   function recordingNative(failFirst = 0) {
     const calls: WindowLayout[] = [];
@@ -92,6 +92,10 @@ describe("window layout queue", () => {
     await queue.apply({ ...shown }, true);
     expect(native.calls).toHaveLength(2);
     expect(queue.newestRequested()).toEqual(shown);
+
+    // A Windows text-size change alters only the ratio; the window must resize.
+    await queue.apply({ ...shown, devicePixelRatio: 2.28 });
+    expect(native.calls.at(-1)).toEqual({ ...shown, devicePixelRatio: 2.28 });
   });
 
   it("retries the same layout after the native side rejected it", async () => {
@@ -127,7 +131,7 @@ describe("window layout queue", () => {
     let firstStarted!: () => void;
     const started = new Promise<void>((resolve) => (firstStarted = resolve));
     const queue = createWindowLayoutQueue(async (layout) => {
-      order.push(`start ${layout.width}`);
+      order.push(`start ${layout.width}@${layout.devicePixelRatio}`);
       if (layout === shown) {
         firstStarted();
         await new Promise<void>((resolve) => (releaseFirst = resolve));
@@ -140,6 +144,7 @@ describe("window layout queue", () => {
     await started;
     releaseFirst();
     await Promise.all([first, second]);
-    expect(order).toEqual(["start 92", "end 92", "start 200", "end 200"]);
+    // Each layout reaches the native side with the ratio it was measured at.
+    expect(order).toEqual(["start 92@2", "end 92", "start 200@2.28", "end 200"]);
   });
 });

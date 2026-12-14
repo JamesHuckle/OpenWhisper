@@ -85,17 +85,25 @@ export function isOverlayVisible(input: OverlayVisibilityInput): boolean {
 }
 
 /**
- * What the native overlay window is told: its size and visibility. The native
- * side pins its bottom edge WINDOW_BOTTOM_PADDING below the anchor.
+ * What the native overlay window is told: its size and visibility, and the
+ * page's devicePixelRatio when the size was measured. The native side sizes
+ * the window from that ratio (Windows scales CSS pixels by its text size too)
+ * and pins its bottom edge WINDOW_BOTTOM_PADDING below the anchor.
  */
 export type WindowLayout = {
   width: number;
   height: number;
+  devicePixelRatio: number;
   visible: boolean;
 };
 
 function sameWindowLayout(a: WindowLayout, b: WindowLayout): boolean {
-  return a.width === b.width && a.height === b.height && a.visible === b.visible;
+  return (
+    a.width === b.width &&
+    a.height === b.height &&
+    a.devicePixelRatio === b.devicePixelRatio &&
+    a.visible === b.visible
+  );
 }
 
 /**

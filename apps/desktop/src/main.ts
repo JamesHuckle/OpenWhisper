@@ -261,14 +261,7 @@ let noticeTimeoutId: number | null = null;
 let toastWidth = 0;
 let toastHeight = 0;
 const windowLayoutQueue = createWindowLayoutQueue((layout) =>
-  invoke<void>("overlay_apply_layout", {
-    width: layout.width,
-    height: layout.height,
-    // Windows scales CSS pixels by its text size too; the native side sizes
-    // the window from this ratio, not the monitor's DPI alone.
-    devicePixelRatio: window.devicePixelRatio,
-    visible: layout.visible,
-  }),
+  invoke<void>("overlay_apply_layout", layout),
 );
 
 // The Settings controls in the menu (settings-menu.ts).
@@ -427,7 +420,10 @@ async function applyOverlayLayout(force = false) {
     noticeShowing: noticeWidth > 0 || toastHeight > 0,
   });
   syncPillKeyboard();
-  await windowLayoutQueue.apply({ ...layout, visible }, force);
+  await windowLayoutQueue.apply(
+    { ...layout, devicePixelRatio: window.devicePixelRatio, visible },
+    force,
+  );
 }
 
 // ---------------------------------------------------------------------------
