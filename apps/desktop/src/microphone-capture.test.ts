@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CLOCK_CHECK_INTERVAL_MS,
   createMicrophoneCapture,
-  REBUILD_DEADLINE_MS,
+  CONTEXT_START_DEADLINE_MS,
 } from "./microphone-capture";
 import { PCM_FLUSH_REQUEST, PCM_FLUSHED, PCM_SAMPLE_RATE } from "./pcm-capture";
 
@@ -377,6 +377,26 @@ describe("microphone capture", () => {
     expect(capture.isActive()).toBe(true);
   });
 
+  it("fails a start whose audio context never runs, and builds a fresh one for the next", async () => {
+    // Bug: a resume() left pending kept the recording starting for ever, and
+    // the next recording waited on the same context.
+    vi.useFakeTimers();
+    stallNextResume = true;
+    const { capture, onAudio } = setup();
+    const failed = expect(capture.start(onAudio)).rejects.toThrow(
+      `audio context not running after ${CONTEXT_START_DEADLINE_MS} ms`,
+    );
+
+    await vi.advanceTimersByTimeAsync(CONTEXT_START_DEADLINE_MS);
+    await failed;
+    expect(contexts[0].state).toBe("closed");
+    capture.discard();
+
+    await capture.start(onAudio);
+    expect(contexts).toHaveLength(2);
+    expect(capture.isActive()).toBe(true);
+  });
+
   it("builds the context again at the next recording when the warm-up failed", async () => {
     failNextWorkletLoad = true;
     const { capture, deps, onAudio } = setup();
@@ -514,7 +534,7 @@ describe("microphone capture", () => {
       await vi.advanceTimersByTimeAsync(FIRST_VERDICT_MS);
       events = [];
 
-      await vi.advanceTimersByTimeAsync(REBUILD_DEADLINE_MS);
+      await vi.advanceTimersByTimeAsync(CONTEXT_START_DEADLINE_MS);
 
       expect(events).toEqual(["microphone closed"]);
       expect(capture.isActive()).toBe(false);
@@ -540,13 +560,33 @@ describe("microphone capture", () => {
       await vi.advanceTimersByTimeAsync(FIRST_VERDICT_MS);
       await capture.stop();
 
-      await vi.advanceTimersByTimeAsync(REBUILD_DEADLINE_MS);
+      await vi.advanceTimersByTimeAsync(CONTEXT_START_DEADLINE_MS);
 
       expect(contexts).toHaveLength(2);
       expect(contexts[1].state).toBe("closed");
       await capture.start(onAudio);
       expect(contexts).toHaveLength(3);
       expect(capture.isActive()).toBe(true);
+    });
+
+    it("leaves a fresh context a newer recording waits on open when a discarded rebuild's deadline passes", async () => {
+      clockSpeeds = [0.45];
+      const { capture, onAudio } = setup();
+      await capture.start(onAudio);
+      hearSound();
+      stallNextResume = true;
+      await vi.advanceTimersByTimeAsync(FIRST_VERDICT_MS);
+      capture.discard();
+      await vi.advanceTimersByTimeAsync(1_000);
+      const newer = expect(capture.start(onAudio)).rejects.toThrow("audio context not running");
+
+      await vi.advanceTimersByTimeAsync(CONTEXT_START_DEADLINE_MS - 1_000);
+      expect(contexts[1].state).not.toBe("closed");
+
+      // The newer recording's own deadline closes it.
+      await vi.advanceTimersByTimeAsync(1_000);
+      await newer;
+      expect(contexts[1].state).toBe("closed");
     });
 
     it("leaves a clock that keeps real time alone", async () => {

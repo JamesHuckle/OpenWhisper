@@ -65,10 +65,12 @@ const CAPTURE_CONTEXT_OPTIONS = {
 export const CLOCK_CHECK_INTERVAL_MS = 250;
 const CLOCK_CHECK_WINDOW_TICKS = 2;
 export const SLOW_CLOCK_SHARE = 0.9;
-// The fresh context must be running within this time. WebKit can leave its
-// resume() pending through an audio interruption, which left the recording
-// running with no audio; past the deadline the recording ends early instead.
-export const REBUILD_DEADLINE_MS = 3000;
+// The audio context must be running within this time of the microphone
+// opening. WebKit can leave its resume() pending through an audio
+// interruption, which left a recording starting for ever, or one moved to a
+// fresh context running with no audio. Past the deadline a starting recording
+// fails and a moved one ends early, keeping its audio.
+export const CONTEXT_START_DEADLINE_MS = 3000;
 
 // One recording's capture, from before its microphone opens until it is torn down.
 type Capture = {
@@ -82,6 +84,8 @@ type Capture = {
   rebuiltAfterSlowClock?: boolean;
   /** True while it moves to the fresh context, when it has no graph but still records. */
   rebuilding?: boolean;
+  /** The shared context it waits on to start running, until it runs or its deadline passes. */
+  awaitedContext?: Promise<AudioContext>;
 };
 
 type CaptureGraph = {
@@ -199,14 +203,41 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
     await connectGraph(capture, stream);
   }
 
+  // Gets the shared context running for `capture` within the deadline. One
+  // that did not start is closed and built anew at the next recording, unless
+  // a newer recording waits on it: its own deadline covers it.
+  async function runningContext(capture: Capture): Promise<AudioContext> {
+    const start = async () => {
+      let context = await (capture.awaitedContext = pcmCaptureContext());
+      if (context.state === "closed") {
+        pcmContextReady = null;
+        context = await (capture.awaitedContext = pcmCaptureContext());
+      }
+      await context.resume();
+      return context;
+    };
+    try {
+      return await withDeadline(
+        start(),
+        CONTEXT_START_DEADLINE_MS,
+        `audio context not running after ${CONTEXT_START_DEADLINE_MS} ms`,
+      );
+    } catch (error) {
+      const stalled = capture.awaitedContext;
+      const newerWaits = currentCapture !== capture && currentCapture?.awaitedContext === stalled;
+      if (stalled && pcmContextReady === stalled && !newerWaits) {
+        pcmContextReady = null;
+        void stalled.then((context) => context.close()).catch(() => undefined);
+      }
+      throw error;
+    } finally {
+      capture.awaitedContext = undefined;
+    }
+  }
+
   // Runs the open microphone through the worklet in the shared context.
   async function connectGraph(capture: Capture, stream: MediaStream) {
-    let context = await pcmCaptureContext();
-    if (context.state === "closed") {
-      pcmContextReady = null;
-      context = await pcmCaptureContext();
-    }
-    await context.resume();
+    const context = await runningContext(capture);
     if (currentCapture !== capture) {
       // Discarded meanwhile, which closed this microphone. The context is left
       // running for a newer start whose microphone is open.
@@ -268,7 +299,6 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
     capture.rebuiltAfterSlowClock = true;
     capture.rebuilding = true;
     deps.log(`audio clock at ${percent(share)} of real time; moving the recording to a fresh audio context`);
-    let fresh: Promise<AudioContext> | undefined;
     try {
       await flushPcmWorklet(graph.processor, capture.onAudio);
       // Stopped or discarded while the tail was on its way: it tore this graph down.
@@ -277,22 +307,9 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       capture.graph = undefined;
       pcmContextReady = null;
       void graph.context.close();
-      fresh = pcmCaptureContext();
-      await withDeadline(
-        connectGraph(capture, capture.stream),
-        REBUILD_DEADLINE_MS,
-        `fresh audio context not running after ${REBUILD_DEADLINE_MS} ms`,
-      );
+      await connectGraph(capture, capture.stream);
     } catch (error) {
       deps.log(`audio capture rebuild failed=${errorMessage(error)}; ending the recording early`);
-      // A fresh context that never started is closed and built anew next time,
-      // also when this recording was stopped meanwhile. Its late start
-      // attaches nothing: this capture is torn down.
-      const abandoned = pcmContextReady;
-      if (currentCapture === capture || (fresh && abandoned === fresh)) {
-        pcmContextReady = null;
-        void abandoned?.then((context) => context.close()).catch(() => undefined);
-      }
       // Stopped or discarded meanwhile: that already closed the microphone.
       if (currentCapture !== capture) return;
       // The old worklet's audio, its tail included, is already delivered.
