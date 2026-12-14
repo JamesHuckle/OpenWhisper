@@ -84,8 +84,8 @@ type Capture = {
   rebuiltAfterSlowClock?: boolean;
   /** True while it moves to the fresh context, when it has no graph but still records. */
   rebuilding?: boolean;
-  /** The shared context it waits on to start running, until it runs or its deadline passes. */
-  awaitedContext?: Promise<AudioContext>;
+  /** The shared context it waits on or runs on. */
+  sharedContext?: Promise<AudioContext>;
 };
 
 type CaptureGraph = {
@@ -205,13 +205,13 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
 
   // Gets the shared context running for `capture` within the deadline. One
   // that did not start is closed and built anew at the next recording, unless
-  // a newer recording waits on it: its own deadline covers it.
+  // a newer recording waits on it (its own deadline covers it) or runs on it.
   async function runningContext(capture: Capture): Promise<AudioContext> {
     const start = async () => {
-      let context = await (capture.awaitedContext = pcmCaptureContext());
+      let context = await (capture.sharedContext = pcmCaptureContext());
       if (context.state === "closed") {
         pcmContextReady = null;
-        context = await (capture.awaitedContext = pcmCaptureContext());
+        context = await (capture.sharedContext = pcmCaptureContext());
       }
       await context.resume();
       return context;
@@ -223,15 +223,13 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
         `audio context not running after ${CONTEXT_START_DEADLINE_MS} ms`,
       );
     } catch (error) {
-      const stalled = capture.awaitedContext;
-      const newerWaits = currentCapture !== capture && currentCapture?.awaitedContext === stalled;
-      if (stalled && pcmContextReady === stalled && !newerWaits) {
+      const stalled = capture.sharedContext;
+      const newerUses = currentCapture !== capture && currentCapture?.sharedContext === stalled;
+      if (stalled && pcmContextReady === stalled && !newerUses) {
         pcmContextReady = null;
         void stalled.then((context) => context.close()).catch(() => undefined);
       }
       throw error;
-    } finally {
-      capture.awaitedContext = undefined;
     }
   }
 

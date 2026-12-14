@@ -397,6 +397,23 @@ describe("microphone capture", () => {
     expect(capture.isActive()).toBe(true);
   });
 
+  it("leaves the context running for a newer recording when a discarded start's deadline passes", async () => {
+    vi.useFakeTimers();
+    const { capture, onAudio } = setup();
+    await capture.start(onAudio);
+    await capture.stop();
+    vi.spyOn(contexts[0], "resume").mockImplementationOnce(() => new Promise<void>(() => undefined));
+    void capture.start(onAudio).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(1_000);
+    capture.discard();
+    await capture.start(onAudio);
+
+    await vi.advanceTimersByTimeAsync(CONTEXT_START_DEADLINE_MS);
+
+    expect(contexts[0].state).toBe("running");
+    expect(capture.isActive()).toBe(true);
+  });
+
   it("builds the context again at the next recording when the warm-up failed", async () => {
     failNextWorkletLoad = true;
     const { capture, deps, onAudio } = setup();
