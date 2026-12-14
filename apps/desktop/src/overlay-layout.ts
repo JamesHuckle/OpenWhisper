@@ -86,9 +86,10 @@ export function isOverlayVisible(input: OverlayVisibilityInput): boolean {
 
 /**
  * What the native overlay window is told: its size and visibility, and the
- * page's devicePixelRatio when the size was measured. The native side sizes
- * the window from that ratio (Windows scales CSS pixels by its text size too)
- * and pins its bottom edge WINDOW_BOTTOM_PADDING below the anchor.
+ * page's devicePixelRatio, so a change of ratio alone is not skipped. The
+ * native side sizes the window from that ratio (Windows scales CSS pixels by
+ * its text size too) and pins its bottom edge WINDOW_BOTTOM_PADDING below the
+ * anchor.
  */
 export type WindowLayout = {
   width: number;

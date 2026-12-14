@@ -260,8 +260,10 @@ let noticeTimeoutId: number | null = null;
 // The toast's measured size while it shows; zero while hidden.
 let toastWidth = 0;
 let toastHeight = 0;
+// Sent with the ratio of when it is applied: one that waited while the pill
+// moved to another monitor is sized for the page as it is drawn now.
 const windowLayoutQueue = createWindowLayoutQueue((layout) =>
-  invoke<void>("overlay_apply_layout", layout),
+  invoke<void>("overlay_apply_layout", { ...layout, devicePixelRatio: window.devicePixelRatio }),
 );
 
 // The Settings controls in the menu (settings-menu.ts).
