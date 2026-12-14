@@ -268,6 +268,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
     capture.rebuiltAfterSlowClock = true;
     capture.rebuilding = true;
     deps.log(`audio clock at ${percent(share)} of real time; moving the recording to a fresh audio context`);
+    let fresh: Promise<AudioContext> | undefined;
     try {
       await flushPcmWorklet(graph.processor, capture.onAudio);
       // Stopped or discarded while the tail was on its way: it tore this graph down.
@@ -276,6 +277,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       capture.graph = undefined;
       pcmContextReady = null;
       void graph.context.close();
+      fresh = pcmCaptureContext();
       await withDeadline(
         connectGraph(capture, capture.stream),
         REBUILD_DEADLINE_MS,
@@ -283,13 +285,16 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       );
     } catch (error) {
       deps.log(`audio capture rebuild failed=${errorMessage(error)}; ending the recording early`);
+      // A fresh context that never started is closed and built anew next time,
+      // also when this recording was stopped meanwhile. Its late start
+      // attaches nothing: this capture is torn down.
+      const abandoned = pcmContextReady;
+      if (currentCapture === capture || (fresh && abandoned === fresh)) {
+        pcmContextReady = null;
+        void abandoned?.then((context) => context.close()).catch(() => undefined);
+      }
       // Stopped or discarded meanwhile: that already closed the microphone.
       if (currentCapture !== capture) return;
-      // A fresh context that never started is closed and built anew next time.
-      // Its late start attaches nothing: this capture is torn down below.
-      const abandoned = pcmContextReady;
-      pcmContextReady = null;
-      void abandoned?.then((context) => context.close()).catch(() => undefined);
       // The old worklet's audio, its tail included, is already delivered.
       await tearDown(capture);
       capture.timing.logKept();

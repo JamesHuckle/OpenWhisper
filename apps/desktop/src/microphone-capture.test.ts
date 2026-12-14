@@ -530,6 +530,25 @@ describe("microphone capture", () => {
       expect(capture.isActive()).toBe(true);
     });
 
+    it("does not keep a fresh context that never started for the next recording when stopped meanwhile", async () => {
+      // Bug: the next recording waited on the stalled context's resume() for ever.
+      clockSpeeds = [0.45];
+      const { capture, onAudio } = setup();
+      await capture.start(onAudio);
+      hearSound();
+      stallNextResume = true;
+      await vi.advanceTimersByTimeAsync(FIRST_VERDICT_MS);
+      await capture.stop();
+
+      await vi.advanceTimersByTimeAsync(REBUILD_DEADLINE_MS);
+
+      expect(contexts).toHaveLength(2);
+      expect(contexts[1].state).toBe("closed");
+      await capture.start(onAudio);
+      expect(contexts).toHaveLength(3);
+      expect(capture.isActive()).toBe(true);
+    });
+
     it("leaves a clock that keeps real time alone", async () => {
       const { capture, deps, onAudio } = setup();
       await capture.start(onAudio);
