@@ -60,16 +60,22 @@ during dictation still cancel insertion.
   its own handle: a stop queued for one recording never ends the next, stop
   or cancel cleans it up once, and the microphone stays taken until that
   clean-up finishes.
-- After 1.5 seconds of exact digital silence, OpenWhisper
-  checks for a system mute and, on Android 10 and newer, whether Android has
-  silenced this recording. It warns you if Android reports a mute or if no
-  signal has arrived since you started. It keeps listening on the same input.
-  End any competing call or recording and check Android's microphone access
-  switch. When the bars move again, repeat any missed words. A disconnected
-  recorder or 1.5 seconds of repeated empty reads with no reported mute gets
-  one reconnect attempt per dictation. Audio already saved stays in the file.
-  If the entire recording remains digitally silent after a warning, the saved
-  recording keeps the failure reason and is not submitted for transcription.
+- If the mic sends only zeros for the first 1.5 seconds, OpenWhisper checks
+  for a mute, a phone call and, on Android 10 and newer, whether Android has
+  silenced this recording. It waits on the same input while blocked. Otherwise
+  it tries the speech recognition input, then the unprocessed input, asking
+  Android for the phone mic. Android chooses the actual device. OpenWhisper
+  remembers the working source for ten minutes after the last successful
+  start or recovery, or until the service restarts. Each new
+  dictation leaves device selection to Android so you can still use a headset.
+  A quiet pause after sound never triggers a switch.
+- A disconnected recorder or 1.5 seconds of empty reads can trigger one
+  reconnect. Each dictation permits at most two reopens in total. Saved audio
+  stays in one file. Repeat missed words when the bars move again. If the
+  recording stays silent, the failure dialog shows the attempted inputs and
+  Android audio mode. These details stay with the local recording. No silent
+  recording goes to transcription. If Samsung Voice Recorder is also silent,
+  check Android's microphone access and close any app holding a voice session.
 - `FlacFileEncoder` turns each upload part into lossless FLAC with the phone's
   own `MediaCodec` encoder, about half the bytes of WAV for speech, reading
   the part from the saved file in blocks and keeping the encoder's output

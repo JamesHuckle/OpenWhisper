@@ -21,6 +21,7 @@ data class StoredRecording(
     val bytes: Long,
     val transcript: String,
     val error: String,
+    val microphoneRecovery: String = "",
 )
 
 /**
@@ -185,6 +186,7 @@ class RecordingStore private constructor(
         status: String,
         transcript: String = "",
         error: String = "",
+        microphoneRecovery: String? = null,
     ): StoredRecording? = synchronized(lock) {
         val current = get(id) ?: return null
         val finished = current.copy(
@@ -192,6 +194,7 @@ class RecordingStore private constructor(
             bytes = file(current).length(),
             transcript = transcript,
             error = error,
+            microphoneRecovery = microphoneRecovery ?: current.microphoneRecovery,
         )
         writeMetadata(finished)
         // A completed transcription no longer needs its saved parts, so
@@ -253,6 +256,7 @@ class RecordingStore private constructor(
                 .put("bytes", recording.bytes)
                 .put("transcript", recording.transcript)
                 .put("error", recording.error)
+                .put("microphoneRecovery", recording.microphoneRecovery)
                 .toString(2)
         metadataFile(directory).writeAll(json.encodeToByteArray())
     }
@@ -270,6 +274,7 @@ class RecordingStore private constructor(
             bytes = json.optLong("bytes"),
             transcript = json.optString("transcript"),
             error = json.optString("error"),
+            microphoneRecovery = json.optString("microphoneRecovery"),
         )
     }
 
@@ -333,7 +338,7 @@ class PcmRecordingWriter internal constructor(
 
     /** Closes the audio file, saves [status] and returns the saved recording. */
     @Synchronized
-    fun finish(status: String, error: String = ""): StoredRecording {
+    fun finish(status: String, error: String = "", microphoneRecovery: String = ""): StoredRecording {
         if (!closed) {
             try {
                 checkpoint()
@@ -342,7 +347,7 @@ class PcmRecordingWriter internal constructor(
                 wav.fd.sync()
                 wav.close()
                 closed = true
-                finished = store.finish(id, status, error = error)
+                finished = store.finish(id, status, error = error, microphoneRecovery = microphoneRecovery)
             } finally {
                 // Released once, even when finishing fails, so a broken
                 // capture is never kept past the limit for ever.

@@ -6,6 +6,7 @@ import android.media.MediaRecorder
 import com.openwhisper.android.recordings.PcmRecordingWriter
 import com.openwhisper.android.recordings.RecordingStore
 import com.openwhisper.android.recordings.StoredRecording
+import com.openwhisper.android.transcription.AudioRules
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -21,6 +22,138 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class AndroidAudioRecorderTest {
+    @Test
+    fun aCachedSourceThatCannotBuildOrStartFallsBackToTheRegularMic() {
+        val preference = MicrophonePreference()
+        val failed = FakeAudioRecord(stateAfterStart = AudioRecord.RECORDSTATE_STOPPED)
+        val tried = mutableListOf<MicrophoneInput>()
+        for (fallback in listOf(MicrophoneInput.SPEECH, MicrophoneInput.RAW)) {
+            preference.remember(fallback)
+            val (source, recorder) = preference.start {
+                tried.add(it)
+                when (it) {
+                    MicrophoneInput.MIC -> FakeAudioRecord()
+                    MicrophoneInput.SPEECH -> throw UnsupportedOperationException()
+                    MicrophoneInput.RAW -> failed
+                }
+            }
+            assertEquals(MicrophoneInput.MIC, source)
+            recorder.release()
+        }
+        assertEquals(listOf(MicrophoneInput.SPEECH, MicrophoneInput.MIC, MicrophoneInput.RAW, MicrophoneInput.MIC), tried)
+        assertEquals(1, failed.releaseCount.get())
+    }
+
+    @Test
+    fun aShortWarmupDoesNotSwitchTheInput() {
+        val input = FakeAudioRecord(bytesRead = 2_048)
+        val heard = CountDownLatch(1)
+        var windows = 0
+        val recording = MicrophoneRecording(
+            input, store().beginPcm("A", 16_000), 8_192,
+            onAmplitude = { level ->
+                if (++windows == 8) input.sample = 120
+                if (level > 0f) heard.countDown()
+            },
+            createReplacement = { error("Switched during a 512 ms warmup") },
+        ) {}
+        recording.startReading()
+        assertTrue(heard.await(5, TimeUnit.SECONDS))
+        assertEquals("", recording.stop().microphoneRecovery)
+    }
+
+    @Test
+    fun aFlatInputReturningFullBuffersSwitchesAndCapturesSpeechInTheSameFile() {
+        val store = store()
+        val flat = FakeAudioRecord(bytesRead = 2_048)
+        val working = FakeAudioRecord(bytesRead = 2_048, sample = 120)
+        val tried = mutableListOf<MicrophoneInput>()
+        val signalled = mutableListOf<MicrophoneInput>()
+        val heard = CountDownLatch(1)
+        val recording = MicrophoneRecording(
+            flat, store.beginPcm("A", 16_000), 8_192,
+            onAmplitude = { if (it > 0) heard.countDown() },
+            createReplacement = { tried.add(it); working },
+            onSignal = { signalled.add(it) },
+        ) {}
+        recording.startReading()
+        val recovered = heard.await(3, TimeUnit.SECONDS)
+        val result = runCatching { recording.stop() }
+        assertTrue("Flat input never switched to the working microphone", recovered)
+        val saved = result.getOrThrow()
+        assertEquals("saved", saved.status)
+        assertEquals(1, store.list().size)
+        assertEquals(listOf(MicrophoneInput.SPEECH), tried)
+        assertEquals(tried, signalled)
+        val file = store.file(saved)
+        val wav = checkNotNull(WavEncoder.inspectPcm16Mono(file))
+        assertNull(AudioRules.noSpeechReason(file, wav.sampleRate, wav.dataOffset, wav.dataLength))
+        assertEquals("MIC silent\nSPEECH restored", saved.microphoneRecovery)
+        assertEquals(saved.microphoneRecovery, store.finish(saved.id, "complete")?.microphoneRecovery)
+        assertEquals(1, flat.releaseCount.get())
+        assertEquals(1, working.releaseCount.get())
+    }
+
+    @Test
+    fun rawInputWorksWhenTheSpeechInputAlsoReturnsZeros() {
+        val inputs = mutableListOf<MicrophoneInput>()
+        val heard = CountDownLatch(1)
+        val recording = MicrophoneRecording(
+            FakeAudioRecord(bytesRead = 2_048), store().beginPcm("A", 16_000), 8_192,
+            onAmplitude = { if (it > 0) heard.countDown() },
+            createReplacement = {
+                inputs.add(it)
+                FakeAudioRecord(bytesRead = 2_048, sample = if (it == MicrophoneInput.RAW) 120 else 0)
+            },
+        ) {}
+        recording.startReading()
+        assertTrue(heard.await(5, TimeUnit.SECONDS))
+        val saved = recording.stop()
+        assertEquals(listOf(MicrophoneInput.SPEECH, MicrophoneInput.RAW), inputs)
+        assertEquals("MIC silent\nSPEECH silent\nRAW restored", saved.microphoneRecovery)
+    }
+
+    @Test
+    fun skipsARejectedInputAndChecksAgainAfterAndroidLiftsAMute() {
+        val checks = AtomicInteger()
+        val inputs = mutableListOf<MicrophoneInput>()
+        val heard = CountDownLatch(1)
+        val recording = MicrophoneRecording(
+            FakeAudioRecord(bytesRead = 2_048), store().beginPcm("A", 16_000), 8_192,
+            onAmplitude = { if (it > 0) heard.countDown() },
+            createReplacement = {
+                inputs.add(it)
+                if (it == MicrophoneInput.SPEECH) error("unavailable")
+                FakeAudioRecord(bytesRead = 2_048, sample = 120)
+            },
+            muteReason = { if (checks.incrementAndGet() <= 2) "Muted" else null },
+        ) {}
+        recording.startReading()
+        assertTrue(heard.await(5, TimeUnit.SECONDS))
+        val saved = recording.stop()
+        assertEquals(3, checks.get())
+        assertEquals(listOf(MicrophoneInput.SPEECH, MicrophoneInput.RAW), inputs)
+        assertTrue(saved.microphoneRecovery.endsWith("SPEECH unavailable\nRAW restored"))
+    }
+
+    @Test
+    fun noSwitchLoopWhenEverySourceStaysFlat() {
+        val inputs = mutableListOf<MicrophoneInput>()
+        val warning = CountDownLatch(1)
+        val recording = MicrophoneRecording(
+            FakeAudioRecord(bytesRead = 2_048), store().beginPcm("A", 16_000), 8_192, null,
+            initialInput = MicrophoneInput.SPEECH,
+            createReplacement = { inputs.add(it); FakeAudioRecord(bytesRead = 2_048) },
+            describeInput = { "communication, phone mic" },
+            onNotice = { if (it.startsWith("No microphone signal")) warning.countDown() },
+        ) {}
+        recording.startReading()
+        assertTrue(warning.await(5, TimeUnit.SECONDS))
+        val failure = runCatching { recording.stop() }.exceptionOrNull()
+        assertEquals(listOf(MicrophoneInput.RAW, MicrophoneInput.MIC), inputs)
+        assertTrue(failure?.message.orEmpty().contains("MIC silent (communication, phone mic)"))
+    }
+
     @Test
     fun sustainedDigitalSilenceIsReportedBeforeTranscription() {
         val store = store()
@@ -103,6 +236,7 @@ class AndroidAudioRecorderTest {
                 if (windows == 81) input.sample = 5
                 if (windows > 81 && level > 0) resumed.countDown()
             },
+            createReplacement = { error("Unexpected switch during an ordinary pause") },
             onNotice = { notices.add(it) },
         ) {}
         recording.startReading()
