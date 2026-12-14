@@ -60,6 +60,16 @@ during dictation still cancel insertion.
   its own handle: a stop queued for one recording never ends the next, stop
   or cancel cleans it up once, and the microphone stays taken until that
   clean-up finishes.
+- After 1.5 seconds of exact digital silence, OpenWhisper
+  checks for a system mute and, on Android 10 and newer, whether Android has
+  silenced this recording. It warns you if Android reports a mute or if no
+  signal has arrived since you started. It keeps listening on the same input.
+  End any competing call or recording and check Android's microphone access
+  switch. When the bars move again, repeat any missed words. A disconnected
+  recorder or 1.5 seconds of repeated empty reads with no reported mute gets
+  one reconnect attempt per dictation. Audio already saved stays in the file.
+  If the entire recording remains digitally silent after a warning, the saved
+  recording keeps the failure reason and is not submitted for transcription.
 - `FlacFileEncoder` turns each upload part into lossless FLAC with the phone's
   own `MediaCodec` encoder, about half the bytes of WAV for speech, reading
   the part from the saved file in blocks and keeping the encoder's output
@@ -101,8 +111,9 @@ during dictation still cancel insertion.
   main thread.
 - `AudioRules` follows the same dictation rules as the desktop, from
   `packages/protocol/audio-rules.json` (see `packages/protocol/README.md`). An
-  accidental tap or a muted microphone is never uploaded, and the user sees
-  "No audio found", as on the desktop; so do an empty transcript and a part
+  accidental tap or a muted microphone is never uploaded. If capture did
+  not already report the microphone problem, the user sees "No audio found",
+  as on the desktop. The same message covers an empty transcript and a part
   that only repeats its prompt. Long recordings are split at the same upload
   size as the desktop, and their parts are joined by the same rules: each
   later part is prompted with the end of the text before it, and dropped when

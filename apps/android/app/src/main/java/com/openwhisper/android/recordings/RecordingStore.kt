@@ -333,7 +333,7 @@ class PcmRecordingWriter internal constructor(
 
     /** Closes the audio file, saves [status] and returns the saved recording. */
     @Synchronized
-    fun finish(status: String): StoredRecording {
+    fun finish(status: String, error: String = ""): StoredRecording {
         if (!closed) {
             try {
                 checkpoint()
@@ -342,7 +342,7 @@ class PcmRecordingWriter internal constructor(
                 wav.fd.sync()
                 wav.close()
                 closed = true
-                finished = store.finish(id, status)
+                finished = store.finish(id, status, error = error)
             } finally {
                 // Released once, even when finishing fails, so a broken
                 // capture is never kept past the limit for ever.

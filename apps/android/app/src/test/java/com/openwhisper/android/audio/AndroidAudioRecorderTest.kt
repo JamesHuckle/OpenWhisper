@@ -22,6 +22,195 @@ import org.junit.Test
 
 class AndroidAudioRecorderTest {
     @Test
+    fun sustainedDigitalSilenceIsReportedBeforeTranscription() {
+        val store = store()
+        val microphone = FakeAudioRecord(stopBlocks = false, bytesRead = 2_048)
+        val warning = CountDownLatch(1)
+        val recording = MicrophoneRecording(
+            microphone, store.beginPcm("A", 16_000), 8_192, null,
+            onNotice = { warning.countDown() },
+        ) {}
+        recording.startReading()
+        assertTrue(warning.await(5, TimeUnit.SECONDS))
+        try {
+            recording.stop()
+            fail("Digital zeros went through as a successful recording")
+        } catch (error: IllegalStateException) {
+            assertTrue(error.message.orEmpty().contains("microphone", ignoreCase = true))
+        }
+        assertEquals("capture_failed", store.list().single().status)
+        assertTrue(store.list().single().error.startsWith("No microphone signal"))
+    }
+
+    @Test
+    fun androidCanUnmuteTheSameInputAndEvenQuietSamplesClearTheWarning() {
+        val store = store()
+        val microphone = FakeAudioRecord(bytesRead = 2_048)
+        val restored = CountDownLatch(1)
+        val notices = mutableListOf<String>()
+        val attempts = AtomicInteger()
+        val recording = MicrophoneRecording(
+            microphone, store.beginPcm("A", 16_000), 8_192, null,
+            createReplacement = { attempts.incrementAndGet(); FakeAudioRecord() },
+            muteReason = { "Android muted the microphone" },
+            onNotice = {
+                notices.add(it)
+                if (notices.size == 1) microphone.sample = 1 else restored.countDown()
+            },
+        ) {}
+        recording.startReading()
+        assertTrue(restored.await(5, TimeUnit.SECONDS))
+        val saved = recording.stop()
+        assertEquals("saved", saved.status)
+        assertEquals("", saved.error)
+        assertEquals(0, attempts.get())
+        assertEquals(2, notices.size)
+        assertEquals("Android muted the microphone.", notices.first())
+        assertTrue(notices.last().contains("restored"))
+        assertTrue(store.file(saved).readBytes().drop(WavEncoder.HEADER_BYTES).contains(1.toByte()))
+    }
+
+    @Test
+    fun aMuteAfterSpeechDoesNotDiscardTheEarlierSamples() {
+        val store = store()
+        val input = FakeAudioRecord(bytesRead = 2_048, sample = 5)
+        val warning = CountDownLatch(1)
+        val recording = MicrophoneRecording(
+            input, store.beginPcm("A", 16_000), 8_192,
+            onAmplitude = { input.sample = 0 },
+            muteReason = { "Android muted the microphone" },
+            onNotice = { warning.countDown() },
+        ) {}
+        recording.startReading()
+        assertTrue(warning.await(5, TimeUnit.SECONDS))
+        val saved = recording.stop()
+        assertEquals("saved", saved.status)
+        assertEquals(5, store.file(saved).readBytes()[WavEncoder.HEADER_BYTES].toInt())
+    }
+
+    @Test
+    fun aFiveSecondPauseAfterSpeechDoesNotWarnOrRestart() {
+        val input = FakeAudioRecord(bytesRead = 2_048, sample = 5)
+        val resumed = CountDownLatch(1)
+        val notices = mutableListOf<String>()
+        var windows = 0
+        val recording = MicrophoneRecording(
+            input, store().beginPcm("A", 16_000), 8_192,
+            onAmplitude = { level ->
+                // 80 windows of 1,024 samples at 16 kHz span 5.12 seconds.
+                windows++
+                if (windows == 1) input.sample = 0
+                if (windows == 81) input.sample = 5
+                if (windows > 81 && level > 0) resumed.countDown()
+            },
+            onNotice = { notices.add(it) },
+        ) {}
+        recording.startReading()
+        assertTrue(resumed.await(5, TimeUnit.SECONDS))
+        assertEquals("saved", recording.stop().status)
+        assertTrue(notices.isEmpty())
+    }
+
+    @Test
+    fun aReplacementThatDoesNotStartIsReleasedAndTheFailureIsSaved() {
+        val store = store()
+        val first = FakeAudioRecord(bytesRead = AudioRecord.ERROR_DEAD_OBJECT)
+        val second = FakeAudioRecord(stateAfterStart = AudioRecord.RECORDSTATE_STOPPED)
+        val recording = MicrophoneRecording(
+            first, store.beginPcm("A", 16_000), 8_192, null, createReplacement = { second },
+        ) {}
+        recording.startReading()
+        assertTrue(first.readEntered.await(5, TimeUnit.SECONDS))
+        first.reader!!.join(5_000)
+        val failure = runCatching { recording.stop() }.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("could not reconnect"))
+        assertEquals("Microphone could not reconnect", store.list().single().error)
+        assertEquals(1, first.releaseCount.get())
+        assertEquals(1, second.releaseCount.get())
+    }
+
+    @Test
+    fun aDeadInputIsReplacedOnceAndBothSidesOfTheGapAreSaved() {
+        val store = store()
+        val first = FakeAudioRecord(bytesRead = 2_048, sample = 3)
+        val second = FakeAudioRecord(bytesRead = 2_048, sample = 7)
+        val resumed = CountDownLatch(1)
+        val recording = MicrophoneRecording(
+            first, store.beginPcm("A", 16_000), 8_192,
+            onAmplitude = { if (it > 0f) first.bytesRead = AudioRecord.ERROR_DEAD_OBJECT },
+            createReplacement = { second },
+            onNotice = { if (it.contains("restored")) resumed.countDown() },
+        ) {}
+        recording.startReading()
+        assertTrue(resumed.await(5, TimeUnit.SECONDS))
+        val saved = recording.stop()
+        val bytes = store.file(saved).readBytes()
+        assertEquals(3, bytes[WavEncoder.HEADER_BYTES].toInt())
+        assertEquals(7, bytes[WavEncoder.HEADER_BYTES + 2_048].toInt())
+        assertEquals(1, first.releaseCount.get())
+        assertEquals(1, second.startCount.get())
+        assertEquals(1, second.releaseCount.get())
+    }
+
+    @Test
+    fun aSecondDisconnectFailsWithoutLooping() {
+        val store = store()
+        val first = FakeAudioRecord(bytesRead = AudioRecord.ERROR_DEAD_OBJECT)
+        val second = FakeAudioRecord(bytesRead = AudioRecord.ERROR_DEAD_OBJECT)
+        val recording = MicrophoneRecording(
+            first, store.beginPcm("A", 16_000), 8_192, null, createReplacement = { second },
+        ) {}
+        recording.startReading()
+        assertTrue(second.readEntered.await(5, TimeUnit.SECONDS))
+        second.reader!!.join(5_000)
+        assertFalse(second.reader!!.isAlive)
+        val failure = runCatching { recording.stop() }.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("disconnected"))
+        assertEquals(1, second.startCount.get())
+        assertEquals(1, second.releaseCount.get())
+    }
+
+    @Test
+    fun sustainedEmptyReadsReopenTheRecorderAndCancelFreesTheReplacement() {
+        val first = FakeAudioRecord()
+        val second = FakeAudioRecord(bytesRead = 2_048, sample = 1)
+        val recording = MicrophoneRecording(
+            first, store().beginPcm("A", 16_000), 8_192, null, createReplacement = { second },
+        ) {}
+        recording.startReading()
+        assertTrue(second.readEntered.await(5, TimeUnit.SECONDS))
+        recording.cancel()
+        assertEquals(1, first.releaseCount.get())
+        assertEquals(1, second.releaseCount.get())
+    }
+
+    @Test
+    fun cancelDuringRebuildNeverStartsTheReplacement() {
+        val first = FakeAudioRecord(bytesRead = AudioRecord.ERROR_DEAD_OBJECT)
+        val second = FakeAudioRecord()
+        val building = CountDownLatch(1)
+        val built = CountDownLatch(1)
+        val recording = MicrophoneRecording(
+            first, store().beginPcm("A", 16_000), 8_192, null,
+            createReplacement = {
+                building.countDown()
+                built.await(5, TimeUnit.SECONDS)
+                second
+            },
+        ) {}
+        recording.startReading()
+        assertTrue(building.await(5, TimeUnit.SECONDS))
+        val cancelling = thread { recording.cancel() }
+        awaitState(cancelling, Thread.State.TIMED_WAITING)
+        built.countDown()
+        cancelling.join(5_000)
+        assertFalse(cancelling.isAlive)
+        assertEquals(0, second.startCount.get())
+        assertEquals(1, first.releaseCount.get())
+        assertEquals(1, second.releaseCount.get())
+    }
+
+    @Test
     fun aCancelDuringAStopCleansUpOnceAndWaitsForTheMicrophone() {
         val store = store()
         val microphone = FakeAudioRecord(stopBlocks = true)
@@ -177,9 +366,11 @@ class AndroidAudioRecorderTest {
 
 /** The microphone, with reads that return [bytesRead] and a stop that can be held. */
 private class FakeAudioRecord(
-    private val stopBlocks: Boolean,
+    private val stopBlocks: Boolean = false,
     private val readBlocks: Boolean = false,
-    private val bytesRead: Int = 0,
+    var bytesRead: Int = 0,
+    var sample: Byte = 0,
+    private val stateAfterStart: Int = AudioRecord.RECORDSTATE_RECORDING,
 ) : AudioRecord(
     MediaRecorder.AudioSource.MIC,
     16_000,
@@ -192,14 +383,22 @@ private class FakeAudioRecord(
     val readEntered = CountDownLatch(1)
     val unblockRead = CountDownLatch(1)
     val releaseCount = AtomicInteger()
+    val startCount = AtomicInteger()
     @Volatile
     var reader: Thread? = null
+
+    override fun startRecording() {
+        startCount.incrementAndGet()
+    }
+
+    override fun getRecordingState() = stateAfterStart
 
     override fun read(audioData: ByteArray, offsetInBytes: Int, sizeInBytes: Int, readMode: Int): Int {
         reader = Thread.currentThread()
         readEntered.countDown()
         if (readBlocks) unblockRead.await(5, TimeUnit.SECONDS)
         Thread.sleep(5)
+        audioData[offsetInBytes] = sample
         return bytesRead
     }
 

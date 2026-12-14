@@ -76,7 +76,11 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
             inputConnection = { inputConnectionEditor() },
         )
         val recordingStore = OpenWhisperApplication.recordings(this)
-        val microphone = AndroidAudioRecorder(this, recordingStore) { level ->
+        val microphone = AndroidAudioRecorder(this, recordingStore, onNotice = { message ->
+            if (coordinator.currentState is DictationState.Listening) {
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+        }) { level ->
             // Deliver live mic levels to the overlay's equalizer on the UI thread.
             handler.post { if (::overlay.isInitialized) overlay.onAmplitude(level) }
         }
