@@ -1,5 +1,8 @@
 //! Dictation sessions: each dictation starts one with the settings saved at
-//! that moment, and it ends with one `final` or `error` event.
+//! that moment, and it ends with one `final` or `error` event. A `final`
+//! event's transcript is saved with its recording before the event is sent,
+//! so a page reloaded meanwhile cannot lose it; `saved` says whether that
+//! worked.
 //!
 //! A Standard session is transcribed from the saved recording on disk when
 //! the user stops (src/transcriber.rs). A Live session opens a Realtime
@@ -16,6 +19,8 @@
 //! Stopping a session cancels its token: whatever request it is waiting for
 //! is dropped at once and it sends no more events. Reloading the window stops
 //! the old page's sessions the same way, unless they are already finishing.
+//! A session ends once: a stop after its `final` or `error` event fails, and
+//! a session stopped first saves and sends no result.
 
 use crate::audio_rules::{
     echoes_prompt, made_of_glossary_entries, no_speech_reason, no_speech_reason_from_counters,
@@ -269,17 +274,55 @@ impl Sessions {
         )
     }
 
-    /// Sends one session update to the window at once. A final or error
-    /// event ends the session, so it is forgotten here and its transcript
-    /// does not stay in memory. A stopped session sends nothing.
+    /// Sends one session update to the window at once.
+    fn send(&self, session: &Session, event: Value) {
+        (self.emit)(json!({ "session_id": session.id, "event": event }));
+    }
+
+    /// Sends an update that does not end the session, unless it stopped.
     fn emit(&self, session: &Session, event: Value) {
-        if session.cancel.is_cancelled() {
+        if !session.cancel.is_cancelled() {
+            self.send(session, event);
+        }
+    }
+
+    /// Ends the session for its last event, unless a stop or a reload ended
+    /// it first: forgetting it decides which, so only one of them wins. Its
+    /// transcript then does not stay in memory either.
+    fn claim(&self, session: &Session) -> bool {
+        !session.cancel.is_cancelled() && lock(&self.sessions).remove(&session.id).is_some()
+    }
+
+    /// Ends the session with an error.
+    fn fail(&self, session: &Session, text: &str) {
+        if self.claim(session) {
+            self.send(session, json!({ "type": "error", "text": text }));
+        }
+    }
+
+    /// Saves the transcript with its recording, then sends it.
+    fn complete(
+        &self,
+        session: &Session,
+        text: String,
+        save: impl FnOnce(&str) -> Result<(), String>,
+    ) {
+        if !self.claim(session) {
             return;
         }
-        if is_last_event(&event) {
-            lock(&self.sessions).remove(&session.id);
-        }
-        (self.emit)(json!({ "session_id": session.id, "event": event }));
+        let saved = save(text.trim())
+            .inspect_err(|error| {
+                log_line!(
+                    "transcriber",
+                    "finalize session_id={:?} transcript save failed={error}",
+                    session.id
+                )
+            })
+            .is_ok();
+        self.send(
+            session,
+            json!({ "type": "final", "text": text, "saved": saved }),
+        );
     }
 
     /// Live text goes to the window as it arrives, until the session stops.
@@ -412,7 +455,7 @@ impl Sessions {
     }
 
     /// Stops a session at once: a running transcription is dropped and
-    /// sends nothing more.
+    /// sends nothing more. Fails once the session has ended.
     pub fn stop(&self, session_id: &str) -> Result<(), String> {
         let session = lock(&self.sessions)
             .remove(session_id)
@@ -457,11 +500,13 @@ impl Sessions {
     /// status saved after stopping is never overwritten. A Standard session
     /// needs the recording, and is kept when it cannot be had. A Live session
     /// without it has only its Live text. `prepare` also closes the
-    /// recording, which ends the audio a Live session streams.
+    /// recording, which ends the audio a Live session streams. `save` stores
+    /// the transcript with the recording before the `final` event is sent.
     pub async fn finalize(
         &self,
         session_id: &str,
         prepare: impl FnOnce() -> Result<SavedAudio, String>,
+        save: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<(), String> {
         let session = self.session(session_id)?;
         let audio = {
@@ -492,7 +537,8 @@ impl Sessions {
             audio
         };
         // Its final or error event has forgotten the session, or a stop has.
-        let finished = until_cancelled(&session.cancel, self.run_finalize(&session, audio)).await;
+        let finished =
+            until_cancelled(&session.cancel, self.run_finalize(&session, audio, save)).await;
         if finished.is_none() {
             Self::log_cancelled(&session);
         }
@@ -507,7 +553,12 @@ impl Sessions {
         );
     }
 
-    async fn run_finalize(&self, session: &Session, audio: FinalizeAudio) {
+    async fn run_finalize(
+        &self,
+        session: &Session,
+        audio: FinalizeAudio,
+        save: impl FnOnce(&str) -> Result<(), String>,
+    ) {
         let mut text = match self.transcribe(session, audio).await {
             Ok(text) => text,
             Err(NoTranscript::NoAudio(reason)) => {
@@ -516,14 +567,14 @@ impl Sessions {
             Err(NoTranscript::Failed(error)) => {
                 let message = without_prompt(&error, &session.prompt);
                 let message = message.trim();
-                self.emit(
+                return self.fail(
                     session,
-                    json!({
-                        "type": "error",
-                        "text": if message.is_empty() { "Transcription failed" } else { message },
-                    }),
+                    if message.is_empty() {
+                        "Transcription failed"
+                    } else {
+                        message
+                    },
                 );
-                return;
             }
         };
 
@@ -595,7 +646,7 @@ impl Sessions {
             );
         }
 
-        self.emit(session, json!({ "type": "final", "text": text }));
+        self.complete(session, text, save);
     }
 
     /// The session's text: the Live text, or the saved recording's when it
@@ -690,16 +741,8 @@ impl Sessions {
             "finalize session_id={:?} no_audio={reason}",
             session.id
         );
-        self.emit(
-            session,
-            json!({ "type": "error", "text": rules().no_audio_message }),
-        );
+        self.fail(session, &rules().no_audio_message);
     }
-}
-
-/// A final or error event is a session's last.
-fn is_last_event(event: &Value) -> bool {
-    matches!(event["type"].as_str(), Some("final" | "error"))
 }
 
 /// Runs `work` until it finishes (Some) or the session stops (None).
@@ -739,6 +782,8 @@ mod tests {
     struct Harness {
         sessions: Arc<Sessions>,
         events: Arc<Mutex<Vec<Value>>>,
+        /// The transcripts saved with their recordings, in order.
+        saved: Arc<Mutex<Vec<String>>>,
         dir: PathBuf,
     }
 
@@ -762,6 +807,7 @@ mod tests {
         Harness {
             sessions: Arc::new(sessions),
             events,
+            saved: Arc::default(),
             dir,
         }
     }
@@ -777,10 +823,19 @@ mod tests {
                     (
                         event["event"]["type"].as_str().unwrap().to_string(),
                         event["event"]["text"].as_str().unwrap_or("").to_string(),
-                        is_last_event(&event["event"]),
+                        matches!(event["event"]["type"].as_str(), Some("final" | "error")),
                     )
                 })
                 .collect()
+        }
+
+        /// Saves a finished transcript in `saved`.
+        fn save(&self) -> impl FnOnce(&str) -> Result<(), String> + Send + 'static {
+            let saved = self.saved.clone();
+            move |transcript| {
+                saved.lock().unwrap().push(transcript.to_string());
+                Ok(())
+            }
         }
 
         fn last(&self) -> (String, String, bool) {
@@ -838,7 +893,7 @@ mod tests {
 
         async fn finalize_saved(&self, session_id: &str, path: PathBuf) {
             self.sessions
-                .finalize(session_id, || Ok(saved_wav(path)))
+                .finalize(session_id, || Ok(saved_wav(path)), self.save())
                 .await
                 .unwrap()
         }
@@ -964,6 +1019,12 @@ mod tests {
                 true
             )]
         );
+        // Saved with its recording before it was sent.
+        assert_eq!(
+            *h.saved.lock().unwrap(),
+            ["My bank PIN is 4471. Please remind me at noon."]
+        );
+        assert_eq!(h.events.lock().unwrap()[0]["event"]["saved"], true);
         let received = server.received();
         assert_eq!(received[0].field("prompt").as_deref(), Some(PROMPT));
         assert_eq!(received[0].authorization, "Bearer sk-test");
@@ -1165,17 +1226,15 @@ mod tests {
         }
         drop(file);
 
-        h.sessions
-            .finalize(&id, || {
-                Ok(SavedAudio {
-                    audio_path: path,
-                    mime_type: "audio/wav".into(),
-                    microphone: false,
-                    parts_path: Some(h.dir.join("parts.json")),
-                })
+        let prepare = || {
+            Ok(SavedAudio {
+                audio_path: path,
+                mime_type: "audio/wav".into(),
+                microphone: false,
+                parts_path: Some(h.dir.join("parts.json")),
             })
-            .await
-            .unwrap();
+        };
+        h.sessions.finalize(&id, prepare, h.save()).await.unwrap();
 
         assert_eq!(h.events(), [("final".into(), "One. Two.".into(), true)]);
         assert!(h.dir.join("parts.json").exists());
@@ -1189,9 +1248,10 @@ mod tests {
         let path = h.wav(1.0, 6_000);
         let sessions = h.sessions.clone();
         let finalize_id = id.clone();
+        let save = h.save();
         let running = tokio::spawn(async move {
             sessions
-                .finalize(&finalize_id, || Ok(saved_wav(path)))
+                .finalize(&finalize_id, || Ok(saved_wav(path)), save)
                 .await
         });
         wait_for_requests(&server, 1).await;
@@ -1220,21 +1280,22 @@ mod tests {
         let path = h.wav(1.0, 6_000);
         let sessions = h.sessions.clone();
         let finalize_id = id.clone();
+        let save = h.save();
         let running = tokio::spawn(async move {
             sessions
-                .finalize(&finalize_id, || Ok(saved_wav(path)))
+                .finalize(&finalize_id, || Ok(saved_wav(path)), save)
                 .await
         });
         wait_for_requests(&server, 1).await;
         let touched = || panic!("the recording was touched");
 
         assert_eq!(
-            h.sessions.finalize(&id, touched).await.unwrap_err(),
+            h.sessions.finalize(&id, touched, h.save()).await.unwrap_err(),
             "bad_request: Session is already finalizing"
         );
         h.sessions.stop(&id).unwrap();
         assert_eq!(
-            h.sessions.finalize(&id, touched).await.unwrap_err(),
+            h.sessions.finalize(&id, touched, h.save()).await.unwrap_err(),
             "bad_request: Unknown session_id"
         );
         running.await.unwrap().unwrap();
@@ -1281,21 +1342,27 @@ mod tests {
         let mut stopping = None;
 
         h.sessions
-            .finalize(&id, || {
-                stopping = Some(std::thread::spawn(move || {
-                    sessions.stop(&stop_id).unwrap();
-                    *lock(&cancelled) = "cancelled";
-                }));
-                // The stop cancels at once, so nothing is sent once this
-                // preparation ends.
-                let started = Instant::now();
-                while !session.cancel.is_cancelled() && started.elapsed() < Duration::from_secs(2) {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                assert!(session.cancel.is_cancelled());
-                *lock(&status) = "transcribing";
-                Ok(saved_wav(path))
-            })
+            .finalize(
+                &id,
+                || {
+                    stopping = Some(std::thread::spawn(move || {
+                        sessions.stop(&stop_id).unwrap();
+                        *lock(&cancelled) = "cancelled";
+                    }));
+                    // The stop cancels at once, so nothing is sent once this
+                    // preparation ends.
+                    let started = Instant::now();
+                    while !session.cancel.is_cancelled()
+                        && started.elapsed() < Duration::from_secs(2)
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    assert!(session.cancel.is_cancelled());
+                    *lock(&status) = "transcribing";
+                    Ok(saved_wav(path))
+                },
+                h.save(),
+            )
             .await
             .unwrap();
 
@@ -1312,7 +1379,7 @@ mod tests {
         let h = harness("http://127.0.0.1:9/v1");
         let id = h.start("gpt-transcribe", true, "").await;
 
-        let refused = h.sessions.finalize(&id, || Err("unreadable".into())).await;
+        let refused = h.sessions.finalize(&id, || Err("unreadable".into()), h.save()).await;
 
         assert_eq!(refused.unwrap_err(), "unreadable");
         assert!(h.events().is_empty());
@@ -1341,7 +1408,7 @@ mod tests {
             }
 
             h.sessions
-                .finalize(&id, || Err("unreadable".into()))
+                .finalize(&id, || Err("unreadable".into()), h.save())
                 .await
                 .unwrap();
 
@@ -1361,9 +1428,10 @@ mod tests {
         let path = h.wav(1.0, 6_000);
         let sessions = h.sessions.clone();
         let finalize_id = id.clone();
+        let save = h.save();
         let running = tokio::spawn(async move {
             sessions
-                .finalize(&finalize_id, || Ok(saved_wav(path)))
+                .finalize(&finalize_id, || Ok(saved_wav(path)), save)
                 .await
         });
         wait_for_requests(&server, 2).await;
@@ -1372,6 +1440,50 @@ mod tests {
 
         running.await.unwrap().unwrap();
         assert!(h.events().is_empty());
+        assert!(h.saved.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_reload_while_a_session_finishes_still_saves_and_sends_its_transcript() {
+        let server = TestServer::start(vec![
+            Reply::transcript(DICTATED).after(Duration::from_millis(300))
+        ])
+        .await;
+        let h = harness(&server.base_url);
+        let id = h.start("gpt-transcribe", false, "").await;
+        let path = h.wav(1.0, 6_000);
+        let sessions = h.sessions.clone();
+        let finalize_id = id.clone();
+        let save = h.save();
+        let running = tokio::spawn(async move {
+            sessions
+                .finalize(&finalize_id, || Ok(saved_wav(path)), save)
+                .await
+        });
+        wait_for_requests(&server, 1).await;
+
+        h.sessions.page_loads.fetch_add(1, Ordering::SeqCst);
+        h.sessions.stop_left_open(1);
+        running.await.unwrap().unwrap();
+
+        assert_eq!(*h.saved.lock().unwrap(), [DICTATED]);
+        assert_eq!(h.events(), [("final".into(), DICTATED.into(), true)]);
+    }
+
+    #[tokio::test]
+    async fn a_transcript_that_could_not_be_saved_is_still_sent() {
+        let server = TestServer::start(vec![Reply::transcript(DICTATED)]).await;
+        let h = harness(&server.base_url);
+        let id = h.start("gpt-transcribe", false, "").await;
+        let path = h.wav(1.0, 6_000);
+
+        h.sessions
+            .finalize(&id, || Ok(saved_wav(path)), |_| Err("Disk full".into()))
+            .await
+            .unwrap();
+
+        let event = &h.events.lock().unwrap()[0]["event"];
+        assert_eq!((&event["text"], &event["saved"]), (&json!(DICTATED), &json!(false)));
     }
 
     #[tokio::test]
@@ -1394,7 +1506,7 @@ mod tests {
             "bad_request: Unknown session_id"
         );
         assert_eq!(
-            h.sessions.finalize(&id, || unreachable!()).await.unwrap_err(),
+            h.sessions.finalize(&id, || unreachable!(), h.save()).await.unwrap_err(),
             "bad_request: Unknown session_id"
         );
     }
@@ -1517,7 +1629,7 @@ mod tests {
             begin_transcription(&recordings, &h.dir, &recording).unwrap();
             Ok(saved_wav(h.dir.join(&recording).join("audio.wav")))
         };
-        h.sessions.finalize(&id, prepare).await.unwrap();
+        h.sessions.finalize(&id, prepare, h.save()).await.unwrap();
 
         assert_eq!(h.events(), [("final".into(), "Hello world.".into(), true)]);
         let wav = std::fs::read(h.dir.join(&recording).join("audio.wav")).unwrap();
@@ -1684,9 +1796,10 @@ mod tests {
         let path = h.wav(1.0, 6_000);
         let sessions = h.sessions.clone();
         let finalize_id = id.clone();
+        let save = h.save();
         let running = tokio::spawn(async move {
             sessions
-                .finalize(&finalize_id, || Ok(saved_wav(path)))
+                .finalize(&finalize_id, || Ok(saved_wav(path)), save)
                 .await
         });
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -1874,7 +1987,7 @@ mod tests {
         drop(audio);
 
         h.sessions
-            .finalize(&id, || Err("unreadable".into()))
+            .finalize(&id, || Err("unreadable".into()), h.save())
             .await
             .unwrap();
 
@@ -1897,9 +2010,10 @@ mod tests {
         let path = h.wav(1.0, 6_000);
         let sessions = h.sessions.clone();
         let finalize_id = id.clone();
+        let save = h.save();
         let running = tokio::spawn(async move {
             sessions
-                .finalize(&finalize_id, || Ok(saved_wav(path)))
+                .finalize(&finalize_id, || Ok(saved_wav(path)), save)
                 .await
         });
         wait_for_requests(&server, 1).await;

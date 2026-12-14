@@ -1053,24 +1053,23 @@ describe("dictation controller", () => {
     expect(dictation.state).toBe("idle");
   });
 
-  it("pastes a dictation's final transcript through insert_final_text", async () => {
-    const { app, dictation } = setup();
+  it("pastes a dictation's final transcript, which the app saved, through insert_final_text", async () => {
+    const { app, dictation, changes } = setup();
     await startRecording(dictation);
     await dictation.toggleRecording();
 
-    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello world" }));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello world", saved: true }));
 
     expect(app.named("insert_final_text").map((call) => call.args)).toEqual([
       { text: "Hello world" },
     ]);
     expect(app.commands()).not.toContain("copy_to_clipboard");
-    expect(app.named("recording_finish").map((call) => call.args)).toEqual([
-      { recordingId: "rec-1", status: "complete", transcript: "Hello world", error: "" },
-    ]);
+    expect(app.commands()).not.toContain("recording_finish");
+    expect(changes.recordings).toBe(1);
     expect(dictation.state).toBe("idle");
   });
 
-  it("shows the final text, saves it trimmed before pasting it, then clears the pill", async () => {
+  it("shows the final text, pastes it trimmed, then clears the pill", async () => {
     const { app, dictation, pill } = setup();
     await startRecording(dictation);
     await dictation.toggleRecording();
@@ -1078,11 +1077,6 @@ describe("dictation controller", () => {
     await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: " Hello world " }));
 
     expect(pill.shown).toEqual([{ text: " Hello world ", final: true }]);
-    expect(app.commands().filter((command) => command === "recording_finish" || command === "insert_final_text"))
-      .toEqual(["recording_finish", "insert_final_text"]);
-    expect(app.named("recording_finish").map((call) => call.args)).toEqual([
-      { recordingId: "rec-1", status: "complete", transcript: "Hello world", error: "" },
-    ]);
     expect(app.named("insert_final_text").map((call) => call.args)).toEqual([{ text: "Hello world" }]);
     expect(pill.cleared).toBe(1);
     expect(dictation.state).toBe("idle");
@@ -1094,11 +1088,9 @@ describe("dictation controller", () => {
     await startRecording(dictation);
     await dictation.toggleRecording();
 
-    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello world" }));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello world", saved: true }));
 
-    expect(app.named("recording_finish").map((call) => call.args)).toEqual([
-      { recordingId: "rec-1", status: "complete", transcript: "Hello world", error: "" },
-    ]);
+    expect(app.commands()).not.toContain("recording_finish");
     expect(toasts).toEqual(["Transcript saved; could not paste it. Copy it from the menu"]);
     expect(failures).toEqual([]);
     expect(dictation.state).toBe("idle");
@@ -1133,14 +1125,10 @@ describe("dictation controller", () => {
       expect(app.named("worker_finalize_session_audio").at(-1)?.args).toEqual({ recordingId: "rec-1", sessionId: "s-2" });
       await dictation.receiveSessionEvent({
         session_id: "s-2",
-        event: { type: "final", text: "Found it" },
+        event: { type: "final", text: "Found it", saved: true },
       });
-      expect(app.named("recording_finish").at(-1)?.args).toEqual({
-        recordingId: "rec-1",
-        status: "complete",
-        transcript: "Found it",
-        error: "",
-      });
+      // Only the failure; the app saved the transcript.
+      expect(app.named("recording_finish")).toHaveLength(1);
       expect(app.named("copy_to_clipboard").map((call) => call.args)).toEqual([{ text: "Found it" }]);
       expect(app.commands()).not.toContain("insert_final_text");
       expect(dictation.state).toBe("idle");
@@ -1247,10 +1235,9 @@ describe("dictation controller", () => {
       await settle();
 
       const delivered = () => {
-        expect(app.named("recording_finish").map((call) => call.args)).toContainEqual(
-          { recordingId: "rec-2", status: "complete", transcript: "New words", error: "" },
-        );
-        expect(app.named("recording_finish")).toHaveLength(2);
+        // The app saved the new words; the page wrote only the first dictation's end.
+        expect(app.named("recording_finish").map((call) => (call.args as { recordingId: string }).recordingId))
+          .toEqual(["rec-1"]);
         expect(app.named("insert_final_text").map((call) => call.args)).toEqual([{ text: "New words" }]);
         expect(pill.shown).toEqual([{ text: "New words", final: true }]);
         expect(dictation.state).toBe("idle");
@@ -2511,14 +2498,10 @@ describe("dictation controller", () => {
     expect(toasts).toEqual([]);
     app.release("worker_finalize_session_audio");
     await retry;
-    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "hello" }));
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "hello", saved: true }));
     await settle();
-    expect(app.named("recording_finish").map((call) => call.args)).toContainEqual({
-      recordingId: "rec-9",
-      status: "complete",
-      transcript: "hello",
-      error: "",
-    });
+    expect(app.named("copy_to_clipboard").map((call) => call.args)).toEqual([{ text: "hello" }]);
+    expect(dictation.state).toBe("idle");
   });
 
   it("starts one transcription when a saved recording's retry is clicked twice", async () => {
@@ -2640,30 +2623,34 @@ describe("dictation controller", () => {
     expect(ran).toBe(true);
   });
 
-  it("runs an idle task only once a transcript save a cancel left running is written", async () => {
+  it("marks a cancelled recording whose session already ended only once the app saved its transcript, and runs an idle task after", async () => {
     // F1 (2026-12-02): the Windows installer closes the app, and a transcript
     // not yet written is missing from the recordings list.
     const { app, dictation } = setup();
     await startRecording(dictation);
-    await dictation.toggleRecording();
-    app.hold("recording_finish");
-    const delivering = dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello" }));
+    app.hold("worker_finalize_session_audio");
+    void dictation.toggleRecording();
     await settle();
-    await dictation.cancelTranscription();
-    expect(dictation.state).toBe("idle");
-
+    // The session sent its result first, so the stop fails.
+    app.fail("worker_stop_session", new Error("bad_request: Unknown session_id"));
+    const cancelling = dictation.cancelTranscription();
     let ran = false;
     const task = dictation.runOnceIdle(async () => {
       ran = true;
     });
     await settle();
-    expect(ran).toBe(false);
+    expect([dictation.state, ran, app.commands()]).toEqual([
+      "transcribing",
+      false,
+      expect.not.arrayContaining(["recording_finish"]),
+    ]);
 
-    app.release("recording_finish");
-    await Promise.all([delivering, task]);
+    app.release("worker_finalize_session_audio");
+    await Promise.all([cancelling, task]);
     expect(ran).toBe(true);
+    // The app keeps the saved transcript; this only marks an unsaved one cancelled.
     expect(app.named("recording_finish").map((call) => call.args)).toEqual([
-      { recordingId: "rec-1", status: "complete", transcript: "Hello", error: "" },
+      { recordingId: "rec-1", status: "cancelled", transcript: "", error: "Cancelled by user" },
     ]);
   });
 

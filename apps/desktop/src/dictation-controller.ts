@@ -4,7 +4,9 @@ import { isLiveTranscription, type TranscriptionModel } from "./models";
 import { AudioUploadQueue, sendAudioChunk, type Invoke } from "./recording-pipeline";
 import { deliverFinalTranscript, type TargetWrite } from "./target-write";
 
-export type TranscriptEvent = { type: "partial" | "final" | "warning" | "error"; text: string };
+// A final event's transcript is saved with its recording before it is sent;
+// `saved` is false when that failed.
+export type TranscriptEvent = { type: "partial" | "final" | "warning" | "error"; text: string; saved?: boolean };
 // One update the app pushes for a session; a final or error event is its last.
 export type WorkerSessionEvent = { session_id: string; event: TranscriptEvent };
 // "starting" shows the listening pill the moment the shortcut is pressed,
@@ -111,6 +113,9 @@ export function createDictationController(deps: DictationDeps) {
   let operationId = 0;
   // Settles once the current session's events so far are handled.
   let sessionEventTail: Promise<void> = Promise.resolve();
+  // Settles once the latest worker_finalize_session_audio has answered, which
+  // is after its session saved and sent its transcript. It never rejects.
+  let sessionFinalizing: Promise<void> = Promise.resolve();
   let liveTranscript = "";
   let streamTextToTarget = false;
   let targetWriteQueue: Promise<void> = Promise.resolve();
@@ -121,8 +126,9 @@ export function createDictationController(deps: DictationDeps) {
   // Settles once every capture's backup file has opened (a cancelled one's
   // audio saved) and every recording_finish called so far has answered. A
   // cancel can return the pill to idle while a backup still opens or a
-  // transcript is still being saved, and runOnceIdle's task (the update
-  // installing) must not close the app first.
+  // recording is still being saved, and runOnceIdle's task (the update
+  // installing) must not close the app first. A transcript the app saves
+  // itself is saved before its session ends: the cancel waits for it.
   let recordingsSaving: Promise<unknown> = Promise.resolve();
   let shouldPasteFinalTranscript = true;
   let pressToTalkHeld = false;
@@ -204,11 +210,18 @@ export function createDictationController(deps: DictationDeps) {
     };
   }
 
-  /** Stops a session; a failure (the session may already be gone) is only logged. */
-  async function stopSession(sessionId: string) {
-    await invoke("worker_stop_session", { sessionId }).catch((error) => {
-      log(`stop session failed=${errorMessage(error)}`);
-    });
+  /**
+   * Stops a session; false, after logging why, when it could not, such as
+   * when it already ended with its result.
+   */
+  async function stopSession(sessionId: string): Promise<boolean> {
+    return invoke("worker_stop_session", { sessionId }).then(
+      () => true,
+      (error) => {
+        log(`stop session failed=${errorMessage(error)}`);
+        return false;
+      },
+    );
   }
 
   // Keeps a Live session that is still opening from streaming the audio of a
@@ -505,10 +518,15 @@ export function createDictationController(deps: DictationDeps) {
       if (!owned()) return;
       // The app fails this when the backup could not all be written, and
       // transcribes the backup with Standard when the Live text cannot be had.
-      await invoke("worker_finalize_session_audio", {
+      const finalizing = invoke("worker_finalize_session_audio", {
         sessionId,
         recordingId: currentRecordingId,
       });
+      sessionFinalizing = finalizing.then(
+        () => undefined,
+        () => undefined,
+      );
+      await finalizing;
       log(`finalized session=${sessionId}`);
     } catch (err) {
       log(`finalize error=${errorMessage(err)}`);
@@ -551,9 +569,11 @@ export function createDictationController(deps: DictationDeps) {
     audio.markCancelled();
     const sessionId = currentSessionId;
     // The session stops being this recording's at once, so a result that
-    // arrives while it stops is not pasted or copied.
+    // arrives while it stops is not pasted or copied. One that already ended
+    // may still be saving its transcript, which the app then keeps: the
+    // recording is marked cancelled only after.
     currentSessionId = null;
-    if (sessionId) await stopSession(sessionId);
+    if (sessionId && !(await stopSession(sessionId))) await sessionFinalizing;
     await audio.stopAtCancel;
     // Capture has stopped; let its last pieces reach the backup before closing
     // it. A failed write still lets the cancel finish.
@@ -727,7 +747,7 @@ export function createDictationController(deps: DictationDeps) {
     try {
       if (event.type === "final") {
         deps.showTranscript(event.text, true);
-        await completeSession(sessionId, event.text.trim());
+        await completeSession(sessionId, event.text.trim(), event.saved === true);
       } else if (event.type === "error") {
         await failAndReset(event.text, owned);
       } else if (event.type === "warning") {
@@ -768,7 +788,7 @@ export function createDictationController(deps: DictationDeps) {
     });
   }
 
-  async function completeSession(sessionId: string, transcript: string) {
+  async function completeSession(sessionId: string, transcript: string, saved: boolean) {
     // A cancel (or a new recording) while this waits takes the session over;
     // then nothing more is written, recorded or cleaned up here.
     const owned = () => currentSessionId === sessionId;
@@ -776,14 +796,16 @@ export function createDictationController(deps: DictationDeps) {
     // U+FEFF) can still trim to nothing here; it ends the same way, so the
     // recording is marked failed and Transcribe can retry it.
     if (!transcript) return failAndReset(audioRules.no_audio_message, owned);
-    // Saved before it is copied or pasted, so a delivery error never turns a
-    // paid transcription into a failed recording.
+    // The app saved it with its recording before sending it, so a delivery
+    // error never turns a paid transcription into a failed recording.
+    currentRecordingId = null;
+    deps.recordingsChanged();
     await deliverFinalTranscript({
       invoke,
       transcript,
       paste: shouldPasteFinalTranscript,
       owned,
-      saveRecording: (saved) => finishCurrentRecording("complete", saved, ""),
+      saved,
       liveTypingDone: () => targetWriteQueue,
       notify: deps.showToast,
       log,

@@ -37,34 +37,25 @@ function delivery(options: {
   cancelWhileTyping?: boolean;
 }) {
   const commands: string[] = [];
-  // Every save and command in the order they ran.
-  const order: string[] = [];
-  const saved: { status: string; transcript: string }[] = [];
   const notices: string[] = [];
   let owner = "session-1";
   const steps: FinalTranscriptDelivery = {
     invoke: async (command) => {
       commands.push(command);
-      order.push(command);
       if (command === options.fail) throw new Error(`${command} failed`);
       return command === "insert_final_text" ? { outcome: "pasted" } : null;
     },
     transcript: "Hello world",
     paste: options.paste ?? true,
     owned: () => owner === "session-1",
-    saveRecording: async (transcript) => {
-      order.push("saveRecording");
-      if (options.saveFails) return false;
-      saved.push({ status: "complete", transcript });
-      return true;
-    },
+    saved: !options.saveFails,
     liveTypingDone: async () => {
       if (options.cancelWhileTyping) owner = "cancelled";
     },
     notify: (message) => notices.push(message),
     log: () => {},
   };
-  return { steps, commands, order, saved, notices };
+  return { steps, commands, notices };
 }
 
 // No step may ask the worker or the service for a new transcription.
@@ -74,26 +65,23 @@ function expectNoNewTranscription(commands: string[]) {
 }
 
 describe("delivering the final transcript", () => {
-  it("saves the transcript before pasting it", async () => {
+  it("pastes the transcript", async () => {
     const run = delivery({});
     await deliverFinalTranscript(run.steps);
-    expect(run.saved).toEqual([{ status: "complete", transcript: "Hello world" }]);
-    expect(run.order).toEqual(["saveRecording", "insert_final_text"]);
+    expect(run.commands).toEqual(["insert_final_text"]);
     expect(run.notices).toEqual([]);
   });
 
-  it("saves the transcript before copying it", async () => {
+  it("copies the transcript", async () => {
     const run = delivery({ paste: false });
     await deliverFinalTranscript(run.steps);
-    expect(run.saved).toEqual([{ status: "complete", transcript: "Hello world" }]);
-    expect(run.order).toEqual(["saveRecording", "copy_to_clipboard"]);
+    expect(run.commands).toEqual(["copy_to_clipboard"]);
     expect(run.notices).toEqual(["Transcript copied to clipboard"]);
   });
 
   it("keeps the transcript when the clipboard copy fails", async () => {
     const run = delivery({ paste: false, fail: "copy_to_clipboard" });
     await expect(deliverFinalTranscript(run.steps)).resolves.toBeUndefined();
-    expect(run.saved).toEqual([{ status: "complete", transcript: "Hello world" }]);
     expect(run.notices).toEqual(["Transcript saved; could not copy it. Copy it from the menu"]);
     expectNoNewTranscription(run.commands);
   });
@@ -101,7 +89,6 @@ describe("delivering the final transcript", () => {
   it("keeps the transcript when pasting into the field fails", async () => {
     const run = delivery({ fail: "insert_final_text" });
     await expect(deliverFinalTranscript(run.steps)).resolves.toBeUndefined();
-    expect(run.saved).toEqual([{ status: "complete", transcript: "Hello world" }]);
     expect(run.notices).toEqual(["Transcript saved; could not paste it. Copy it from the menu"]);
     expectNoNewTranscription(run.commands);
   });
@@ -109,15 +96,13 @@ describe("delivering the final transcript", () => {
   it("never says the transcript was saved when saving it and pasting it both fail", async () => {
     const run = delivery({ fail: "insert_final_text", saveFails: true });
     await expect(deliverFinalTranscript(run.steps)).resolves.toBeUndefined();
-    expect(run.saved).toEqual([]);
     expect(run.notices).toEqual(["Transcript not saved; could not paste it. Transcribe it again from the menu"]);
     expectNoNewTranscription(run.commands);
   });
 
-  it("keeps the saved transcript but does not paste after a cancel during live typing", async () => {
+  it("does not paste after a cancel during live typing", async () => {
     const run = delivery({ cancelWhileTyping: true });
     await deliverFinalTranscript(run.steps);
-    expect(run.saved).toEqual([{ status: "complete", transcript: "Hello world" }]);
     expect(run.commands).toEqual([]);
     expect(run.notices).toEqual([]);
   });

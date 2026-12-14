@@ -217,7 +217,8 @@ pub fn list_menu_recordings(root: &std::path::Path) -> Result<Vec<RecordingMetad
 
 /// Saves a recording's status, transcript and error, and returns its details.
 /// A recording still being written is closed first, and its final size is
-/// saved with them in one save.
+/// saved with them in one save. A cancel never replaces a saved transcript:
+/// its session can save one just as the user cancels it.
 fn save_status(
     recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
     root: &std::path::Path,
@@ -230,6 +231,9 @@ fn save_status(
         Some(metadata) => metadata,
         None => read_recording_metadata(root, id)?,
     };
+    if status == "cancelled" && metadata.status == "complete" {
+        return Ok(metadata);
+    }
     metadata.status = status;
     metadata.transcript = transcript;
     metadata.error = error;
@@ -865,6 +869,9 @@ mod tests {
 
             let wav = fs::read(root.join(id).join("audio.wav")).unwrap();
             assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 4, "{label}");
+            // A cancel just after keeps the transcript.
+            finish_recording(recordings, &root, id, "cancelled".into(), "".into(), "x".into())
+                .unwrap();
             let finished = read_recording_metadata(&root, id).unwrap();
             assert_eq!(finished.bytes, 48, "{label}");
             assert_eq!(finished.status, "complete", "{label}");

@@ -48,8 +48,8 @@ export type FinalTranscriptDelivery = {
   paste: boolean;
   /** False once a cancel or a new recording takes the session over. */
   owned: () => boolean;
-  /** Saves the transcript with the recording, so the history card keeps it; false when it could not. */
-  saveRecording: (transcript: string) => Promise<boolean>;
+  /** True when the app saved the transcript with its recording, so the history card keeps it. */
+  saved: boolean;
   /** Resolves once live typing into the field has finished. */
   liveTypingDone: () => Promise<unknown>;
   notify: (message: string, durationMs: number) => void;
@@ -57,15 +57,14 @@ export type FinalTranscriptDelivery = {
 };
 
 /**
- * Saves a finished transcript first, then copies or pastes it. A transcript
- * the service returned is never thrown away because a later step failed: the
- * user is told it could not be pasted and can copy it from the history card,
- * without paying to transcribe the recording again.
+ * Copies or pastes a finished transcript the app has already tried to save.
+ * A transcript the service returned is never thrown away because a later step
+ * failed: the user is told it could not be pasted and can copy it from the
+ * history card, without paying to transcribe the recording again.
  */
 export async function deliverFinalTranscript(steps: FinalTranscriptDelivery): Promise<void> {
-  const { invoke, transcript, owned, notify, log } = steps;
+  const { invoke, transcript, owned, saved, notify, log } = steps;
   if (!owned()) return;
-  const saved = await steps.saveRecording(transcript);
   await steps.liveTypingDone();
   if (!owned()) return;
   try {

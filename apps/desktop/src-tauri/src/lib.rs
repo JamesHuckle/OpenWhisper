@@ -330,9 +330,10 @@ async fn worker_stop_session(
     transcription(&state)?.stop(&session_id)
 }
 
-/// Finishes a session; the result arrives as its final or error event. A
-/// Standard session transcribes its saved recording. A Live one does so only
-/// when the Live text cannot be had.
+/// Finishes a session; the result arrives as its final or error event, and a
+/// final transcript is saved with the recording first. A Standard session
+/// transcribes its saved recording. A Live one does so only when the Live
+/// text cannot be had.
 #[tauri::command]
 async fn worker_finalize_session_audio(
     app_handle: AppHandle,
@@ -348,8 +349,24 @@ async fn worker_finalize_session_audio(
         .await
         .map_err(|e| e.to_string())??;
     let sessions = transcription(&state)?;
+    let save = |transcript: &str| {
+        let root = recordings_root(&app_handle)?;
+        finish_recording(
+            &state.recordings,
+            &root,
+            &recording_id,
+            "complete".into(),
+            transcript.into(),
+            String::new(),
+        )
+        .map_err(|e| e.to_string())
+    };
     sessions
-        .finalize(&session_id, || saved_recording(&state, &app_handle, &recording_id))
+        .finalize(
+            &session_id,
+            || saved_recording(&state, &app_handle, &recording_id),
+            save,
+        )
         .await
 }
 
