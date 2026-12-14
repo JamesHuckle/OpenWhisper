@@ -318,7 +318,9 @@ export function planRelease({ run, committed, head = "HEAD", onMain = true }) {
 
   // Include both sides of a move between apps.
   const changed = run("diff", "--no-renames", "--name-only", lastTag, commit).split("\n").filter(Boolean);
-  const { desktop, android } = releaseTargets(lastTag, changed);
+  // Both builders read a manually raised product version from tauri.conf.json.
+  const raised = compareVersions(parseVersion(committed), parseVersion(lastTag)) > 0;
+  const { desktop, android } = raised ? { desktop: true, android: true } : releaseTargets(lastTag, changed);
   const release = desktop || android;
   return {
     release,

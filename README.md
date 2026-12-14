@@ -41,7 +41,8 @@ A dispatch on another branch only runs tests.
    if the only changes are to the website, documentation, tests or examples.
 2. Test the batch before signing new builds. Desktop changes build Windows
    and Apple silicon macOS together. Android changes build the APK. Shared
-   protocol changes build both apps. Each app's build scripts count too.
+   protocol changes and explicit product version increases build both apps.
+   Each app's build scripts count too.
 3. For an unchanged app, verify and reuse its signed downloads and update
    feed from the previous release. It keeps its version and download URLs.
    The stable download links keep working without a new update prompt.

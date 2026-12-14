@@ -146,6 +146,11 @@ describe("release order", () => {
       const plan = planRelease({ run: history.run, committed: "0.2.27", head: history.next });
       assert.equal(plan.release, true);
       assert.equal(plan.version, "0.2.28");
+      assert.equal(plan.desktop, false);
+      assert.equal(plan.android, true);
+      const raised = planRelease({ run: history.run, committed: "0.3.0", head: history.next });
+      assert.equal(raised.version, "0.3.0");
+      assert.ok(raised.desktop && raised.android);
       const website = planRelease({ run: history.run, committed: "0.2.27", head: history.website });
       assert.equal(website.release, false);
       assert.match(website.message, /No app code changed/);
