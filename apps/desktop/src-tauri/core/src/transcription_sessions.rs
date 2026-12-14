@@ -14,7 +14,8 @@
 //! `{ session_id, event }`.
 //!
 //! Stopping a session cancels its token: whatever request it is waiting for
-//! is dropped at once and it sends no more events.
+//! is dropped at once and it sends no more events. Reloading the window stops
+//! the old page's sessions the same way, unless they are already finishing.
 
 use crate::audio_rules::{
     echoes_prompt, made_of_glossary_entries, no_speech_reason, no_speech_reason_from_counters,
@@ -35,6 +36,7 @@ use crate::transcriber::{
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -96,6 +98,8 @@ struct Session {
     /// Transcribes the saved recording.
     model: String,
     cancel: CancellationToken,
+    /// The window's page load that started it (see [`Sessions::stop_left_open`]).
+    page: u64,
     state: Mutex<SessionState>,
 }
 
@@ -183,6 +187,8 @@ pub struct Sessions {
     live_rotate_bytes: u64,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     emit: EventSink,
+    /// How many pages the window has started loading.
+    page_loads: Arc<AtomicU64>,
 }
 
 fn env_or(name: &str, fallback: &str) -> String {
@@ -213,17 +219,23 @@ fn without_prompt(message: &str, prompt: &str) -> String {
 }
 
 impl Sessions {
-    pub fn new(emit: EventSink) -> Result<Self, String> {
+    pub fn new(emit: EventSink, page_loads: Arc<AtomicU64>) -> Result<Self, String> {
         Ok(Self::with_base_url(
             crate::openai_api::new_http_client()?,
             DEFAULT_BASE_URL,
             emit,
+            page_loads,
         ))
     }
 
     /// Sessions that talk to `base_url` instead of OpenAI (tests use a local
     /// stand-in).
-    pub fn with_base_url(client: reqwest::Client, base_url: &str, emit: EventSink) -> Self {
+    pub fn with_base_url(
+        client: reqwest::Client,
+        base_url: &str,
+        emit: EventSink,
+        page_loads: Arc<AtomicU64>,
+    ) -> Self {
         Self {
             client,
             base_url: base_url.to_string(),
@@ -237,6 +249,7 @@ impl Sessions {
             live_rotate_bytes: LIVE_ROTATE_BYTES,
             sessions: Mutex::new(HashMap::new()),
             emit,
+            page_loads,
         }
     }
 
@@ -307,7 +320,7 @@ impl Sessions {
             settings.refine_prompt.chars().count()
         );
         let live_chosen = chosen == live_transcription_model();
-        let session = Session {
+        let session = Arc::new(Session {
             id: Uuid::new_v4().to_string(),
             prompt: settings.transcription_prompt,
             language: settings.transcription_language,
@@ -327,8 +340,17 @@ impl Sessions {
             cancel: live_audio
                 .as_ref()
                 .map_or_else(CancellationToken::new, |audio| audio.stopped.child_token()),
+            page: self.page_loads.load(Ordering::SeqCst),
             state: Mutex::default(),
-        };
+        });
+        // Kept before its Live connection opens, so a reload meanwhile stops it.
+        lock(&self.sessions).insert(session.id.clone(), session.clone());
+        // The page reloaded while this started, perhaps after its page load
+        // stopped the sessions left open.
+        let now = self.page_loads.load(Ordering::SeqCst);
+        if now != session.page {
+            self.stop_left_open(now);
+        }
         let streaming = match live_audio {
             Some(audio) if live_chosen => self.start_streaming(&session, audio).await,
             _ => None,
@@ -338,7 +360,6 @@ impl Sessions {
             live: streaming.is_some(),
         };
         lock(&session.state).streaming = streaming;
-        lock(&self.sessions).insert(session.id.clone(), Arc::new(session));
         Ok(started)
     }
 
@@ -354,9 +375,12 @@ impl Sessions {
             api_key: session.api_key.clone(),
             on_delta: self.delta_handler(&session.id, &session.cancel),
         };
-        let connection = match connector.connect().await {
-            Ok(connection) => connection,
-            Err(error) => {
+        let connection = match until_cancelled(&session.cancel, connector.connect()).await {
+            // The recording was cancelled, or its page reloaded, while this
+            // connected: the half-open connection is dropped.
+            None => return None,
+            Some(Ok(connection)) => connection,
+            Some(Err(error)) => {
                 log_line!(
                     "transcriber",
                     "live connection failed={error}; using Standard"
@@ -399,6 +423,28 @@ impl Sessions {
         session.cancel.cancel();
         drop(lock(&session.state));
         Ok(())
+    }
+
+    /// Stops the sessions that pages before the window's page load `page`
+    /// started and had not begun to finish: a reloaded page can never finish
+    /// them, so their Live connections close. The newer page's sessions, and
+    /// those already finishing, carry on.
+    pub fn stop_left_open(&self, page: u64) {
+        let older: Vec<Arc<Session>> = lock(&self.sessions)
+            .values()
+            .filter(|session| session.page < page)
+            .cloned()
+            .collect();
+        for session in older {
+            // Decided under the state lock, so a finalize cannot begin between.
+            let state = lock(&session.state);
+            if state.finalizing {
+                continue;
+            }
+            session.cancel.cancel();
+            drop(state);
+            lock(&self.sessions).remove(&session.id);
+        }
     }
 
     /// Transcribes and tidies a session's audio. Its result arrives as a
@@ -709,6 +755,7 @@ mod tests {
             new_http_client().unwrap(),
             base_url,
             Arc::new(move |event| sink.lock().unwrap().push(event)),
+            Arc::default(),
         );
         let dir = std::env::temp_dir().join(format!("openwhisper-sessions-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1503,14 +1550,62 @@ mod tests {
         let started = h.sessions.start(live_settings(), live_audio).await.unwrap();
 
         assert!(!started.live);
-        wait_until_closed(&server).await;
-        assert_eq!(server.event_types(), [["session.update"]]);
+        assert!(server.connections.lock().unwrap().is_empty(), "none opens");
         assert_eq!(
             begin_transcription(&recordings, &h.dir, &recording)
                 .unwrap()
                 .bytes,
             48_044
         );
+    }
+
+    #[tokio::test]
+    async fn a_reload_while_a_live_connection_opens_stops_its_session_at_once() {
+        // Takes the connection but never answers its handshake.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let h = harness(&format!("http://{}/v1", listener.local_addr().unwrap()));
+        let sessions = h.sessions.clone();
+        let (_audio, live_audio) = live_audio();
+        let starting =
+            tokio::spawn(async move { sessions.start(live_settings(), Some(live_audio)).await });
+        let _handshake = listener.accept().await.unwrap();
+
+        let reloaded = Instant::now();
+        h.sessions.page_loads.fetch_add(1, Ordering::SeqCst);
+        h.sessions.stop_left_open(1);
+
+        let started = starting.await.unwrap().unwrap();
+        assert!(reloaded.elapsed() < Duration::from_secs(5));
+        assert!(!started.live);
+        assert!(h.sessions.stop(&started.session_id).is_err(), "it is forgotten");
+    }
+
+    #[tokio::test]
+    async fn a_reload_closes_the_old_pages_live_connection_and_a_newer_session_finishes() {
+        let server = RealtimeServer::start(vec![
+            Script::default(),
+            Script {
+                on_commit: vec![completed("Hello world.")],
+                ..Script::default()
+            },
+        ])
+        .await;
+        let h = harness(&server.base_url);
+        let (old, old_audio) = h.start_live().await;
+        old_audio.send(tone(0.5, 6_000)).unwrap();
+
+        h.sessions.page_loads.fetch_add(1, Ordering::SeqCst);
+        h.sessions.stop_left_open(1);
+        // Then its recording closes, ending its audio.
+        drop(old_audio);
+
+        wait_until_closed(&server).await;
+        assert!(h.sessions.stop(&old).is_err(), "it is forgotten");
+        let (new, new_audio) = h.start_live().await;
+        new_audio.send(tone(0.5, 6_000)).unwrap();
+        drop(new_audio);
+        h.finalize_saved(&new, h.wav(0.5, 6_000)).await;
+        assert_eq!(h.events(), [("final".into(), "Hello world.".into(), true)]);
     }
 
     #[tokio::test]

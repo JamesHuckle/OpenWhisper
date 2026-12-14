@@ -63,8 +63,9 @@ struct AppState {
     // file open until the recording is transcribed or finished, or the page
     // that started it is reloaded.
     recordings: std::sync::Mutex<HashMap<String, ActiveRecording>>,
-    // How many pages the main window has started loading.
-    page_loads: AtomicU64,
+    // How many pages the main window has started loading; the sessions count
+    // them too.
+    page_loads: Arc<AtomicU64>,
 }
 
 /// A dictation started with Ctrl+Space: the pill gives up the keyboard if its
@@ -756,18 +757,24 @@ pub fn run() {
                 _ => {}
             }
         })
-        // A reloaded page can no longer finish the recordings it started, so
-        // their files are closed, complete, and marked failed off the main thread.
+        // A reloaded page can no longer finish the sessions and recordings it
+        // started, so off the main thread its sessions are stopped, closing
+        // their Live connections, and its files are closed, complete, and
+        // marked failed.
         .on_page_load(|webview, payload| {
             if webview.label() != "main" || payload.event() != PageLoadEvent::Started {
                 return;
             }
             let state = webview.state::<Arc<AppState>>().inner().clone();
             let page = state.page_loads.fetch_add(1, Ordering::SeqCst) + 1;
-            let Ok(root) = recordings_root(webview.app_handle()) else {
-                return;
-            };
+            let root = recordings_root(webview.app_handle());
             tauri::async_runtime::spawn_blocking(move || {
+                if let Some(sessions) = state.transcription.get() {
+                    sessions.stop_left_open(page);
+                }
+                let Ok(root) = root else {
+                    return;
+                };
                 if let Err(error) = close_left_open(&state.recordings, &root, page) {
                     log_line!("recording", "closing a reloaded page's recordings failed: {error}");
                 }
@@ -783,9 +790,13 @@ pub fn run() {
                 log_line!("recording", "recovery failed: {error}");
             }
             let emit_app = app.handle().clone();
-            match Sessions::new(Arc::new(move |event| {
-                let _ = emit_app.emit(SESSION_EVENT, event);
-            })) {
+            let page_loads = app.state::<Arc<AppState>>().page_loads.clone();
+            match Sessions::new(
+                Arc::new(move |event| {
+                    let _ = emit_app.emit(SESSION_EVENT, event);
+                }),
+                page_loads,
+            ) {
                 Ok(sessions) => {
                     let _ = app.state::<Arc<AppState>>().transcription.set(sessions);
                 }
