@@ -617,8 +617,25 @@ fn reveal_window(app: &AppHandle, intent: OverlayRevealIntent) {
             log_line!("window", "reveal failed: {err}");
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    // On Windows the reveal waits while a monitor move or page layout places
+    // the pill, so it never undoes a move. Never on the main thread, then:
+    // main-thread callers go through off_main_thread.
+    #[cfg(target_os = "windows")]
+    app.state::<Arc<AppState>>().pill.while_placing(|| place_and_show(app, intent));
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     place_and_show(app, intent);
+}
+
+/// Runs `action`, which may reveal the pill, on its own thread on Windows
+/// (see reveal_window), and at once elsewhere.
+fn off_main_thread(app: &AppHandle, action: impl FnOnce(&AppHandle) + Send + 'static) {
+    #[cfg(target_os = "windows")]
+    {
+        let handle = app.clone();
+        std::thread::spawn(move || action(&handle));
+    }
+    #[cfg(not(target_os = "windows"))]
+    action(app);
 }
 
 fn place_and_show(app: &AppHandle, intent: OverlayRevealIntent) {
@@ -694,14 +711,16 @@ fn setup_tray(app: &tauri::App) -> Result<()> {
                     });
                 }
                 #[cfg(not(target_os = "macos"))]
-                reveal_window(app, OverlayRevealIntent::Settings);
+                off_main_thread(app, |app| reveal_window(app, OverlayRevealIntent::Settings));
             }
-            "show" => reveal_window(app, OverlayRevealIntent::Interactive),
+            "show" => off_main_thread(app, |app| reveal_window(app, OverlayRevealIntent::Interactive)),
             "record" => {
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
                 text_inserter::track_foreground();
-                reveal_window(app, OverlayRevealIntent::Interactive);
-                let _ = app.emit("toggle-recording", ());
+                off_main_thread(app, |app| {
+                    reveal_window(app, OverlayRevealIntent::Interactive);
+                    let _ = app.emit("toggle-recording", ());
+                });
             }
             "quit" => app.exit(0),
             _ => {}
@@ -762,7 +781,9 @@ pub fn run() {
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
-                    reveal_window(&window.app_handle(), OverlayRevealIntent::Passive);
+                    off_main_thread(window.app_handle(), |app| {
+                        reveal_window(app, OverlayRevealIntent::Passive)
+                    });
                 }
                 WindowEvent::Focused(true) => log_line!("window", "focus gained"),
                 WindowEvent::Focused(false) => {

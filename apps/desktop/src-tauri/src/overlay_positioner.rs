@@ -44,8 +44,8 @@ const MONITOR_RETRY_AFTER_FAILURE: Duration = Duration::from_secs(1);
 pub struct PillPlacement {
     anchor: Mutex<Option<OverlayAnchor>>,
     layout: Mutex<Option<OverlayLayoutSpec>>,
-    // Held while the pill is placed. A page layout waits for it; a monitor
-    // move skips its turn and tries again.
+    // Held while the pill is placed. A page layout or a reveal waits for it;
+    // a monitor move skips its turn and tries again.
     placing: tokio::sync::Mutex<()>,
 }
 
@@ -179,7 +179,16 @@ impl PillPlacement {
         Ok(true)
     }
 
-    /// Places the pill before it is shown; false until a layout is committed.
+    /// Runs `reveal` while no monitor move or page layout places the pill, so
+    /// a reveal never puts it back on the monitor a move is leaving. Waits for
+    /// one in progress, so never on the main thread: their Win32 calls need it.
+    pub fn while_placing<T>(&self, reveal: impl FnOnce() -> T) -> T {
+        let _placing = self.placing.blocking_lock();
+        reveal()
+    }
+
+    /// Places the pill before it is shown, inside `while_placing`; false
+    /// until a layout is committed.
     pub fn place_before_reveal(&self, window: &WebviewWindow) -> Result<bool, String> {
         let Some((_, placement)) = self.current_placement() else {
             return Ok(false);
