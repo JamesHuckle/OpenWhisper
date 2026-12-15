@@ -21,7 +21,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-private const val SAMPLE_RATE = 16_000
+internal const val SAMPLE_RATE = 16_000
 
 internal enum class MicrophoneInput(val source: Int) {
     MIC(MediaRecorder.AudioSource.MIC),
@@ -310,26 +310,28 @@ internal class MicrophoneRecording(
         }
     }
 
-    private fun noteInput(source: MicrophoneInput, input: AudioRecord, result: String) {
-        val details = runCatching { describeInput(input) }.getOrDefault("")
+    // The recorder is null while a replacement that could not start is noted.
+    private fun noteInput(source: MicrophoneInput, input: AudioRecord?, result: String) {
+        val details = input?.let { runCatching { describeInput(it) }.getOrNull() }.orEmpty()
         val line = "$source $result" + if (details.isBlank()) "" else " ($details)"
         recoveryDetails = if (recoveryDetails.isEmpty()) line else "$recoveryDetails\n$line"
+    }
+
+    private val signalActions = object : MicrophoneSignalActions {
+        override fun note(source: MicrophoneInput, result: String) = noteInput(source, recorder, result)
+        override fun fail(failure: String?) { readFailure = failure }
+        override fun notice(message: String) = onNotice(message)
+        override fun clearMeter() { onAmplitude?.invoke(0f) }
+        override fun signal(source: MicrophoneInput) = onSignal(source)
+        override fun describeNoSignal() = runCatching { noSignalReason() }.getOrDefault("No microphone signal")
+        override fun openReplacement(source: MicrophoneInput) = reopen { createReplacement!!(source) }
     }
 
     private fun readLoop(bufferSize: Int) {
         val buffer = ByteArray(bufferSize)
         // Read in short windows so the live meter updates ~16×/second.
         val readLength = min(buffer.size, AMPLITUDE_WINDOW_BYTES)
-        var source = initialInput
-        val alternatives = listOf(MicrophoneInput.SPEECH, MicrophoneInput.RAW, MicrophoneInput.MIC)
-            .filterNot { it == initialInput }.iterator()
-        var reopens = 0
-        var retriedDisconnect = false
-        var silentBytes = 0L
-        var emptySince: Long? = null
-        var heardSound = false
-        var warning: String? = null
-        var reconnecting = false
+        val watch = MicrophoneSignalWatch(initialInput, canReopen = createReplacement != null, signalActions)
         while (capturing.get()) {
             val input = recorder ?: return
             val count = try {
@@ -337,8 +339,7 @@ internal class MicrophoneRecording(
             } catch (_: IllegalStateException) {
                 AudioRecord.ERROR_INVALID_OPERATION
             }
-            if (count > 0) {
-                emptySince = null
+            val quiet = if (count > 0) {
                 try {
                     sink.write(buffer, count)
                 } catch (error: Exception) {
@@ -353,88 +354,18 @@ internal class MicrophoneRecording(
                 }
                 val level = amplitude(buffer, count)
                 onAmplitude?.invoke(level)
-                if (level > 0f) {
-                    if (!heardSound || reconnecting) onSignal(source)
-                    heardSound = true
-                    silentBytes = 0
-                    readFailure = null
-                    if (warning != null || reconnecting) {
-                        if (reconnecting) noteInput(source, input, "restored")
-                        onNotice("Microphone signal restored. Repeat any missed words.")
-                    }
-                    reconnecting = false
-                    warning = null
-                    continue
-                }
-                silentBytes += count
-                if (silentBytes < SILENT_BYTES) continue
-                silentBytes = 0
+                watch.samples(count, level)
             } else if (count == 0) {
                 // A blocking read can still return nothing. Don't spin at full CPU.
                 Thread.sleep(20)
-                val now = System.nanoTime()
-                if (emptySince == null) emptySince = now
-                if (now - emptySince < EMPTY_READ_NANOS) continue
-                emptySince = null
+                watch.emptyRead(System.nanoTime())
+            } else {
+                true
             }
+            if (!quiet) continue
             if (!capturing.get()) return
             val mute = if (count >= 0) runCatching { muteReason(input) }.getOrNull() else null
-            val disconnected = count == AudioRecord.ERROR_DEAD_OBJECT || (count == 0 && mute == null)
-            val flat = count > 0 && !heardSound && mute == null
-            val retryDisconnect = disconnected && !retriedDisconnect
-            if (createReplacement != null && reopens < 2 && (flat || retryDisconnect)) {
-                if (flat) {
-                    noteInput(source, input, "silent")
-                    readFailure = "No microphone signal"
-                } else {
-                    retriedDisconnect = true
-                    // Cleared only once the replacement gives real sound, so a
-                    // silent replacement never saves a partial dictation as whole.
-                    readFailure = "Microphone disconnected while recording"
-                }
-                onAmplitude?.invoke(0f)
-                if (!reconnecting) onNotice(
-                    if (flat) "No sound yet. Trying the phone microphone…" else "Microphone disconnected. Reconnecting…",
-                )
-                do {
-                    if (flat) source = alternatives.next()
-                    reopens++
-                    try {
-                        if (!reopen { createReplacement(source) }) return
-                        reconnecting = true
-                        silentBytes = 0
-                        emptySince = null
-                        warning = null
-                        break
-                    } catch (error: Exception) {
-                        if (flat) recoveryDetails += "\n$source unavailable"
-                        if (!flat || reopens >= 2 || error is SecurityException) {
-                            readFailure = "Microphone could not reconnect"
-                            onNotice("Microphone could not reconnect. Stop and try again.")
-                            return
-                        }
-                    }
-                } while (capturing.get())
-                continue
-            }
-            if (count >= 0) {
-                // Keep checking a policy mute. Once it clears, a route that
-                // remains flat can still be recovered without a new dictation.
-                if (heardSound && count > 0 && mute == null) continue
-                val message = mute ?: runCatching { noSignalReason() }.getOrDefault("No microphone signal")
-                if (message != warning) {
-                    if (warning == null && !heardSound) noteInput(source, input, "silent")
-                    if (!heardSound) readFailure = message
-                    onAmplitude?.invoke(0f)
-                    onNotice("$message.")
-                    warning = message
-                }
-                continue
-            }
-            readFailure = audioReadFailure(count, true)
-            onAmplitude?.invoke(0f)
-            onNotice("${readFailure}. Stop and try again.")
-            return
+            if (!watch.check(count, mute)) return
         }
     }
 
@@ -456,9 +387,6 @@ internal class MicrophoneRecording(
     private companion object {
         // 1024 samples (16-bit mono) ≈ 64 ms at 16 kHz.
         const val AMPLITUDE_WINDOW_BYTES = 2_048
-        // 1.5 s of exact digital zeros, never a threshold on quiet speech.
-        const val SILENT_BYTES = SAMPLE_RATE * 3
-        const val EMPTY_READ_NANOS = 1_500_000_000L
         // A stop's longest clean-up: its 2 s wait for the read thread, and some.
         const val STOP_CLEANUP_MILLIS = 2_500L
     }
