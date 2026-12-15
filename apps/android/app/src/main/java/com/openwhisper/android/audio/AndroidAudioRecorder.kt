@@ -388,6 +388,9 @@ internal class MicrophoneRecording(
                     readFailure = "No microphone signal"
                 } else {
                     retriedDisconnect = true
+                    // Cleared only once the replacement gives real sound, so a
+                    // silent replacement never saves a partial dictation as whole.
+                    readFailure = "Microphone disconnected while recording"
                 }
                 onAmplitude?.invoke(0f)
                 if (!reconnecting) onNotice(

@@ -287,6 +287,24 @@ class AndroidAudioRecorderTest {
     }
 
     @Test
+    fun aSilentReplacementAfterADisconnectFailsTheRecordingAndKeepsItsAudio() {
+        val store = store()
+        val first = FakeAudioRecord(bytesRead = 2_048, sample = 3)
+        val second = FakeAudioRecord(bytesRead = 2_048)
+        val recording = MicrophoneRecording(
+            first, store.beginPcm("A", 16_000), 8_192,
+            onAmplitude = { if (it > 0f) first.bytesRead = AudioRecord.ERROR_DEAD_OBJECT },
+            createReplacement = { second },
+        ) {}
+        recording.startReading()
+        assertTrue(second.readEntered.await(5, TimeUnit.SECONDS))
+        Thread.sleep(50)
+        val failure = runCatching { recording.stop() }.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("disconnected"))
+        assertEquals("capture_failed", store.list().single().status)
+    }
+
+    @Test
     fun aSecondDisconnectFailsWithoutLooping() {
         val store = store()
         val first = FakeAudioRecord(bytesRead = AudioRecord.ERROR_DEAD_OBJECT)
