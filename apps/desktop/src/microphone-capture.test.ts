@@ -172,6 +172,31 @@ describe("microphone capture", () => {
     expect(capture.isActive()).toBe(false);
   });
 
+  it("keeps the picked microphone when the system default does not open either", async () => {
+    const error = new DOMException("none", "NotFoundError");
+    getUserMedia.mockRejectedValueOnce(new DOMException("gone", "NotFoundError")).mockRejectedValueOnce(error);
+    const { capture, deps, onAudio } = setup("usb-mic");
+
+    await expect(capture.start(onAudio)).rejects.toBe(error);
+
+    expect(deps.onFellBackToDefaultMicrophone).not.toHaveBeenCalled();
+  });
+
+  it("leaves the choice alone when a start discarded meanwhile falls back", async () => {
+    // Bug: a cancelled start's fallback switched a newer recording's microphone to the default.
+    const opening = deferred<unknown>();
+    getUserMedia.mockRejectedValueOnce(new DOMException("gone", "NotFoundError")).mockReturnValueOnce(opening.promise);
+    const { capture, deps, onAudio } = setup("usb-mic");
+    const start = capture.start(onAudio);
+
+    capture.discard();
+    opening.resolve(microphone());
+    await start;
+
+    expect(deps.onFellBackToDefaultMicrophone).not.toHaveBeenCalled();
+    expect(events).toEqual(["microphone closed"]);
+  });
+
   it("delivers the last audio before tearing the capture down", async () => {
     const { capture, onAudio } = setup();
     await capture.start(onAudio);

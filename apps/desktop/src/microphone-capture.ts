@@ -156,19 +156,19 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
   let currentCapture: Capture | null = null;
 
   // Opens the picked microphone. One that is gone (headphones switched off or
-  // unplugged) falls back to the Windows default, which becomes the choice.
-  async function openMicrophone(): Promise<MediaStream> {
+  // unplugged) falls back to the Windows default; startCapture makes it the
+  // choice once it opens for the current recording.
+  async function openMicrophone(): Promise<{ stream: MediaStream; fellBack: boolean }> {
     const selectedMicId = deps.selectedMicrophoneId();
     try {
       const audio = selectedMicId === "default" ? true : { deviceId: { exact: selectedMicId } };
-      return await navigator.mediaDevices.getUserMedia({ audio });
+      return { stream: await navigator.mediaDevices.getUserMedia({ audio }), fellBack: false };
     } catch (error) {
       const name = error instanceof DOMException ? error.name : "";
       const deviceGone = name === "OverconstrainedError" || name === "NotFoundError";
       if (selectedMicId === "default" || !deviceGone) throw error;
       deps.log(`picked microphone unavailable (${name}); using the system default`);
-      deps.onFellBackToDefaultMicrophone();
-      return navigator.mediaDevices.getUserMedia({ audio: true });
+      return { stream: await navigator.mediaDevices.getUserMedia({ audio: true }), fellBack: true };
     }
   }
 
@@ -203,11 +203,12 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
   }
 
   async function startCapture(capture: Capture) {
-    const stream = await openMicrophone();
+    const { stream, fellBack } = await openMicrophone();
     if (currentCapture !== capture) {
       closeMicrophone(stream);
       return;
     }
+    if (fellBack) deps.onFellBackToDefaultMicrophone();
     capture.stream = stream;
     await connectGraph(capture, stream);
   }
