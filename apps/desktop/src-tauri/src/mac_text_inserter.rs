@@ -5,7 +5,7 @@
 //! reports it to the gesture shared with Windows (`CTRL_SPACE`). When a
 //! recording starts, `capture_target` locks the frontmost app. The final text
 //! goes in through the clipboard and Cmd+V, and the clipboard's earlier
-//! contents are put back.
+//! contents are put back unless something else was copied meanwhile.
 //!
 //! Live typing of partial text is not done on macOS yet: `type_live` reports
 //! `Unsupported`, so the whole transcript is pasted once, at the end.
@@ -23,9 +23,9 @@ use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
     NSApplicationActivationOptions, NSPasteboard, NSPasteboardItem, NSPasteboardType,
-    NSPasteboardWriting, NSRunningApplication, NSWorkspace,
+    NSPasteboardTypeString, NSPasteboardWriting, NSRunningApplication, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSData};
+use objc2_foundation::{NSArray, NSData, NSString};
 use openwhisper_core::ctrl_space_shortcut::CTRL_SPACE;
 use openwhisper_core::overlay_geometry::cursor_entered_new_monitor;
 use openwhisper_core::paste_target::{self, Blocked, FinalWrite, Observation, WriteOutcome};
@@ -238,15 +238,27 @@ pub fn insert_final(text: &str) -> Result<WriteOutcome, String> {
 }
 
 fn copy_instead(text: &str, blocked: Blocked) -> Result<WriteOutcome, String> {
-    let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-    clipboard.set_text(text).map_err(|e| e.to_string())?;
+    put_text_on_pasteboard(&NSPasteboard::generalPasteboard(), text)?;
     Ok(WriteOutcome::Copied(blocked))
+}
+
+/// Takes the clipboard and puts `text` on it. Returns the change count from
+/// taking it: a different count later means something else was copied since.
+fn put_text_on_pasteboard(pasteboard: &NSPasteboard, text: &str) -> Result<isize, String> {
+    let ours = pasteboard.clearContents();
+    // Fails when another app took the clipboard after clearContents.
+    if pasteboard.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString }) {
+        Ok(ours)
+    } else {
+        Err("could not put the transcript on the clipboard".into())
+    }
 }
 
 /// Puts `text` on the clipboard, presses Cmd+V, then puts back everything
 /// that was on the clipboard, unless something else was copied meanwhile.
-/// Without Accessibility access, or when the user left the target app or
-/// entered a password field, the text stays on the clipboard.
+/// Without Accessibility access, when the user left the target app or entered
+/// a password field, or when Cmd+V cannot be made, the text stays on the
+/// clipboard. Something copied before Cmd+V is kept and nothing is pasted.
 fn paste_restoring_clipboard(text: &str, pid: i32) -> Result<WriteOutcome, String> {
     if !unsafe { CGPreflightPostEventAccess() } {
         log_line!("paste", "no Accessibility access: text left on the clipboard");
@@ -254,9 +266,7 @@ fn paste_restoring_clipboard(text: &str, pid: i32) -> Result<WriteOutcome, Strin
     }
     let pasteboard = NSPasteboard::generalPasteboard();
     let saved = save_pasteboard(&pasteboard);
-    let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-    clipboard.set_text(text).map_err(|e| e.to_string())?;
-    let ours = pasteboard.changeCount();
+    let ours = put_text_on_pasteboard(&pasteboard, text)?;
     // The user may have moved on while the clipboard was being prepared.
     if frontmost_pid() != pid {
         return Ok(WriteOutcome::Copied(Blocked::WindowChanged));
@@ -264,7 +274,16 @@ fn paste_restoring_clipboard(text: &str, pid: i32) -> Result<WriteOutcome, Strin
     if unsafe { IsSecureEventInputEnabled() } != 0 {
         return Ok(WriteOutcome::Copied(Blocked::PasswordField));
     }
-    press_command_v();
+    // Cmd+V would paste what was copied instead of the transcript.
+    if pasteboard.changeCount() != ours {
+        return Err("something else was copied before the transcript could be pasted".into());
+    }
+    if !press_command_v() {
+        log_line!("paste", "could not make the Cmd+V key events: text left on the clipboard");
+        return Ok(WriteOutcome::Copied(Blocked::InputRefused));
+    }
+    // Both key events were sent; the target reads the clipboard later, so a
+    // copy in the meantime can still be pasted instead.
     std::thread::sleep(PASTE_SETTLE);
     if let Some(saved) = saved {
         if pasteboard.changeCount() == ours {
@@ -314,19 +333,23 @@ fn restore_pasteboard(pasteboard: &NSPasteboard, saved: &SavedPasteboard) {
     })
 }
 
-fn press_command_v() {
-    for down in [true, false] {
+/// Sends Cmd+V; false, sending nothing, when either key event cannot be made.
+fn press_command_v() -> bool {
+    let events = [true, false].map(|down| unsafe {
+        CGEventCreateKeyboardEvent(std::ptr::null(), KEY_V, down)
+    });
+    let made = events.iter().all(|event| !event.is_null());
+    for event in events.into_iter().filter(|event| !event.is_null()) {
         unsafe {
-            let event = CGEventCreateKeyboardEvent(std::ptr::null(), KEY_V, down);
-            if event.is_null() {
-                continue;
+            if made {
+                // Only Command, even while the user still holds Ctrl.
+                CGEventSetFlags(event, FLAG_COMMAND);
+                CGEventPost(HID_EVENT_TAP, event);
             }
-            // Only Command, even while the user still holds Ctrl.
-            CGEventSetFlags(event, FLAG_COMMAND);
-            CGEventPost(HID_EVENT_TAP, event);
             CFRelease(event);
         }
     }
+    made
 }
 
 // ----- The event tap -----
