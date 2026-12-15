@@ -145,6 +145,8 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
   // Built once at the upload rate with the worklet loaded, then suspended
   // between recordings, so the microphone opens without rebuilding it.
   let pcmContextReady: Promise<AudioContext> | null = null;
+  // The context each build made, so one whose setup stalls can still be closed.
+  const contextOfBuild = new WeakMap<Promise<AudioContext>, AudioContext>();
   // The latest capture, until it is torn down. One torn down while it was still
   // opening closes its own microphone, never a newer capture's.
   let currentCapture: Capture | null = null;
@@ -168,8 +170,9 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
 
   function pcmCaptureContext(): Promise<AudioContext> {
     if (!pcmContextReady) {
+      let built: AudioContext | undefined;
       const ready = (async () => {
-        const context = new AudioContext(CAPTURE_CONTEXT_OPTIONS);
+        const context = (built = new AudioContext(CAPTURE_CONTEXT_OPTIONS));
         try {
           if (context.sampleRate !== PCM_SAMPLE_RATE) {
             throw new Error(
@@ -180,10 +183,12 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
           await context.suspend();
           return context;
         } catch (error) {
-          void context.close();
+          // A deadline may already have closed it.
+          void context.close().catch(() => undefined);
           throw error;
         }
       })();
+      if (built) contextOfBuild.set(ready, built);
       pcmContextReady = ready;
       // A failed build is tried again at the next recording.
       ready.catch(() => {
@@ -227,7 +232,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       const newerUses = currentCapture !== capture && currentCapture?.sharedContext === stalled;
       if (stalled && pcmContextReady === stalled && !newerUses) {
         pcmContextReady = null;
-        void stalled.then((context) => context.close()).catch(() => undefined);
+        void contextOfBuild.get(stalled)?.close().catch(() => undefined);
       }
       throw error;
     }

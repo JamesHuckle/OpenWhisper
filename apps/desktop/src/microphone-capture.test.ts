@@ -397,6 +397,29 @@ describe("microphone capture", () => {
     expect(capture.isActive()).toBe(true);
   });
 
+  it("closes a context whose setup never finishes when the start's deadline passes", async () => {
+    // Bug: the deadline closed the context only once its setup finished, so a
+    // stalled suspend() left every timed-out start's context open.
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "AudioContext",
+      class extends FakeAudioContext {
+        suspend = () => new Promise<undefined>(() => undefined);
+      },
+    );
+    const { capture, onAudio } = setup();
+    for (const attempt of [0, 1]) {
+      const failed = expect(capture.start(onAudio)).rejects.toThrow(
+        `audio context not running after ${CONTEXT_START_DEADLINE_MS} ms`,
+      );
+      await vi.advanceTimersByTimeAsync(CONTEXT_START_DEADLINE_MS);
+      await failed;
+      capture.discard();
+      expect(contexts[attempt].state).toBe("closed");
+    }
+    expect(contexts).toHaveLength(2);
+  });
+
   it("leaves the context running for a newer recording when a discarded start's deadline passes", async () => {
     vi.useFakeTimers();
     const { capture, onAudio } = setup();
