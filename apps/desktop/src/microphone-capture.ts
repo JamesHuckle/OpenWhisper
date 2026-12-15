@@ -84,6 +84,8 @@ type Capture = {
   rebuiltAfterSlowClock?: boolean;
   /** True while it moves to the fresh context, when it has no graph but still records. */
   rebuilding?: boolean;
+  /** Set once Stop starts: a move to a fresh context then ends without building one. */
+  stopping?: boolean;
   /** The shared context it waits on or runs on. */
   sharedContext?: Promise<AudioContext>;
 };
@@ -95,6 +97,8 @@ type CaptureGraph = {
   silentGain: GainNode;
   /** Stops the audio clock check. */
   stopClockCheck: () => void;
+  /** The one request for the worklet's last audio, shared by Stop and a move to a fresh context. */
+  finalRead?: Promise<void>;
 };
 
 function closeMicrophone(stream: MediaStream | undefined) {
@@ -303,9 +307,10 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
     capture.rebuilding = true;
     deps.log(`audio clock at ${percent(share)} of real time; moving the recording to a fresh audio context`);
     try {
-      await flushPcmWorklet(graph.processor, capture.onAudio);
-      // Stopped or discarded while the tail was on its way: it tore this graph down.
-      if (currentCapture !== capture) return;
+      await flushPcmWorklet(graph, capture.onAudio);
+      // Discarded while the tail was on its way, which tore this graph down,
+      // or stopping, which tears it down next: no fresh context is built.
+      if (currentCapture !== capture || capture.stopping) return;
       disconnectGraph(graph);
       capture.graph = undefined;
       pcmContextReady = null;
@@ -327,12 +332,15 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
   }
 
   // Asks the worklet for the samples that did not yet fill a chunk, so the end
-  // of the recording is kept. Gives up after a short wait.
+  // of the recording is kept. Gives up after a short wait. A graph is asked
+  // once: a second caller (Stop during a move to a fresh context) waits on the
+  // same request, so neither replaces the handler the other's tail arrives at.
   function flushPcmWorklet(
-    processor: AudioWorkletNode,
+    graph: CaptureGraph,
     onAudio: (chunk: ArrayBuffer) => void,
   ): Promise<void> {
-    return new Promise((resolve) => {
+    const { processor } = graph;
+    return (graph.finalRead ??= new Promise((resolve) => {
       const timeout = setTimeout(resolve, 250);
       processor.port.onmessage = (event: MessageEvent<ArrayBuffer | string>) => {
         if (event.data instanceof ArrayBuffer) {
@@ -343,7 +351,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
         }
       };
       processor.port.postMessage(PCM_FLUSH_REQUEST);
-    });
+    }));
   }
 
   async function tearDown({ stream, graph }: Capture) {
@@ -368,8 +376,11 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
     async stop() {
       const capture = currentCapture;
       if (!capture) return;
+      // No move to a fresh context starts or finishes from here on.
+      capture.stopping = true;
+      capture.graph?.stopClockCheck();
       if (capture.graph?.context.state === "running") {
-        await flushPcmWorklet(capture.graph.processor, capture.onAudio);
+        await flushPcmWorklet(capture.graph, capture.onAudio);
         // Torn down by another stop or a discard while the tail was on its way.
         if (currentCapture !== capture) return;
       }

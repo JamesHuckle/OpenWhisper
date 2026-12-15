@@ -64,11 +64,14 @@ class FakeAudioWorkletNode {
     onmessage: null as ((event: { data: ArrayBuffer | string }) => void) | null,
     postMessage: (message: string) => {
       events.push(`asked for ${message}`);
-      if (message !== PCM_FLUSH_REQUEST || !workletAnswersFlush) return;
-      this.port.onmessage?.({ data: new ArrayBuffer(512) });
-      this.port.onmessage?.({ data: PCM_FLUSHED });
+      if (message === PCM_FLUSH_REQUEST && workletAnswersFlush) this.answerFlush();
     },
   };
+  // Sends the tail and the end of it, as the worklet does when asked.
+  answerFlush() {
+    this.port.onmessage?.({ data: new ArrayBuffer(512) });
+    this.port.onmessage?.({ data: PCM_FLUSHED });
+  }
   constructor() {
     workletNodes.push(this);
   }
@@ -655,23 +658,37 @@ describe("microphone capture", () => {
       expect(contexts[0].state).toBe("suspended");
     });
 
-    it("closes the microphone once when stopped while moving to the fresh context", async () => {
+    it.each([
+      ["the move asks first", FIRST_VERDICT_MS],
+      ["Stop asks first", FIRST_VERDICT_MS - 1],
+    ])("keeps the last audio and builds no fresh context when stopped while moving (%s)", async (_order, beforeStop) => {
+      // Bug: Stop and the move each asked for the tail, and the move could
+      // drop the handler Stop waited on and build a context Stop never read.
       workletAnswersFlush = false;
       clockSpeeds = [0.45];
       const { capture, onAudio } = setup();
       await capture.start(onAudio);
       hearSound();
-      await vi.advanceTimersByTimeAsync(FIRST_VERDICT_MS);
-      // Rebuilding: the old worklet is still asked for its tail.
-      expect(capture.isActive()).toBe(true);
+      events = [];
+      await vi.advanceTimersByTimeAsync(beforeStop);
 
       const stopped = capture.stop();
+      await vi.advanceTimersByTimeAsync(100);
+      workletNodes[0].answerFlush();
       await vi.advanceTimersByTimeAsync(500);
       await stopped;
 
-      expect(events.filter((event) => event === "microphone closed")).toHaveLength(1);
+      expect(events).toEqual([
+        `asked for ${PCM_FLUSH_REQUEST}`,
+        "audio 512 bytes",
+        "source disconnected",
+        "worklet disconnected",
+        "gain disconnected",
+        "microphone closed",
+      ]);
       expect(capture.isActive()).toBe(false);
-      expect(contexts.filter((context) => context.state === "running")).toHaveLength(0);
+      expect(contexts).toHaveLength(1);
+      expect(contexts[0].state).toBe("suspended");
     });
   });
 });
