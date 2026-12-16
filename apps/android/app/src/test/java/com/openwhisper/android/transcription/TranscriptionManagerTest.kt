@@ -277,6 +277,20 @@ class TranscriptionManagerTest {
     }
 
     @Test
+    fun aRecordingCleanupDeletedSinceTheScreenListedItIsRefusedNotQueued() {
+        val uploads = QueuedRunner()
+        val manager = manager(newClient = { BlockingClient("unused") }, background = uploads)
+        val recording = imported("pruned.mp3")
+        assertTrue(File(root, recording.id).deleteRecursively())
+
+        val submitted = runCatching { manager.submit(recording, TranscriptionOrigin.BULK) }
+
+        assertEquals(TranscriptionManager.MISSING_MESSAGE, submitted.exceptionOrNull()?.message)
+        assertTrue(uploads.isEmpty())
+        assertFalse(recording.id in manager.runningIds())
+    }
+
+    @Test
     fun aJobsClientSeesTheCancelBeforeItIsToldToStop() {
         // Between the job marking itself cancelled and calling the client's
         // cancel, the client's upload thread must already see the cancel.

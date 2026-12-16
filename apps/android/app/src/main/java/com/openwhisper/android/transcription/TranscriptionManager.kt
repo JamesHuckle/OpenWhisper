@@ -79,35 +79,28 @@ class TranscriptionManager(
         showResultInApp: Boolean = false,
     ): TranscriptionJob {
         val recordingId = recording.id
-        val job = synchronized(lock) {
+        val (job, saved) = synchronized(lock) {
             jobs[recordingId]?.let { running ->
                 if (showResultInApp) running.showResultInApp = true
                 return running
             }
-            TranscriptionJob(recordingId, origin, newClient, callbacks).also { job ->
-                job.showResultInApp = showResultInApp
-                // Reserved before the status change, whose cleanup could
-                // otherwise delete an old recording just as its retry starts.
-                // A capture a crash left unfinished has its audio header
-                // repaired first, so all its saved audio is sent.
-                store.reserveForTranscription(recordingId)
-                try {
-                    store.finish(recordingId, "transcribing")
-                } catch (error: Exception) {
-                    // Never run, so never left reserved.
-                    store.release(recordingId)
-                    throw error
-                }
-                // Registered only once it will run.
-                jobs[recordingId] = job
-            }
+            val job = TranscriptionJob(recordingId, origin, newClient, callbacks)
+            job.showResultInApp = showResultInApp
+            // Reserved and marked "transcribing" in one step, with a crashed
+            // capture's audio header repaired first so all its saved audio is
+            // sent. A recording cleanup deleted since the screen listed it is
+            // refused here, never queued.
+            val saved = checkNotNull(store.startTranscription(recordingId)) { MISSING_MESSAGE }
+            // Registered only once it will run.
+            jobs[recordingId] = job
+            job to saved
         }
         callbacks.execute { listeners.forEach { it.onStarted(job) } }
         val runner = when (origin) {
             TranscriptionOrigin.DICTATION -> dictationRunner
             TranscriptionOrigin.BULK -> bulkRunner
         }
-        runner.execute { run(job, recording) }
+        runner.execute { run(job, saved) }
         return job
     }
 
@@ -214,6 +207,7 @@ class TranscriptionManager(
 
     companion object {
         const val FAILED_MESSAGE = "Transcription failed"
+        const val MISSING_MESSAGE = "This recording is no longer saved"
         const val INTERRUPTED_MESSAGE =
             "Transcription stopped when OpenWhisper closed. Tap Transcribe to finish it; " +
                 "parts that finished are not sent again."

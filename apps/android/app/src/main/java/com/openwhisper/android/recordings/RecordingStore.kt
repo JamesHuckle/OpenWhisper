@@ -75,21 +75,32 @@ class RecordingStore private constructor(
     }
 
     /**
-     * [reserve]s [id] for a transcription. A microphone recording that nothing
-     * holds is no longer being captured, but a crash during its capture can
-     * have left its audio header, brought up to date only about once a
-     * second, counting less audio than the file holds, whatever its status
-     * says now: the header is first rewritten to count all of it, as the
-     * desktop app does. A header that already matches is left alone.
+     * Reserves [id] for a transcription and saves its status as
+     * "transcribing", in one step under the lock, so cleanup can never delete
+     * it in between. Returns its saved details, or null, reserving nothing,
+     * if it is gone (deleted by cleanup since the screen listed it, say).
+     * A save that fails releases it again.
+     *
+     * A microphone recording that nothing holds is no longer being captured,
+     * but a crash during its capture can have left its audio header, brought
+     * up to date only about once a second, counting less audio than the file
+     * holds, whatever its status says now: the header is first rewritten to
+     * count all of it, as the desktop app does. A header that already matches
+     * is left alone.
      */
-    fun reserveForTranscription(id: String) {
-        synchronized(lock) {
-            if (id !in reservations) {
-                get(id)
-                    ?.takeIf { it.source == MICROPHONE }
-                    ?.let { WavEncoder.repairPcm16MonoHeader(file(it)) }
-            }
-            reserve(id)
+    fun startTranscription(id: String): StoredRecording? = synchronized(lock) {
+        val current = get(id) ?: return null
+        if (id !in reservations && current.source == MICROPHONE) {
+            WavEncoder.repairPcm16MonoHeader(file(current))
+        }
+        // Reserved before the status change, whose cleanup could otherwise
+        // delete an old recording just as its retry starts.
+        reserve(id)
+        try {
+            saveStatus(current, TRANSCRIBING)
+        } catch (failure: Throwable) {
+            release(id)
+            throw failure
         }
     }
 
@@ -196,7 +207,17 @@ class RecordingStore private constructor(
         error: String = "",
         microphoneRecovery: String? = null,
     ): StoredRecording? = synchronized(lock) {
-        val current = get(id) ?: return null
+        saveStatus(get(id) ?: return null, status, transcript, error, microphoneRecovery)
+    }
+
+    /** Saves [current]'s new status, then cleans up; called under [lock]. */
+    private fun saveStatus(
+        current: StoredRecording,
+        status: String,
+        transcript: String = "",
+        error: String = "",
+        microphoneRecovery: String? = null,
+    ): StoredRecording {
         val finished = current.copy(
             status = status,
             bytes = file(current).length(),
@@ -207,9 +228,9 @@ class RecordingStore private constructor(
         writeMetadata(finished)
         // A completed transcription no longer needs its saved parts, so
         // transcribing it again starts fresh.
-        if (status == "complete") AtomicFile(partsFile(id)).delete()
+        if (status == "complete") AtomicFile(partsFile(current.id)).delete()
         prune()
-        finished
+        return finished
     }
 
     fun list(): List<StoredRecording> = synchronized(lock) { newestFirst(recordingFolders()) }
@@ -302,6 +323,7 @@ class RecordingStore private constructor(
     companion object {
         const val RETAIN_COUNT = 10
         private const val RECORDING = "recording"
+        private const val TRANSCRIBING = "transcribing"
         private const val MICROPHONE = "microphone"
         private const val METADATA_FILE = "metadata.json"
         private const val PARTS_FILE = "parts.json"

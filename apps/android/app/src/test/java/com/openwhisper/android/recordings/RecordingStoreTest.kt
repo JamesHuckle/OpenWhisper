@@ -145,6 +145,9 @@ class RecordingStoreTest {
 
             store.finish(tenth.id, "complete", transcript = "Hello.")
             assertEquals(listOf(tenth.id), reads)
+            reads.clear()
+            assertEquals("transcribing", store.startTranscription(tenth.id)?.status)
+            assertEquals(listOf(tenth.id), reads)
 
             // One past the limit, cleanup reads every recording and deletes the oldest.
             reads.clear()
@@ -319,7 +322,7 @@ class RecordingStoreTest {
             val file = store.file(store.get(id)!!)
             assertEquals(64_000L, WavEncoder.inspectPcm16Mono(file)?.dataLength)
 
-            store.reserveForTranscription(id)
+            store.startTranscription(id)
 
             val wav = file.readBytes()
             assertEquals(36 + 80_000, littleEndianInt(wav, 4))
@@ -352,7 +355,7 @@ class RecordingStoreTest {
             files.forEach { assertTrue(it.setLastModified(1_000_000)) }
             val before = files.map(File::readBytes)
 
-            listOf(liveId, imported.id, finished.id).forEach(store::reserveForTranscription)
+            listOf(liveId, imported.id, finished.id).forEach { store.startTranscription(it) }
 
             files.zip(before).forEach { (file, bytes) ->
                 assertArrayEquals(bytes, file.readBytes())
