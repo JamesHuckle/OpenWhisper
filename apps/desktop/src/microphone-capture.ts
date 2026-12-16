@@ -217,13 +217,16 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
   // that did not start is closed and built anew at the next recording, unless
   // a newer recording waits on it (its own deadline covers it) or runs on it.
   async function runningContext(capture: Capture): Promise<AudioContext> {
+    // Set once the deadline passes: the start then neither rebuilds nor
+    // resumes a context, which a newer recording may own by then.
+    let expired = false;
     const start = async () => {
       let context = await (capture.sharedContext = pcmCaptureContext());
-      if (context.state === "closed") {
-        pcmContextReady = null;
+      if (context.state === "closed" && !expired) {
+        if (pcmContextReady === capture.sharedContext) pcmContextReady = null;
         context = await (capture.sharedContext = pcmCaptureContext());
       }
-      await context.resume();
+      if (!expired) await context.resume();
       return context;
     };
     try {
@@ -233,6 +236,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
         `audio context not running after ${CONTEXT_START_DEADLINE_MS} ms`,
       );
     } catch (error) {
+      expired = true;
       const stalled = capture.sharedContext;
       const newerUses = currentCapture !== capture && currentCapture?.sharedContext === stalled;
       if (stalled && pcmContextReady === stalled && !newerUses) {
