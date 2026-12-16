@@ -87,8 +87,9 @@ internal class MicrophoneSignalWatch(
             return false
         }
         // Keep checking a policy mute. Once it clears, a route that
-        // remains flat can still be recovered without a new dictation.
-        if (heardSound && count > 0 && mute == null) return true
+        // remains flat can still be recovered without a new dictation. A
+        // replacement that stays silent after a disconnect is still warned of.
+        if (heardSound && !reconnecting && count > 0 && mute == null) return true
         val message = mute ?: actions.describeNoSignal()
         if (message != warning) {
             if (warning == null && !heardSound) actions.note(source, "silent")

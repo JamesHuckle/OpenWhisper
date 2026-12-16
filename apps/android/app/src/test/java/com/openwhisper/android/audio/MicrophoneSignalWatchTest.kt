@@ -63,4 +63,16 @@ class MicrophoneSignalWatchTest {
         watch.samples(2_048, 0.1f)
         assertEquals("fail: null", events.last { it.startsWith("fail") })
     }
+
+    @Test
+    fun aSilentReplacementAfterADisconnectWarnsOnce() {
+        watch.samples(2_048, 0.1f)
+        assertTrue(watch.check(AudioRecord.ERROR_DEAD_OBJECT, null))
+        silentFor1500Ms()
+        assertTrue(watch.check(2_048, null))
+        silentFor1500Ms()
+        assertTrue(watch.check(2_048, null))
+        assertEquals(1, events.count { it == "No microphone signal." })
+        assertEquals("fail: Microphone disconnected while recording", events.last { it.startsWith("fail") })
+    }
 }
