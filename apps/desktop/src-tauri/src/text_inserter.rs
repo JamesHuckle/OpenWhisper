@@ -11,9 +11,9 @@
 //! is pasted through the clipboard, which is put back afterwards; the temporary
 //! text is kept out of clipboard history and cloud sync.
 
+use crate::overlay_positioner::{self, to_hwnd};
 use openwhisper_core::ctrl_space_shortcut::CTRL_SPACE;
 use openwhisper_core::overlay_geometry::cursor_entered_new_monitor;
-use crate::overlay_positioner::{self, to_hwnd};
 use openwhisper_core::paste_target::{self, Blocked, FinalWrite, Observation, WriteOutcome};
 use openwhisper_core::sync::lock;
 use std::ffi::c_void;
@@ -46,8 +46,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowsHookExW, WindowFromPoint, ES_PASSWORD, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND,
     GUITHREADINFO, GWL_STYLE, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG,
     MSLLHOOKSTRUCT, SMTO_ABORTIFHUNG, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE,
-    WM_NULL, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_XBUTTONDOWN,
+    WINEVENT_SKIPOWNPROCESS, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_NULL,
+    WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_XBUTTONDOWN,
 };
 
 static TRACKED_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -381,15 +381,22 @@ fn send_key_presses(keys: impl Iterator<Item = (INPUT, INPUT)>, pairs_per_batch:
 
 fn type_unicode(text: &str) -> bool {
     send_key_presses(
-        text.encode_utf16()
-            .map(|unit| (unicode_key(unit, KEY_DOWN), unicode_key(unit, KEYEVENTF_KEYUP))),
+        text.encode_utf16().map(|unit| {
+            (
+                unicode_key(unit, KEY_DOWN),
+                unicode_key(unit, KEYEVENTF_KEYUP),
+            )
+        }),
         64,
     )
 }
 
 fn press_backspace(count: usize) -> bool {
     send_key_presses(
-        std::iter::repeat_n((kbd(VK_BACK, KEY_DOWN), kbd(VK_BACK, KEYEVENTF_KEYUP)), count),
+        std::iter::repeat_n(
+            (kbd(VK_BACK, KEY_DOWN), kbd(VK_BACK, KEYEVENTF_KEYUP)),
+            count,
+        ),
         128,
     )
 }
@@ -739,11 +746,9 @@ mod uia {
 
     fn create_automation() -> Option<IUIAutomation> {
         unsafe {
-            if let Ok(automation) = CoCreateInstance::<_, IUIAutomation2>(
-                &CUIAutomation8,
-                None,
-                CLSCTX_INPROC_SERVER,
-            ) {
+            if let Ok(automation) =
+                CoCreateInstance::<_, IUIAutomation2>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+            {
                 let _ = automation.SetConnectionTimeout(UIA_TIMEOUT_MS);
                 let _ = automation.SetTransactionTimeout(UIA_TIMEOUT_MS);
                 return Some(automation.into());

@@ -60,7 +60,13 @@ pub fn parts_key(
         .duration_since(UNIX_EPOCH)
         .map(|age| age.as_nanos())
         .unwrap_or(0);
-    Ok(parts_key_for(metadata.len(), modified_ns, model, language, prompt))
+    Ok(parts_key_for(
+        metadata.len(),
+        modified_ns,
+        model,
+        language,
+        prompt,
+    ))
 }
 
 /// The key for audio of `audio_bytes` last changed at `modified_ns`
@@ -163,10 +169,22 @@ mod tests {
     #[test]
     fn the_same_audio_and_settings_always_get_the_same_key() {
         let prompt = "Glossary: Zoon \u{2014} caf\u{e9} \u{1f600}\n\"q\"\t\\";
-        let key = parts_key_for(1234, 1_700_000_000_123_456_789, "gpt-transcribe", "en", prompt);
+        let key = parts_key_for(
+            1234,
+            1_700_000_000_123_456_789,
+            "gpt-transcribe",
+            "en",
+            prompt,
+        );
         assert_eq!(
             key,
-            parts_key_for(1234, 1_700_000_000_123_456_789, "gpt-transcribe", "en", prompt)
+            parts_key_for(
+                1234,
+                1_700_000_000_123_456_789,
+                "gpt-transcribe",
+                "en",
+                prompt
+            )
         );
         assert_eq!(key.len(), 64);
         assert!(key.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -175,7 +193,10 @@ mod tests {
     #[test]
     fn another_size_time_model_language_or_prompt_gets_its_own_key() {
         let key = parts_key_for(10, 20, "gpt-transcribe", "", "Zoon");
-        assert_ne!(key, parts_key_for(10, 20, "gpt-transcribe-next", "", "Zoon"));
+        assert_ne!(
+            key,
+            parts_key_for(10, 20, "gpt-transcribe-next", "", "Zoon")
+        );
         assert_ne!(key, parts_key_for(10, 20, "gpt-transcribe", "en", "Zoon"));
         assert_ne!(
             key,

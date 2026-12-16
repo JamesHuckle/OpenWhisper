@@ -24,7 +24,12 @@ pub struct Size {
 
 const SECONDARY_MONITOR_VERTICAL_OFFSET_LOGICAL: f64 = 2.0;
 
-pub fn overlay_bottom_anchor(monitor_bottom: i32, work_bottom: i32, is_primary: bool, dpi: u32) -> i32 {
+pub fn overlay_bottom_anchor(
+    monitor_bottom: i32,
+    work_bottom: i32,
+    is_primary: bool,
+    dpi: u32,
+) -> i32 {
     const BOTTOM_MARGIN: i32 = 10;
     let vertical_offset = if is_primary {
         0
@@ -95,7 +100,10 @@ impl OverlayLayoutSpec {
         }
         // The small allowance keeps float noise (624.0000001) from adding a pixel.
         let logical = |css: f64| (css * device_pixel_ratio - 0.01).ceil() / monitor_scale;
-        Self { width: logical(width), height: logical(height) }
+        Self {
+            width: logical(width),
+            height: logical(height),
+        }
     }
 }
 
@@ -206,15 +214,16 @@ pub fn move_overlay_hidden(
     mut matches: impl FnMut(OverlayPlacement) -> Result<bool, String>,
     mut wait: impl FnMut(),
 ) -> Result<u8, String> {
-    let moved = settle_hidden(target, &mut commit, &mut matches, &mut wait).and_then(|corrections| {
-        let corrections = corrections.ok_or_else(|| {
-            "Windows did not settle the overlay at its committed DPI placement".to_string()
-        })?;
-        if restore.is_some() {
-            commit(target, PlacementVisibility::Show)?;
-        }
-        Ok(corrections)
-    });
+    let moved =
+        settle_hidden(target, &mut commit, &mut matches, &mut wait).and_then(|corrections| {
+            let corrections = corrections.ok_or_else(|| {
+                "Windows did not settle the overlay at its committed DPI placement".to_string()
+            })?;
+            if restore.is_some() {
+                commit(target, PlacementVisibility::Show)?;
+            }
+            Ok(corrections)
+        });
     match (moved, restore) {
         (Err(err), Some(restore)) => Err(match commit(restore, PlacementVisibility::Show) {
             Ok(()) => err,
@@ -280,13 +289,33 @@ mod tests {
 
     #[test]
     fn a_taskbar_or_dock_is_a_bottom_bar_but_app_windows_are_not() {
-        let rect = |x, y, width, height| ScreenRect { x, y, width, height };
+        let rect = |x, y, width, height| ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        };
         let screen = rect(0.0, 0.0, 1736.0, 1133.0);
-        assert!(is_bottom_bar(screen, rect(0.0, 1085.0, 1736.0, 48.0)), "taskbar");
-        assert!(is_bottom_bar(screen, rect(400.0, 1056.0, 936.0, 77.0)), "dock");
-        assert!(!is_bottom_bar(screen, rect(0.0, 45.0, 1736.0, 1088.0)), "maximised window");
-        assert!(!is_bottom_bar(screen, rect(0.0, 1000.0, 300.0, 133.0)), "small window");
-        assert!(!is_bottom_bar(screen, rect(0.0, 900.0, 1736.0, 48.0)), "not at the edge");
+        assert!(
+            is_bottom_bar(screen, rect(0.0, 1085.0, 1736.0, 48.0)),
+            "taskbar"
+        );
+        assert!(
+            is_bottom_bar(screen, rect(400.0, 1056.0, 936.0, 77.0)),
+            "dock"
+        );
+        assert!(
+            !is_bottom_bar(screen, rect(0.0, 45.0, 1736.0, 1088.0)),
+            "maximised window"
+        );
+        assert!(
+            !is_bottom_bar(screen, rect(0.0, 1000.0, 300.0, 133.0)),
+            "small window"
+        );
+        assert!(
+            !is_bottom_bar(screen, rect(0.0, 900.0, 1736.0, 48.0)),
+            "not at the edge"
+        );
     }
 
     fn test_anchor(monitor_id: isize, center_x: i32, bottom_y: i32, dpi: u32) -> OverlayAnchor {
@@ -338,9 +367,21 @@ mod tests {
         let at_125 = overlay_placement(test_anchor(1, 1000, 900, 120), layout);
         let at_200 = overlay_placement(test_anchor(2, 2000, 1700, 192), layout);
 
-        assert_eq!(at_125.size, Size { width: 115, height: 35 });
+        assert_eq!(
+            at_125.size,
+            Size {
+                width: 115,
+                height: 35
+            }
+        );
         assert_eq!(at_125.position, Position { x: 943, y: 868 });
-        assert_eq!(at_200.size, Size { width: 184, height: 56 });
+        assert_eq!(
+            at_200.size,
+            Size {
+                width: 184,
+                height: 56
+            }
+        );
         assert_eq!(at_200.position, Position { x: 1908, y: 1648 });
     }
 
@@ -359,18 +400,39 @@ mod tests {
         // the page measured devicePixelRatio 2.2799999713897705. The window was
         // 624x860, 274x378 CSS pixels, and the 312 px menu lost 19 px each side.
         let text_114 = size(2.2799999713897705);
-        assert_eq!(text_114, Size { width: 712, height: 981 });
+        assert_eq!(
+            text_114,
+            Size {
+                width: 712,
+                height: 981
+            }
+        );
         assert!(text_114.width as f64 / 2.28 >= 312.0);
         assert!(text_114.height as f64 / 2.28 >= 430.0);
 
         // Text size 100%: unchanged.
-        assert_eq!(size(2.0), Size { width: 624, height: 860 });
+        assert_eq!(
+            size(2.0),
+            Size {
+                width: 624,
+                height: 860
+            }
+        );
         assert_eq!(
             OverlayLayoutSpec::from_css_pixels(92.0, 28.0, 1.25, 120),
-            OverlayLayoutSpec { width: 92.0, height: 28.0 }
+            OverlayLayoutSpec {
+                width: 92.0,
+                height: 28.0
+            }
         );
         // No usable ratio from the page: the CSS size as before.
-        assert_eq!(size(0.0), Size { width: 624, height: 860 });
+        assert_eq!(
+            size(0.0),
+            Size {
+                width: 624,
+                height: 860
+            }
+        );
     }
 
     #[test]
@@ -392,7 +454,10 @@ mod tests {
 
         assert_eq!(
             position_at(anchor, 100.0, 28.0),
-            Position { x: i32::MIN, y: i32::MIN + 2 }
+            Position {
+                x: i32::MIN,
+                y: i32::MIN + 2
+            }
         );
     }
 
@@ -514,7 +579,10 @@ mod tests {
     fn placement_at(x: i32, dpi: u32) -> OverlayPlacement {
         OverlayPlacement {
             position: Position { x, y: 900 },
-            size: Size { width: 100, height: 28 },
+            size: Size {
+                width: 100,
+                height: 28,
+            },
             dpi,
         }
     }
@@ -523,7 +591,12 @@ mod tests {
         visible: bool,
         drifts: usize,
         fails: Option<FakeFailure>,
-    ) -> (Result<u8, String>, FakeWindow, OverlayPlacement, OverlayPlacement) {
+    ) -> (
+        Result<u8, String>,
+        FakeWindow,
+        OverlayPlacement,
+        OverlayPlacement,
+    ) {
         let last_good = placement_at(0, 96);
         let target = placement_at(2000, 144);
         let window = std::cell::RefCell::new(FakeWindow {
@@ -559,11 +632,16 @@ mod tests {
             |placement| {
                 let mut window = window.borrow_mut();
                 if window.fails == Some(FakeFailure::Check) {
-                    return Err("GetWindowRect failed while verifying overlay placement".to_string());
+                    return Err(
+                        "GetWindowRect failed while verifying overlay placement".to_string()
+                    );
                 }
                 if window.drifts > 0 {
                     window.drifts -= 1;
-                    window.placement.size = Size { width: 150, height: 42 };
+                    window.placement.size = Size {
+                        width: 150,
+                        height: 42,
+                    };
                 }
                 Ok(window.placement == placement)
             },
@@ -597,10 +675,22 @@ mod tests {
         // Bug: a visible pill that failed to settle on another monitor was
         // left hidden, and the retry then treated it as hidden on purpose.
         let failures = [
-            (usize::MAX, None, "Windows did not settle the overlay at its committed DPI placement"),
-            (12, None, "Windows did not settle the overlay at its committed DPI placement"),
+            (
+                usize::MAX,
+                None,
+                "Windows did not settle the overlay at its committed DPI placement",
+            ),
+            (
+                12,
+                None,
+                "Windows did not settle the overlay at its committed DPI placement",
+            ),
             (0, Some(FakeFailure::Hide), "SetWindowPos failed (Hide)"),
-            (0, Some(FakeFailure::Check), "GetWindowRect failed while verifying overlay placement"),
+            (
+                0,
+                Some(FakeFailure::Check),
+                "GetWindowRect failed while verifying overlay placement",
+            ),
         ];
         for (drifts, fails, error) in failures {
             let (moved, window, last_good, _) = move_fake(true, drifts, fails);

@@ -16,11 +16,11 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-use openwhisper_core::{log_line, sync::lock};
 use openwhisper_core::overlay_geometry::{
     is_bottom_bar, overlay_bottom_anchor, overlay_placement, MonitorTransitionDebouncer,
     OverlayAnchor, OverlayLayoutSpec, ScreenRect,
 };
+use openwhisper_core::{log_line, sync::lock};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -190,7 +190,10 @@ fn cursor_anchor() -> Option<(OverlayAnchor, f64, String)> {
 /// Where the pill window goes on `anchor`'s screen: its top-left corner in points.
 fn pill_position(anchor: OverlayAnchor, scale: f64, layout: OverlayLayoutSpec) -> (f64, f64) {
     let placement = overlay_placement(anchor, layout);
-    (placement.position.x as f64 / scale, placement.position.y as f64 / scale)
+    (
+        placement.position.x as f64 / scale,
+        placement.position.y as f64 / scale,
+    )
 }
 
 /// The pill's screen and the page's last committed layout. Clones share
@@ -217,8 +220,10 @@ impl PillPlacement {
         let ns_window = unsafe { &*(ns_window as *const AnyObject) };
         unsafe {
             let main_height = CGDisplayPixelsHigh(CGMainDisplayID()) as f64;
-            let _: () = msg_send![ns_window, setContentSize: NSSize::new(layout.width, layout.height)];
-            let _: () = msg_send![ns_window, setFrameTopLeftPoint: NSPoint::new(x, main_height - y)];
+            let _: () =
+                msg_send![ns_window, setContentSize: NSSize::new(layout.width, layout.height)];
+            let _: () =
+                msg_send![ns_window, setFrameTopLeftPoint: NSPoint::new(x, main_height - y)];
         }
         *lock(&self.anchor) = Some(anchor);
         let scale = window.scale_factor().unwrap_or(1.0);
@@ -308,7 +313,10 @@ impl PillPlacement {
             loop {
                 let committed_anchor = Arc::clone(&self.anchor);
                 let Some((Some(cursor), committed)) = on_main_thread(app, move || {
-                    (cursor_anchor().map(|(anchor, ..)| anchor), *lock(&committed_anchor))
+                    (
+                        cursor_anchor().map(|(anchor, ..)| anchor),
+                        *lock(&committed_anchor),
+                    )
                 }) else {
                     break;
                 };

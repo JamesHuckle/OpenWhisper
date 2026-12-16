@@ -968,7 +968,10 @@ mod tests {
             .await;
 
         assert!(matches!(tidy, Err(ApiError::Unexpected(_))), "{tidy:?}");
-        assert!(matches!(transcript, Err(ApiError::Unexpected(_))), "{transcript:?}");
+        assert!(
+            matches!(transcript, Err(ApiError::Unexpected(_))),
+            "{transcript:?}"
+        );
         assert_eq!(server.received().len(), 2);
     }
 

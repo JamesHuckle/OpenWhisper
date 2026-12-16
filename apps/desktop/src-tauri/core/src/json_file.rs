@@ -167,7 +167,8 @@ mod tests {
         write_json_atomic(&path, &details("second", 2)).unwrap();
 
         assert_eq!(read(&path), Some(details("second", 2)));
-        let backup: Details = serde_json::from_slice(&fs::read(backup_path(&path)).unwrap()).unwrap();
+        let backup: Details =
+            serde_json::from_slice(&fs::read(backup_path(&path)).unwrap()).unwrap();
         assert_eq!(backup, details("first", 1));
         assert!(!temp_path(&path).exists(), "the temp file is renamed away");
         // The format stays the readable JSON the app always wrote.
@@ -232,7 +233,8 @@ mod tests {
 
         write_json_atomic(&path, &details("newest", 3)).unwrap();
 
-        let backup: Details = serde_json::from_slice(&fs::read(backup_path(&path)).unwrap()).unwrap();
+        let backup: Details =
+            serde_json::from_slice(&fs::read(backup_path(&path)).unwrap()).unwrap();
         assert_eq!(backup, details("old", 1));
         assert_eq!(read(&path), Some(details("newest", 3)));
     }
@@ -247,7 +249,8 @@ mod tests {
 
         write_json_atomic(&path, &details("newest", 3)).unwrap();
 
-        let backup: Details = serde_json::from_slice(&fs::read(backup_path(&path)).unwrap()).unwrap();
+        let backup: Details =
+            serde_json::from_slice(&fs::read(backup_path(&path)).unwrap()).unwrap();
         assert_eq!(backup, details("old", 1));
     }
 
@@ -260,7 +263,8 @@ mod tests {
                 let path = &path;
                 scope.spawn(move || {
                     for round in 0..50 {
-                        write_json_atomic(path, &details(&"x".repeat(round * 100), thread)).unwrap();
+                        write_json_atomic(path, &details(&"x".repeat(round * 100), thread))
+                            .unwrap();
                     }
                 });
             }

@@ -366,7 +366,9 @@ mod tests {
     #[test]
     fn private_file_store_round_trips_owner_only_and_deletes_when_missing() {
         let dir = tempfile::tempdir().unwrap();
-        let store = PrivateFileSecretStore { path: dir.path().join("keys").join("openai-api-key") };
+        let store = PrivateFileSecretStore {
+            path: dir.path().join("keys").join("openai-api-key"),
+        };
         assert_eq!(store.read().unwrap(), None);
         store.delete().unwrap();
         store.write("sk-first").unwrap();
@@ -533,7 +535,11 @@ mod tests {
     fn an_unparsable_backup_is_replaced_with_the_clean_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        fs::write(json_file::backup_path(&path), b"{\"openaiApiKey\": \"sk-legacy").unwrap();
+        fs::write(
+            json_file::backup_path(&path),
+            b"{\"openaiApiKey\": \"sk-legacy",
+        )
+        .unwrap();
 
         save_settings_file(&path, &AppSettings::default()).unwrap();
 
@@ -566,7 +572,10 @@ mod tests {
 
         let backup = fs::read_to_string(json_file::backup_path(&path)).unwrap();
         assert!(backup.contains("sk-legacy"));
-        assert!(!backup.contains("British"), "the backup is the previous file");
+        assert!(
+            !backup.contains("British"),
+            "the backup is the previous file"
+        );
     }
 
     #[test]
@@ -946,7 +955,10 @@ mod tests {
 
     #[test]
     fn the_microphone_stays_ready_two_minutes_unless_saved_otherwise() {
-        assert_eq!(AppSettings::default().microphone_ready, MicrophoneReady::TwoMinutes);
+        assert_eq!(
+            AppSettings::default().microphone_ready,
+            MicrophoneReady::TwoMinutes
+        );
         let off: AppSettings = serde_json::from_value(json!({ "microphoneReady": "off" })).unwrap();
         assert_eq!(off.microphone_ready, MicrophoneReady::Off);
         // A value from a later version does not lose the other settings.
@@ -1008,7 +1020,10 @@ mod tests {
         assert_eq!(masked_api_key_preview("   "), None);
         assert_eq!(masked_api_key_preview(" abc "), Some("abc".into()));
         assert_eq!(masked_api_key_preview("abcd"), Some("abcd".into()));
-        assert_eq!(masked_api_key_preview(" abcde "), Some("abcd********".into()));
+        assert_eq!(
+            masked_api_key_preview(" abcde "),
+            Some("abcd********".into())
+        );
     }
 
     #[test]

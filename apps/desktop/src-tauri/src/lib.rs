@@ -16,8 +16,8 @@ mod text_inserter;
 mod text_inserter;
 
 use openwhisper_core::{
-    ctrl_space_shortcut, debug_log, log_line, overlay_geometry, paste_target, recording_store, recordings, settings,
-    sync, transcriber, transcription_sessions,
+    ctrl_space_shortcut, debug_log, log_line, overlay_geometry, paste_target, recording_store,
+    recordings, settings, sync, transcriber, transcription_sessions,
 };
 
 use anyhow::{anyhow, Result};
@@ -228,8 +228,15 @@ fn recording_finish(
     error: String,
 ) -> Result<(), String> {
     let root = recordings_root(&app_handle)?;
-    finish_recording(&state.recordings, &root, &recording_id, status, transcript, error)
-        .map_err(|e| e.to_string())
+    finish_recording(
+        &state.recordings,
+        &root,
+        &recording_id,
+        status,
+        transcript,
+        error,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -473,7 +480,11 @@ async fn overlay_apply_layout(
     // macOS places, shows and hides the pill in one job on the main thread,
     // in order with reveal_window's (mac_overlay_positioner.rs).
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    if state.pill.apply_layout(&window, width, height, device_pixel_ratio, visible).await? {
+    if state
+        .pill
+        .apply_layout(&window, width, height, device_pixel_ratio, visible)
+        .await?
+    {
         return Ok(());
     }
     // Windows' text size is the only reason the page's CSS pixels differ from
@@ -529,7 +540,9 @@ fn load_settings_and_api_key(app_handle: &AppHandle) -> AppSettings {
 /// password after every rebuild of a self-signed app (no Apple Team ID).
 #[cfg(target_os = "macos")]
 fn api_key_store(settings_path: &Path) -> settings::PrivateFileSecretStore {
-    settings::PrivateFileSecretStore { path: settings_path.with_file_name("openai-api-key") }
+    settings::PrivateFileSecretStore {
+        path: settings_path.with_file_name("openai-api-key"),
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -624,7 +637,9 @@ fn reveal_window(app: &AppHandle, intent: OverlayRevealIntent) {
     // the pill, so it never undoes a move. Never on the main thread, then:
     // main-thread callers go through off_main_thread.
     #[cfg(target_os = "windows")]
-    app.state::<Arc<AppState>>().pill.while_placing(|| place_and_show(app, intent));
+    app.state::<Arc<AppState>>()
+        .pill
+        .while_placing(|| place_and_show(app, intent));
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     place_and_show(app, intent);
 }
@@ -645,7 +660,11 @@ fn place_and_show(app: &AppHandle, intent: OverlayRevealIntent) {
     if let Some(window) = app.get_webview_window("main") {
         // Placed for the page's newest layout before it is shown.
         #[cfg(any(target_os = "windows", target_os = "macos"))]
-        match app.state::<Arc<AppState>>().pill.place_before_reveal(&window) {
+        match app
+            .state::<Arc<AppState>>()
+            .pill
+            .place_before_reveal(&window)
+        {
             Ok(true) => {}
             // Windows, only before the page's first layout: the page shows itself
             // then, and is not loaded yet to open the settings menu.
@@ -681,7 +700,10 @@ fn place_and_show(app: &AppHandle, intent: OverlayRevealIntent) {
         // the reveal, never before.
         let _ = window.emit(
             "overlay-revealed",
-            OverlayReveal { focused: intent.should_focus(), open_settings: intent.opens_settings() },
+            OverlayReveal {
+                focused: intent.should_focus(),
+                open_settings: intent.opens_settings(),
+            },
         );
     }
 }
@@ -716,7 +738,9 @@ fn setup_tray(app: &tauri::App) -> Result<()> {
                 #[cfg(not(target_os = "macos"))]
                 off_main_thread(app, |app| reveal_window(app, OverlayRevealIntent::Settings));
             }
-            "show" => off_main_thread(app, |app| reveal_window(app, OverlayRevealIntent::Interactive)),
+            "show" => off_main_thread(app, |app| {
+                reveal_window(app, OverlayRevealIntent::Interactive)
+            }),
             "record" => {
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
                 text_inserter::track_foreground();
@@ -779,7 +803,10 @@ fn stop_reloaded_page(webview: &tauri::Webview) {
             return;
         };
         if let Err(error) = close_left_open(&state.recordings, &root, page) {
-            log_line!("recording", "closing a reloaded page's recordings failed: {error}");
+            log_line!(
+                "recording",
+                "closing a reloaded page's recordings failed: {error}"
+            );
         }
     });
 }
@@ -827,7 +854,9 @@ fn start_shortcuts_and_cursor_follow(app: &AppHandle) {
     // The pill follows the cursor to whichever screen it is on.
     let app = app.clone();
     std::thread::spawn(move || {
-        app.state::<Arc<AppState>>().pill.follow_cursor_monitor(&app, monitor_woken)
+        app.state::<Arc<AppState>>()
+            .pill
+            .follow_cursor_monitor(&app, monitor_woken)
     });
 }
 
@@ -876,7 +905,8 @@ pub fn run() {
             // Before anything can start a recording or a transcription: setup
             // runs on the main thread, so no command is handled until it ends.
             if let Err(error) = recordings_root(app.handle())
-                .and_then(|root| recover_interrupted(&root).map_err(|e| e.to_string())) {
+                .and_then(|root| recover_interrupted(&root).map_err(|e| e.to_string()))
+            {
                 log_line!("recording", "recovery failed: {error}");
             }
             let emit_app = app.handle().clone();
@@ -892,7 +922,10 @@ pub fn run() {
                 }
                 Err(error) => log_line!("transcriber", "{error}"),
             }
-            use_settings(&app.state::<Arc<AppState>>(), load_settings_and_api_key(app.handle()));
+            use_settings(
+                &app.state::<Arc<AppState>>(),
+                load_settings_and_api_key(app.handle()),
+            );
 
             // macOS: the pill is above every window, on every Space and over
             // full-screen apps, as Windows' topmost pill is.

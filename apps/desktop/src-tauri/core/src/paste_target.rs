@@ -177,7 +177,10 @@ mod tests {
             foreground_is_target: false,
             ..steady()
         };
-        assert_eq!(decide_live(&other_window, true), Some(Blocked::WindowChanged));
+        assert_eq!(
+            decide_live(&other_window, true),
+            Some(Blocked::WindowChanged)
+        );
         let closed = Observation {
             target_alive: false,
             ..steady()
@@ -187,7 +190,10 @@ mod tests {
             same_field: Some(false),
             ..steady()
         };
-        assert_eq!(decide_live(&other_field, false), Some(Blocked::FieldChanged));
+        assert_eq!(
+            decide_live(&other_field, false),
+            Some(Blocked::FieldChanged)
+        );
     }
 
     #[test]

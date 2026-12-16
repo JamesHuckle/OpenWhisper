@@ -1290,12 +1290,18 @@ mod tests {
         let touched = || panic!("the recording was touched");
 
         assert_eq!(
-            h.sessions.finalize(&id, touched, h.save()).await.unwrap_err(),
+            h.sessions
+                .finalize(&id, touched, h.save())
+                .await
+                .unwrap_err(),
             "bad_request: Session is already finalizing"
         );
         h.sessions.stop(&id).unwrap();
         assert_eq!(
-            h.sessions.finalize(&id, touched, h.save()).await.unwrap_err(),
+            h.sessions
+                .finalize(&id, touched, h.save())
+                .await
+                .unwrap_err(),
             "bad_request: Unknown session_id"
         );
         running.await.unwrap().unwrap();
@@ -1379,7 +1385,10 @@ mod tests {
         let h = harness("http://127.0.0.1:9/v1");
         let id = h.start("gpt-transcribe", true, "").await;
 
-        let refused = h.sessions.finalize(&id, || Err("unreadable".into()), h.save()).await;
+        let refused = h
+            .sessions
+            .finalize(&id, || Err("unreadable".into()), h.save())
+            .await;
 
         assert_eq!(refused.unwrap_err(), "unreadable");
         assert!(h.events().is_empty());
@@ -1483,7 +1492,10 @@ mod tests {
             .unwrap();
 
         let event = &h.events.lock().unwrap()[0]["event"];
-        assert_eq!((&event["text"], &event["saved"]), (&json!(DICTATED), &json!(false)));
+        assert_eq!(
+            (&event["text"], &event["saved"]),
+            (&json!(DICTATED), &json!(false))
+        );
     }
 
     #[tokio::test]
@@ -1506,7 +1518,10 @@ mod tests {
             "bad_request: Unknown session_id"
         );
         assert_eq!(
-            h.sessions.finalize(&id, || unreachable!(), h.save()).await.unwrap_err(),
+            h.sessions
+                .finalize(&id, || unreachable!(), h.save())
+                .await
+                .unwrap_err(),
             "bad_request: Unknown session_id"
         );
     }
@@ -1689,7 +1704,10 @@ mod tests {
         let started = starting.await.unwrap().unwrap();
         assert!(reloaded.elapsed() < Duration::from_secs(5));
         assert!(!started.live);
-        assert!(h.sessions.stop(&started.session_id).is_err(), "it is forgotten");
+        assert!(
+            h.sessions.stop(&started.session_id).is_err(),
+            "it is forgotten"
+        );
     }
 
     #[tokio::test]

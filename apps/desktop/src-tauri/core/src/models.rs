@@ -86,8 +86,14 @@ mod tests {
 
     #[test]
     fn saved_legacy_models_move_to_their_replacement() {
-        assert_eq!(migrate_transcription_model("gpt-4o-mini-transcribe"), "gpt-transcribe");
-        assert_eq!(migrate_transcription_model("gpt-4o-transcribe"), "gpt-transcribe");
+        assert_eq!(
+            migrate_transcription_model("gpt-4o-mini-transcribe"),
+            "gpt-transcribe"
+        );
+        assert_eq!(
+            migrate_transcription_model("gpt-4o-transcribe"),
+            "gpt-transcribe"
+        );
         assert_eq!(
             migrate_transcription_model("gpt-realtime-transcribe"),
             "gpt-live-transcribe"
@@ -102,9 +108,14 @@ mod tests {
     #[test]
     fn every_shared_entry_points_at_an_offered_model() {
         let models = shared();
-        assert!(is_supported_transcription_model(&models.default_transcription_model));
+        assert!(is_supported_transcription_model(
+            &models.default_transcription_model
+        ));
         for replacement in models.legacy_transcription_models.values() {
-            assert!(is_supported_transcription_model(replacement), "{replacement}");
+            assert!(
+                is_supported_transcription_model(replacement),
+                "{replacement}"
+            );
         }
     }
 
@@ -118,8 +129,14 @@ mod tests {
 
     #[test]
     fn saved_legacy_transcription_models_migrate() {
-        assert_eq!(migrate_transcription_model("gpt-4o-mini-transcribe"), "gpt-transcribe");
-        assert_eq!(migrate_transcription_model("gpt-4o-transcribe"), "gpt-transcribe");
+        assert_eq!(
+            migrate_transcription_model("gpt-4o-mini-transcribe"),
+            "gpt-transcribe"
+        );
+        assert_eq!(
+            migrate_transcription_model("gpt-4o-transcribe"),
+            "gpt-transcribe"
+        );
         assert_eq!(
             migrate_transcription_model("gpt-realtime-transcribe"),
             "gpt-live-transcribe"

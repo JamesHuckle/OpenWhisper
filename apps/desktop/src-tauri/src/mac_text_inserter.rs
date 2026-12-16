@@ -27,10 +27,10 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSData, NSString};
 use openwhisper_core::ctrl_space_shortcut::CTRL_SPACE;
+use openwhisper_core::log_line;
 use openwhisper_core::overlay_geometry::cursor_entered_new_monitor;
 use openwhisper_core::paste_target::{self, Blocked, FinalWrite, Observation, WriteOutcome};
 use openwhisper_core::sync::lock;
-use openwhisper_core::log_line;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicI32, AtomicIsize, AtomicPtr, Ordering};
 use std::sync::mpsc::Sender;
@@ -54,8 +54,12 @@ struct CGPoint {
     x: f64,
     y: f64,
 }
-type CGEventTapCallBack =
-    extern "C" fn(proxy: *mut c_void, kind: u32, event: CGEventRef, info: *mut c_void) -> CGEventRef;
+type CGEventTapCallBack = extern "C" fn(
+    proxy: *mut c_void,
+    kind: u32,
+    event: CGEventRef,
+    info: *mut c_void,
+) -> CGEventRef;
 
 const SESSION_EVENT_TAP: u32 = 1;
 const HEAD_INSERT_EVENT_TAP: u32 = 0;
@@ -95,7 +99,8 @@ extern "C" {
     fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     fn CGEventGetFlags(event: CGEventRef) -> u64;
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
-    fn CGGetDisplaysWithPoint(point: CGPoint, max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGGetDisplaysWithPoint(point: CGPoint, max: u32, displays: *mut u32, count: *mut u32)
+        -> i32;
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> CGEventRef;
     fn CGEventSetFlags(event: CGEventRef, flags: u64);
     fn CGEventPost(tap: u32, event: CGEventRef);
@@ -261,7 +266,10 @@ fn put_text_on_pasteboard(pasteboard: &NSPasteboard, text: &str) -> Result<isize
 /// clipboard. Something copied before Cmd+V is kept and nothing is pasted.
 fn paste_restoring_clipboard(text: &str, pid: i32) -> Result<WriteOutcome, String> {
     if !unsafe { CGPreflightPostEventAccess() } {
-        log_line!("paste", "no Accessibility access: text left on the clipboard");
+        log_line!(
+            "paste",
+            "no Accessibility access: text left on the clipboard"
+        );
         return copy_instead(text, Blocked::InputRefused);
     }
     let pasteboard = NSPasteboard::generalPasteboard();
@@ -279,7 +287,10 @@ fn paste_restoring_clipboard(text: &str, pid: i32) -> Result<WriteOutcome, Strin
         return Err("something else was copied before the transcript could be pasted".into());
     }
     if !press_command_v() {
-        log_line!("paste", "could not make the Cmd+V key events: text left on the clipboard");
+        log_line!(
+            "paste",
+            "could not make the Cmd+V key events: text left on the clipboard"
+        );
         return Ok(WriteOutcome::Copied(Blocked::InputRefused));
     }
     // Both key events were sent; the target reads the clipboard later, so a
@@ -335,9 +346,8 @@ fn restore_pasteboard(pasteboard: &NSPasteboard, saved: &SavedPasteboard) {
 
 /// Sends Cmd+V; false, sending nothing, when either key event cannot be made.
 fn press_command_v() -> bool {
-    let events = [true, false].map(|down| unsafe {
-        CGEventCreateKeyboardEvent(std::ptr::null(), KEY_V, down)
-    });
+    let events = [true, false]
+        .map(|down| unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), KEY_V, down) });
     let made = events.iter().all(|event| !event.is_null());
     for event in events.into_iter().filter(|event| !event.is_null()) {
         unsafe {
@@ -391,7 +401,10 @@ fn reenable_if_disabled(tap: &AtomicPtr<c_void>, kind: u32, name: &str) -> bool 
     if kind != EVENT_TAP_DISABLED_BY_TIMEOUT && kind != EVENT_TAP_DISABLED_BY_USER_INPUT {
         return false;
     }
-    log_line!("shortcut", "{name} tap disabled by macOS (kind={kind:#x}): turning it back on");
+    log_line!(
+        "shortcut",
+        "{name} tap disabled by macOS (kind={kind:#x}): turning it back on"
+    );
     let tap = tap.load(Ordering::Relaxed);
     if !tap.is_null() {
         unsafe { CGEventTapEnable(tap, true) };
@@ -438,7 +451,10 @@ unsafe fn install_cursor_tap() {
         std::ptr::null_mut(),
     );
     if tap.is_null() {
-        log_line!("shortcut", "cursor tap refused: the pill checks the cursor's screen every 5 s");
+        log_line!(
+            "shortcut",
+            "cursor tap refused: the pill checks the cursor's screen every 5 s"
+        );
         return;
     }
     MOUSE_TAP.store(tap, Ordering::Relaxed);
@@ -472,7 +488,12 @@ pub fn install_input_hooks(monitor_wake: Sender<()>) {
     let tap = loop {
         let access = unsafe { (CGPreflightPostEventAccess(), CGPreflightListenEventAccess()) };
         if logged_access != Some(access) {
-            log_line!("shortcut", "access: Accessibility={} Input Monitoring={}", access.0, access.1);
+            log_line!(
+                "shortcut",
+                "access: Accessibility={} Input Monitoring={}",
+                access.0,
+                access.1
+            );
             logged_access = Some(access);
         }
         let tap = unsafe {
@@ -489,7 +510,10 @@ pub fn install_input_hooks(monitor_wake: Sender<()>) {
             break tap;
         }
         if access.0 && !access.1 && !asked_input_monitoring {
-            log_line!("shortcut", "tap refused with Accessibility on: asking for Input Monitoring");
+            log_line!(
+                "shortcut",
+                "tap refused with Accessibility on: asking for Input Monitoring"
+            );
             unsafe { CGRequestListenEventAccess() };
             asked_input_monitoring = true;
         }

@@ -174,10 +174,18 @@ mod platform {
         }
         // The system default may have moved, to headphones for example.
         microphone != "default"
-            || cpal::default_host()
-                .default_input_device()
-                .and_then(|device| device.name().ok())
-                .is_some_and(|name| name == open.started.device)
+            || default_microphone().is_some_and(|name| name == open.started.device)
+    }
+
+    /// The name of the microphone "default" opens: the system default, but
+    /// the Mac's own microphone in place of a Bluetooth headset's. A headset
+    /// microphone opened cold sends silence first (Bose Open Earbuds Ultra,
+    /// 16 Dec 2026: 171-939 ms of zeros against about 4 ms for the MacBook's)
+    /// and switches the headset to call mode, which also drops its music to
+    /// call quality. Picking the headset in the menu still opens it.
+    fn default_microphone() -> Option<String> {
+        let system_default = cpal::default_host().default_input_device()?.name().ok()?;
+        Some(core_audio::built_in_instead_of_bluetooth().unwrap_or(system_default))
     }
 
     /// Asks the microphone's thread to start capture `capture_id`; the
@@ -204,8 +212,14 @@ mod platform {
 
     /// The microphone's thread ignores a stop for a capture not running.
     pub fn stop(capture_id: u32, keep_tail: bool) -> Result<(), String> {
-        let messages = OPEN.lock().unwrap().as_ref().map(|open| open.messages.clone());
-        let Some(messages) = messages else { return Ok(()) };
+        let messages = OPEN
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|open| open.messages.clone());
+        let Some(messages) = messages else {
+            return Ok(());
+        };
         let (done, finished) = mpsc::channel();
         let stop = Message::Stop {
             capture_id,
@@ -273,12 +287,17 @@ mod platform {
         messages: Sender<Message>,
     ) -> Result<(cpal::Stream, NativeMicrophoneStarted), String> {
         let host = cpal::default_host();
-        let picked = if microphone == "default" {
-            None
+        let wanted = if microphone == "default" {
+            default_microphone()
         } else {
-            host.input_devices()
+            Some(microphone.to_string())
+        };
+        let picked = match wanted {
+            Some(wanted) => host
+                .input_devices()
                 .map_err(|error| error.to_string())?
-                .find(|device| device.name().ok().as_deref() == Some(microphone))
+                .find(|device| device.name().ok().as_deref() == Some(wanted.as_str())),
+            None => None,
         };
         let fell_back = microphone != "default" && picked.is_none();
         let device = match picked {
@@ -388,7 +407,10 @@ mod platform {
             }
             let room_noise = self.gain.room_noise();
             if let Some(room_noise) = room_noise {
-                ROOM_NOISE.lock().unwrap().insert(device.to_string(), room_noise);
+                ROOM_NOISE
+                    .lock()
+                    .unwrap()
+                    .insert(device.to_string(), room_noise);
             }
             log_line!(
                 "microphone",
@@ -422,11 +444,13 @@ mod platform {
         let mut idle_since = Instant::now();
         let closed_because = loop {
             let message = match recording.is_none().then(|| close_at(idle_since)).flatten() {
-                Some(close) => match inbox.recv_timeout(close.saturating_duration_since(Instant::now())) {
-                    Ok(message) => message,
-                    Err(RecvTimeoutError::Timeout) => break "ready time over".to_string(),
-                    Err(RecvTimeoutError::Disconnected) => break "app closing".to_string(),
-                },
+                Some(close) => {
+                    match inbox.recv_timeout(close.saturating_duration_since(Instant::now())) {
+                        Ok(message) => message,
+                        Err(RecvTimeoutError::Timeout) => break "ready time over".to_string(),
+                        Err(RecvTimeoutError::Disconnected) => break "app closing".to_string(),
+                    }
+                }
                 None => match inbox.recv() {
                     Ok(message) => message,
                     Err(_) => break "app closing".to_string(),
@@ -466,8 +490,14 @@ mod platform {
                     keep_tail,
                     done,
                 } => {
-                    if recording.as_ref().is_some_and(|r| r.capture_id == capture_id) {
-                        recording.take().expect("the recording").end(keep_tail, device);
+                    if recording
+                        .as_ref()
+                        .is_some_and(|r| r.capture_id == capture_id)
+                    {
+                        recording
+                            .take()
+                            .expect("the recording")
+                            .end(keep_tail, device);
                         idle_since = Instant::now();
                     }
                     let _ = done.send(());
@@ -488,6 +518,200 @@ mod platform {
             recording.end(true, device);
         }
         log_line!("microphone", "closed {device}: {closed_because}");
+    }
+
+    /// What cpal does not tell: how each microphone connects, and whether
+    /// the lid is shut. Plain CoreAudio and IOKit calls.
+    mod core_audio {
+        use std::ffi::{c_char, c_void, CStr};
+
+        #[repr(C)]
+        struct Address {
+            selector: u32,
+            scope: u32,
+            element: u32,
+        }
+
+        const fn code(name: &[u8; 4]) -> u32 {
+            u32::from_be_bytes(*name)
+        }
+        const SYSTEM: u32 = 1;
+        const GLOBAL: u32 = code(b"glob");
+        const INPUT: u32 = code(b"inpt");
+        const DEFAULT_INPUT: u32 = code(b"dIn ");
+        const DEVICES: u32 = code(b"dev#");
+        const STREAMS: u32 = code(b"stm#");
+        const TRANSPORT: u32 = code(b"tran");
+        /// The name cpal and the menu use.
+        const NAME: u32 = code(b"lnam");
+        const BUILT_IN: u32 = code(b"bltn");
+        const BLUETOOTH: [u32; 2] = [code(b"blue"), code(b"blea")];
+        const UTF8: u32 = 0x0800_0100;
+
+        #[link(name = "CoreAudio", kind = "framework")]
+        extern "C" {
+            fn AudioObjectGetPropertyDataSize(
+                object: u32,
+                address: *const Address,
+                qualifier_size: u32,
+                qualifier: *const c_void,
+                size: *mut u32,
+            ) -> i32;
+            fn AudioObjectGetPropertyData(
+                object: u32,
+                address: *const Address,
+                qualifier_size: u32,
+                qualifier: *const c_void,
+                size: *mut u32,
+                data: *mut c_void,
+            ) -> i32;
+        }
+        #[link(name = "CoreFoundation", kind = "framework")]
+        extern "C" {
+            static kCFBooleanTrue: *const c_void;
+            fn CFStringCreateWithCString(
+                allocator: *const c_void,
+                text: *const c_char,
+                encoding: u32,
+            ) -> *const c_void;
+            fn CFStringGetCString(
+                text: *const c_void,
+                buffer: *mut c_char,
+                size: isize,
+                encoding: u32,
+            ) -> u8;
+            fn CFRelease(object: *const c_void);
+        }
+        #[link(name = "IOKit", kind = "framework")]
+        extern "C" {
+            fn IOServiceMatching(name: *const c_char) -> *mut c_void;
+            fn IOServiceGetMatchingService(main_port: u32, matching: *mut c_void) -> u32;
+            fn IORegistryEntryCreateCFProperty(
+                entry: u32,
+                key: *const c_void,
+                allocator: *const c_void,
+                options: u32,
+            ) -> *const c_void;
+            fn IOObjectRelease(object: u32) -> i32;
+        }
+
+        /// The name of the Mac's own microphone when the system default is a
+        /// Bluetooth one; None otherwise, or with the lid shut, when the
+        /// built-in microphone hears nothing.
+        pub fn built_in_instead_of_bluetooth() -> Option<String> {
+            let system_default = values::<u32>(SYSTEM, DEFAULT_INPUT, GLOBAL)
+                .first()
+                .copied()?;
+            if !BLUETOOTH.contains(&transport(system_default)?) || lid_shut() {
+                return None;
+            }
+            values::<u32>(SYSTEM, DEVICES, GLOBAL)
+                .into_iter()
+                .find(|&device| {
+                    transport(device) == Some(BUILT_IN)
+                        && !values::<u32>(device, STREAMS, INPUT).is_empty()
+                })
+                .and_then(name)
+        }
+
+        fn transport(device: u32) -> Option<u32> {
+            values::<u32>(device, TRANSPORT, GLOBAL).first().copied()
+        }
+
+        fn name(device: u32) -> Option<String> {
+            let text = values::<*const c_void>(device, NAME, GLOBAL)
+                .first()
+                .copied()?;
+            let mut buffer = [0 as c_char; 256];
+            // SAFETY: `text` is a CFString this call owns; it is released once read.
+            let read = unsafe {
+                let read =
+                    CFStringGetCString(text, buffer.as_mut_ptr(), buffer.len() as isize, UTF8);
+                CFRelease(text);
+                read
+            };
+            // SAFETY: CFStringGetCString wrote a NUL-terminated string when it succeeded.
+            (read != 0).then(|| {
+                unsafe { CStr::from_ptr(buffer.as_ptr()) }
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        }
+
+        /// A property's values; empty when the object lacks it.
+        fn values<T: Copy>(object: u32, selector: u32, scope: u32) -> Vec<T> {
+            let address = Address {
+                selector,
+                scope,
+                element: 0,
+            };
+            let mut size = 0u32;
+            // SAFETY: plain CoreAudio calls; `values` holds `size` bytes for the second.
+            unsafe {
+                if AudioObjectGetPropertyDataSize(object, &address, 0, std::ptr::null(), &mut size)
+                    != 0
+                {
+                    return Vec::new();
+                }
+                let mut values = Vec::<T>::with_capacity(size as usize / std::mem::size_of::<T>());
+                if AudioObjectGetPropertyData(
+                    object,
+                    &address,
+                    0,
+                    std::ptr::null(),
+                    &mut size,
+                    values.as_mut_ptr().cast(),
+                ) != 0
+                {
+                    return Vec::new();
+                }
+                values.set_len(size as usize / std::mem::size_of::<T>());
+                values
+            }
+        }
+
+        /// True with a MacBook's lid shut (IOPMrootDomain's AppleClamshellState).
+        fn lid_shut() -> bool {
+            // SAFETY: plain IOKit and CoreFoundation calls; each object made is released.
+            unsafe {
+                let root =
+                    IOServiceGetMatchingService(0, IOServiceMatching(c"IOPMrootDomain".as_ptr()));
+                if root == 0 {
+                    return false;
+                }
+                let key = CFStringCreateWithCString(
+                    std::ptr::null(),
+                    c"AppleClamshellState".as_ptr(),
+                    UTF8,
+                );
+                let state = IORegistryEntryCreateCFProperty(root, key, std::ptr::null(), 0);
+                CFRelease(key);
+                IOObjectRelease(root);
+                if state.is_null() {
+                    return false;
+                }
+                let shut = state == kCFBooleanTrue;
+                CFRelease(state);
+                shut
+            }
+        }
+
+        #[cfg(test)]
+        mod tests {
+            /// Runs the real calls on this Mac: with a Bluetooth headset as the
+            /// system default and the lid open, prints the built-in microphone.
+            #[test]
+            fn names_the_built_in_microphone_only_for_a_bluetooth_default() {
+                let swap = super::built_in_instead_of_bluetooth();
+                println!("lid_shut={} swap={swap:?}", super::lid_shut());
+                if let Some(name) = swap {
+                    assert!(
+                        super::super::list().unwrap().contains(&name),
+                        "{name} is not a cpal microphone"
+                    );
+                }
+            }
+        }
     }
 }
 

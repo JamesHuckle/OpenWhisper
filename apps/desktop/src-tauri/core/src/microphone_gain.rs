@@ -179,8 +179,8 @@ impl MicrophoneGain {
         let measurable = self.blocks_live > FADE_IN_BLOCKS;
         self.blocks_heard += 1;
         self.blocks_measurable += measurable as usize;
-        let seeded = self.recent_levels.len() < SEED_BLOCKS
-            && self.blocks_measurable <= NOISE_WINDOW_BLOCKS;
+        let seeded =
+            self.recent_levels.len() < SEED_BLOCKS && self.blocks_measurable <= NOISE_WINDOW_BLOCKS;
         // A room louder than the last one counts from the seed's end with the
         // quietest level heard meanwhile, not with what is heard at its end,
         // which may be speech.
@@ -354,7 +354,10 @@ mod tests {
             for (from, to) in [(0.05, 0.25), (1.0, 1.4)] {
                 let part = |samples| rms_db(seconds(samples, zeros + from, zeros + to));
                 let gain = part(&output) - part(&input);
-                assert!(gain > 15.0, "{zeros} s of zeros, at {from} s: gain {gain} dB");
+                assert!(
+                    gain > 15.0,
+                    "{zeros} s of zeros, at {from} s: gain {gain} dB"
+                );
             }
         }
     }
@@ -366,8 +369,13 @@ mod tests {
             .iter()
             .flat_map(|&level| noise(level, 0.01))
             .collect();
-        let input = [noise(ROOM_NOISE, 0.02), vec![0.0; 4800], fade_in, noise(ROOM_NOISE, 3.0)]
-            .concat();
+        let input = [
+            noise(ROOM_NOISE, 0.02),
+            vec![0.0; 4800],
+            fade_in,
+            noise(ROOM_NOISE, 3.0),
+        ]
+        .concat();
         let mut gain = MicrophoneGain::default();
         let mut output = Vec::new();
         gain.push(&input, &mut output);

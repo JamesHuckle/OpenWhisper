@@ -294,7 +294,12 @@ mod tests {
         let mut writer = PcmWavWriter::create(&path.0, MICROPHONE_SAMPLE_RATE, start).unwrap();
         writer.append(&[1, 2], start).unwrap();
         // A piece that failed after its first byte reached the disk.
-        fs::OpenOptions::new().append(true).open(&path.0).unwrap().write_all(&[9]).unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path.0)
+            .unwrap()
+            .write_all(&[9])
+            .unwrap();
 
         writer.append(&[3, 4], start).unwrap();
         assert_eq!(writer.finish().unwrap(), 48);
@@ -310,7 +315,12 @@ mod tests {
         let mut writer = PcmWavWriter::create(&path.0, MICROPHONE_SAMPLE_RATE, start).unwrap();
         writer.append(&[1, 2], start).unwrap();
         // A piece longer than the next one failed part way, and cutting it off failed too.
-        fs::OpenOptions::new().append(true).open(&path.0).unwrap().write_all(&[9, 9, 9]).unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path.0)
+            .unwrap()
+            .write_all(&[9, 9, 9])
+            .unwrap();
         writer.failed_piece_not_cut_off = true;
 
         writer.append(&[3, 4], start).unwrap();

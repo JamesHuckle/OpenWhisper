@@ -93,12 +93,17 @@ pub fn append_audio(
     chunk: Vec<u8>,
 ) -> Result<(), String> {
     let recordings = lock(recordings);
-    let active = recordings.get(id).ok_or("This recording is no longer being saved")?;
+    let active = recordings
+        .get(id)
+        .ok_or("This recording is no longer being saved")?;
     if let Some(live) = &active.to_live {
         // Refused once the Live session has ended or could not open.
         let _ = live.send(chunk.clone());
     }
-    active.to_file.send(FileWork::Append(chunk)).map_err(|e| e.to_string())
+    active
+        .to_file
+        .send(FileWork::Append(chunk))
+        .map_err(|e| e.to_string())
 }
 
 /// Waits until an open recording's audio so far is in its WAV file. Fails if
@@ -109,7 +114,10 @@ pub fn wait_until_saved(
 ) -> Result<(), String> {
     let (reply, saved) = mpsc::sync_channel(1);
     match lock(recordings).get(id) {
-        Some(active) => active.to_file.send(FileWork::Report(reply)).map_err(|e| e.to_string())?,
+        Some(active) => active
+            .to_file
+            .send(FileWork::Report(reply))
+            .map_err(|e| e.to_string())?,
         None => return Ok(()),
     }
     saved.recv().map_err(|e| e.to_string())?
@@ -125,10 +133,7 @@ pub fn take_live_audio(
 
 /// Streams no more of a recording's audio, not even what is queued. A Live
 /// session still opening then streams none of it.
-pub fn stop_live_audio(
-    recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>,
-    id: &str,
-) {
+pub fn stop_live_audio(recordings: &std::sync::Mutex<HashMap<String, ActiveRecording>>, id: &str) {
     if let Some(active) = lock(recordings).get_mut(id) {
         active.to_live = None;
         active.live_stopped.cancel();
@@ -166,7 +171,10 @@ pub fn read_recording_metadata(root: &std::path::Path, id: &str) -> Result<Recor
     json_file::read_json_file(&path)?.ok_or_else(|| anyhow!("{} is missing", path.display()))
 }
 
-pub fn write_recording_metadata(root: &std::path::Path, metadata: &RecordingMetadata) -> Result<()> {
+pub fn write_recording_metadata(
+    root: &std::path::Path,
+    metadata: &RecordingMetadata,
+) -> Result<()> {
     json_file::write_json_atomic(&recording_metadata_path(root, &metadata.id), metadata)
 }
 
@@ -250,7 +258,14 @@ pub fn begin_transcription(
     root: &std::path::Path,
     id: &str,
 ) -> Result<RecordingMetadata> {
-    save_status(recordings, root, id, "transcribing".into(), String::new(), String::new())
+    save_status(
+        recordings,
+        root,
+        id,
+        "transcribing".into(),
+        String::new(),
+        String::new(),
+    )
 }
 
 /// Saves a recording's outcome, closing one still being written, then prunes
@@ -352,7 +367,10 @@ fn close_recording_file(
         return Ok(None);
     };
     drop(active.to_file);
-    let writer = active.writing.join().map_err(|_| anyhow!("The recording's writer stopped"))?;
+    let writer = active
+        .writing
+        .join()
+        .map_err(|_| anyhow!("The recording's writer stopped"))?;
     let mut metadata = active.metadata;
     metadata.bytes = writer.finish()?;
     Ok(Some(metadata))
@@ -430,16 +448,33 @@ pub fn begin_recording(
     )
     .map_err(|e| e.to_string())?;
     let bytes = writer.file_bytes();
-    let metadata =
-        new_metadata(&id, name, "microphone".into(), "audio/wav", "audio.wav", "recording", bytes);
+    let metadata = new_metadata(
+        &id,
+        name,
+        "microphone".into(),
+        "audio/wav",
+        "audio.wav",
+        "recording",
+        bytes,
+    );
     write_recording_metadata(root, &metadata).map_err(|e| e.to_string())?;
     let (to_file, queue) = mpsc::channel();
     let writing = std::thread::spawn(move || write_queued_audio(writer, queue));
     let (to_live, chunks) = live.then(unbounded_channel).unzip();
     let live_stopped = CancellationToken::new();
-    let live_audio = chunks.map(|chunks| LiveAudio { chunks, stopped: live_stopped.clone() });
-    let active =
-        ActiveRecording { metadata, to_file, writing, to_live, live_audio, live_stopped, page };
+    let live_audio = chunks.map(|chunks| LiveAudio {
+        chunks,
+        stopped: live_stopped.clone(),
+    });
+    let active = ActiveRecording {
+        metadata,
+        to_file,
+        writing,
+        to_live,
+        live_audio,
+        live_stopped,
+        page,
+    };
     lock(recordings).insert(id.clone(), active);
     // The page reloaded while this opened, perhaps after its page load closed
     // the files left open.
@@ -481,7 +516,15 @@ pub fn import_recording(
             return Err(format!("Could not copy the selected audio file: {error}"));
         }
     };
-    let metadata = new_metadata(&id, name, "import".into(), mime_type, &file_name, "saved", bytes);
+    let metadata = new_metadata(
+        &id,
+        name,
+        "import".into(),
+        mime_type,
+        &file_name,
+        "saved",
+        bytes,
+    );
     write_recording_metadata(root, &metadata).map_err(|e| e.to_string())?;
     prune_recordings(root, RECORDING_RETENTION_COUNT).map_err(|e| e.to_string())?;
     Ok(id)
@@ -502,7 +545,11 @@ mod tests {
             let id = format!("recording-{index}");
             let directory = root.join(&id);
             fs::create_dir_all(&directory).unwrap();
-            fs::write(directory.join("audio.wav"), recording_store::wav_header(0, 1, 2, 24_000)).unwrap();
+            fs::write(
+                directory.join("audio.wav"),
+                recording_store::wav_header(0, 1, 2, 24_000),
+            )
+            .unwrap();
             write_recording_metadata(
                 &root,
                 &RecordingMetadata {
@@ -537,14 +584,25 @@ mod tests {
     fn save_details(root: &std::path::Path, id: &str, created_at_ms: u128) {
         let (name, source, status) = (id.to_string(), "microphone".into(), "saved");
         let metadata = new_metadata(id, name, source, "audio/wav", "audio.wav", status, 44);
-        write_recording_metadata(root, &RecordingMetadata { created_at_ms, ..metadata }).unwrap();
+        write_recording_metadata(
+            root,
+            &RecordingMetadata {
+                created_at_ms,
+                ..metadata
+            },
+        )
+        .unwrap();
     }
 
     #[test]
     fn pruning_reads_no_details_until_there_are_more_folders_than_it_keeps() {
         let root = std::env::temp_dir().join(format!("openwhisper-prune-test-{}", Uuid::new_v4()));
-        let details_reads =
-            || lock(&DETAILS_READS).iter().filter(|path| path.starts_with(&root)).count();
+        let details_reads = || {
+            lock(&DETAILS_READS)
+                .iter()
+                .filter(|path| path.starts_with(&root))
+                .count()
+        };
         for index in 1..=RECORDING_RETENTION_COUNT {
             save_details(&root, &format!("recording-{index}"), index as u128);
         }
@@ -552,26 +610,42 @@ mod tests {
         prune_recordings(&root, RECORDING_RETENTION_COUNT).unwrap();
 
         assert_eq!(details_reads(), 0);
-        assert_eq!(fs::read_dir(&root).unwrap().count(), RECORDING_RETENTION_COUNT);
+        assert_eq!(
+            fs::read_dir(&root).unwrap().count(),
+            RECORDING_RETENTION_COUNT
+        );
 
         save_details(&root, "newest", 11);
         prune_recordings(&root, RECORDING_RETENTION_COUNT).unwrap();
 
         assert_eq!(details_reads(), RECORDING_RETENTION_COUNT + 1);
         assert!(!root.join("recording-1").exists());
-        assert_eq!(fs::read_dir(&root).unwrap().count(), RECORDING_RETENTION_COUNT);
+        assert_eq!(
+            fs::read_dir(&root).unwrap().count(),
+            RECORDING_RETENTION_COUNT
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn pruning_keeps_an_old_recording_still_being_recorded_or_transcribed() {
         let root = std::env::temp_dir().join(format!("openwhisper-prune-test-{}", Uuid::new_v4()));
-        let statuses = [("recording", "recording"), ("transcribing", "transcribing"), ("done", "complete")];
+        let statuses = [
+            ("recording", "recording"),
+            ("transcribing", "transcribing"),
+            ("done", "complete"),
+        ];
         for (id, status) in statuses {
             save_details(&root, id, 0);
             let metadata = read_recording_metadata(&root, id).unwrap();
-            write_recording_metadata(&root, &RecordingMetadata { status: status.into(), ..metadata })
-                .unwrap();
+            write_recording_metadata(
+                &root,
+                &RecordingMetadata {
+                    status: status.into(),
+                    ..metadata
+                },
+            )
+            .unwrap();
         }
         for index in 1..=RECORDING_RETENTION_COUNT {
             save_details(&root, &format!("recording-{index}"), index as u128);
@@ -582,7 +656,10 @@ mod tests {
         assert!(root.join("recording").exists());
         assert!(root.join("transcribing").exists());
         assert!(!root.join("done").exists());
-        assert_eq!(fs::read_dir(&root).unwrap().count(), RECORDING_RETENTION_COUNT + 2);
+        assert_eq!(
+            fs::read_dir(&root).unwrap().count(),
+            RECORDING_RETENTION_COUNT + 2
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -596,7 +673,10 @@ mod tests {
 
         prune_recordings(&root, RECORDING_RETENTION_COUNT).unwrap();
 
-        assert_eq!(fs::read_dir(&root).unwrap().count(), RECORDING_RETENTION_COUNT + 1);
+        assert_eq!(
+            fs::read_dir(&root).unwrap().count(),
+            RECORDING_RETENTION_COUNT + 1
+        );
 
         save_details(&root, "oldest", 0);
         save_details(&root, "oldest", 0);
@@ -606,7 +686,10 @@ mod tests {
 
         assert!(!root.join("oldest").exists());
         assert!(root.join("unreadable").exists());
-        assert_eq!(list_recording_metadata(&root).unwrap().len(), RECORDING_RETENTION_COUNT);
+        assert_eq!(
+            list_recording_metadata(&root).unwrap().len(),
+            RECORDING_RETENTION_COUNT
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -635,11 +718,17 @@ mod tests {
 
         let menu = list_menu_recordings(&root).unwrap();
         let ids: Vec<&str> = menu.iter().map(|recording| recording.id.as_str()).collect();
-        assert_eq!(ids, ["recording-5", "recording-4", "recording-3", "recording-2"]);
+        assert_eq!(
+            ids,
+            ["recording-5", "recording-4", "recording-3", "recording-2"]
+        );
         for recording in &menu {
             assert_eq!(
                 recording.transcript,
-                format!("The whole transcript of {}, every word.", recording.id.replace('-', " "))
+                format!(
+                    "The whole transcript of {}, every word.",
+                    recording.id.replace('-', " ")
+                )
             );
         }
         // Retention and recovery still see every recording.
@@ -666,7 +755,11 @@ mod tests {
         metadata.status = "saved".to_string();
         write_recording_metadata(&root, &metadata).unwrap();
         // The app stopped part way through writing the details.
-        fs::write(recording_metadata_path(&root, "recording"), b"{\"id\": \"rec").unwrap();
+        fs::write(
+            recording_metadata_path(&root, "recording"),
+            b"{\"id\": \"rec",
+        )
+        .unwrap();
 
         let listed = list_recording_metadata(&root).unwrap();
         assert_eq!(listed.len(), 1);
@@ -689,8 +782,14 @@ mod tests {
         root: &std::path::Path,
     ) -> (std::sync::Mutex<HashMap<String, ActiveRecording>>, String) {
         let recordings = std::sync::Mutex::new(HashMap::new());
-        let id = begin_recording(&recordings, root, "Active".into(), false, &AtomicU64::new(0))
-            .unwrap();
+        let id = begin_recording(
+            &recordings,
+            root,
+            "Active".into(),
+            false,
+            &AtomicU64::new(0),
+        )
+        .unwrap();
         append_four_bytes(&recordings, &id);
         (recordings, id)
     }
@@ -711,11 +810,17 @@ mod tests {
         let details = read_recording_metadata(&root, &first).unwrap();
         assert_eq!(details.id, first);
         assert!(details.created_at_ms > 0);
-        assert_eq!((details.name.as_str(), details.source.as_str()), ("First", "microphone"));
+        assert_eq!(
+            (details.name.as_str(), details.source.as_str()),
+            ("First", "microphone")
+        );
         assert_eq!(details.mime_type, "audio/wav");
         assert_eq!(details.file_name, "audio.wav");
         assert_eq!((details.status.as_str(), details.bytes), ("recording", 44));
-        assert_eq!((details.transcript.as_str(), details.error.as_str()), ("", ""));
+        assert_eq!(
+            (details.transcript.as_str(), details.error.as_str()),
+            ("", "")
+        );
         append_four_bytes(&recordings, &first);
         // A second start on the same page leaves the first open.
         let second = begin("Second");
@@ -768,22 +873,31 @@ mod tests {
     fn a_stalled_disk_never_holds_up_live_audio_and_every_chunk_is_still_written() {
         let root = std::env::temp_dir().join(format!("openwhisper-stall-test-{}", Uuid::new_v4()));
         let recordings = std::sync::Mutex::new(HashMap::new());
-        let id = begin_recording(&recordings, &root, "Live".into(), true, &AtomicU64::new(0))
-            .unwrap();
+        let id =
+            begin_recording(&recordings, &root, "Live".into(), true, &AtomicU64::new(0)).unwrap();
         let mut live_audio = take_live_audio(&recordings, &id).unwrap();
         // The writer waits until this report is read, as it does for a stalled disk.
         let (reply, report) = mpsc::sync_channel(0);
-        lock(&recordings)[&id].to_file.send(FileWork::Report(reply)).unwrap();
+        lock(&recordings)[&id]
+            .to_file
+            .send(FileWork::Report(reply))
+            .unwrap();
 
         append_audio(&recordings, &id, vec![1, 2]).unwrap();
         append_audio(&recordings, &id, vec![3, 4]).unwrap();
 
         assert_eq!(live_audio.chunks.try_recv().unwrap(), [1, 2]);
         assert_eq!(live_audio.chunks.try_recv().unwrap(), [3, 4]);
-        assert_eq!(fs::read(root.join(&id).join("audio.wav")).unwrap().len(), 44);
+        assert_eq!(
+            fs::read(root.join(&id).join("audio.wav")).unwrap().len(),
+            44
+        );
         report.recv().unwrap().unwrap();
         wait_until_saved(&recordings, &id).unwrap();
-        assert_eq!(fs::read(root.join(&id).join("audio.wav")).unwrap()[44..], [1, 2, 3, 4]);
+        assert_eq!(
+            fs::read(root.join(&id).join("audio.wav")).unwrap()[44..],
+            [1, 2, 3, 4]
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -800,7 +914,10 @@ mod tests {
         append_audio(&recordings, &id, vec![5, 6]).unwrap();
 
         assert!(wait_until_saved(&recordings, &id).is_err());
-        assert!(wait_until_saved(&recordings, &id).is_err(), "the failure is kept");
+        assert!(
+            wait_until_saved(&recordings, &id).is_err(),
+            "the failure is kept"
+        );
         assert!(wait_until_saved(&recordings, "closed").is_ok());
         drop(recordings);
         writing.join().unwrap();
@@ -864,14 +981,32 @@ mod tests {
 
         for (label, id, recordings) in [("open", &open_id, &open), ("closed", &closed_id, &closed)]
         {
-            finish_recording(recordings, &root, id, "complete".into(), "Hello.".into(), "".into())
-                .unwrap();
+            finish_recording(
+                recordings,
+                &root,
+                id,
+                "complete".into(),
+                "Hello.".into(),
+                "".into(),
+            )
+            .unwrap();
 
             let wav = fs::read(root.join(id).join("audio.wav")).unwrap();
-            assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 4, "{label}");
+            assert_eq!(
+                u32::from_le_bytes(wav[40..44].try_into().unwrap()),
+                4,
+                "{label}"
+            );
             // A cancel just after keeps the transcript.
-            finish_recording(recordings, &root, id, "cancelled".into(), "".into(), "x".into())
-                .unwrap();
+            finish_recording(
+                recordings,
+                &root,
+                id,
+                "cancelled".into(),
+                "".into(),
+                "x".into(),
+            )
+            .unwrap();
             let finished = read_recording_metadata(&root, id).unwrap();
             assert_eq!(finished.bytes, 48, "{label}");
             assert_eq!(finished.status, "complete", "{label}");
@@ -881,7 +1016,10 @@ mod tests {
         // The open recording's details were saved once: the backup is still
         // the details saved when it started.
         let backup: RecordingMetadata = serde_json::from_slice(
-            &fs::read(json_file::backup_path(&recording_metadata_path(&root, &open_id))).unwrap(),
+            &fs::read(json_file::backup_path(&recording_metadata_path(
+                &root, &open_id,
+            )))
+            .unwrap(),
         )
         .unwrap();
         assert_eq!((backup.status.as_str(), backup.bytes), ("recording", 44));
@@ -916,12 +1054,17 @@ mod tests {
 
         // Well past the header's once-a-second update.
         writer.append(&[0; 100], started).unwrap();
-        writer.append(&[0; 50], started + std::time::Duration::from_secs(2)).unwrap();
+        writer
+            .append(&[0; 50], started + std::time::Duration::from_secs(2))
+            .unwrap();
 
         let listed = list_recording_metadata(&root).unwrap();
         assert_eq!(listed[0].bytes, 194);
         // Appending audio left the saved details alone.
-        assert_eq!(fs::read(recording_metadata_path(&root, id)).unwrap(), details);
+        assert_eq!(
+            fs::read(recording_metadata_path(&root, id)).unwrap(),
+            details
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -952,7 +1095,10 @@ mod tests {
         };
         for status in ["failed", "cancelled", "transcribing"] {
             finish(status, "", "Network");
-            assert!(parts.exists(), "{status} keeps the finished parts for a retry");
+            assert!(
+                parts.exists(),
+                "{status} keeps the finished parts for a retry"
+            );
         }
         finish("complete", "Hello.", "");
         assert!(!parts.exists());
@@ -966,7 +1112,8 @@ mod tests {
 
     #[test]
     fn recordings_an_earlier_run_left_open_are_repaired_and_marked_failed() {
-        let root = std::env::temp_dir().join(format!("openwhisper-recover-test-{}", Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("openwhisper-recover-test-{}", Uuid::new_v4()));
         let save = |id: &str, status: &str, bytes: u64| {
             fs::create_dir_all(root.join(id)).unwrap();
             let metadata = RecordingMetadata {
@@ -978,7 +1125,11 @@ mod tests {
                 file_name: "audio.wav".to_string(),
                 status: status.to_string(),
                 bytes,
-                transcript: if status == "complete" { "Hello.".to_string() } else { String::new() },
+                transcript: if status == "complete" {
+                    "Hello.".to_string()
+                } else {
+                    String::new()
+                },
                 error: String::new(),
             };
             write_recording_metadata(&root, &metadata).unwrap();
@@ -989,8 +1140,11 @@ mod tests {
         wav.extend_from_slice(&[1, 2, 3, 4]);
         fs::write(root.join("crashed").join("audio.wav"), &wav).unwrap();
         save("sending", "transcribing", 48);
-        fs::write(root.join("sending").join("audio.wav"), recording_store::wav_header(4, 1, 2, 24_000))
-            .unwrap();
+        fs::write(
+            root.join("sending").join("audio.wav"),
+            recording_store::wav_header(4, 1, 2, 24_000),
+        )
+        .unwrap();
         let parts = recording_parts_path(&root, "sending");
         fs::write(&parts, b"{\"key\":\"k\",\"parts\":[]}").unwrap();
         save("done", "complete", 48);
@@ -1010,15 +1164,24 @@ mod tests {
         let sending = read_recording_metadata(&root, "sending").unwrap();
         assert_eq!(sending.status, "failed");
         assert_eq!(sending.error, TRANSCRIPTION_INTERRUPTED_MESSAGE);
-        assert!(parts.exists(), "a retry sends only the parts that did not finish");
+        assert!(
+            parts.exists(),
+            "a retry sends only the parts that did not finish"
+        );
         let lost = read_recording_metadata(&root, "lost").unwrap();
         assert_eq!(lost.status, "failed");
         assert_eq!(lost.error, RECORDING_AUDIO_LOST_MESSAGE);
         assert_eq!(lost.bytes, 44);
-        assert_eq!(fs::read(recording_metadata_path(&root, "done")).unwrap(), done_details);
+        assert_eq!(
+            fs::read(recording_metadata_path(&root, "done")).unwrap(),
+            done_details
+        );
         // Running it again changes nothing more.
         recover_interrupted(&root).unwrap();
-        assert_eq!(read_recording_metadata(&root, "crashed").unwrap().status, "failed");
+        assert_eq!(
+            read_recording_metadata(&root, "crashed").unwrap().status,
+            "failed"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1026,7 +1189,8 @@ mod tests {
     #[test]
     fn a_recording_whose_metadata_cannot_be_written_does_not_stop_the_older_ones() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("openwhisper-recover-test-{}", Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("openwhisper-recover-test-{}", Uuid::new_v4()));
         for (id, created_at_ms) in [("newest", 2), ("older", 1)] {
             fs::create_dir_all(root.join(id)).unwrap();
             let metadata = RecordingMetadata {
@@ -1050,13 +1214,17 @@ mod tests {
 
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(result.is_err());
-        assert_eq!(read_recording_metadata(&root, "older").unwrap().status, "failed");
+        assert_eq!(
+            read_recording_metadata(&root, "older").unwrap().status,
+            "failed"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn imported_audio_is_copied_from_disk_into_saved_recordings() {
-        let folder = std::env::temp_dir().join(format!("openwhisper-import-test-{}", Uuid::new_v4()));
+        let folder =
+            std::env::temp_dir().join(format!("openwhisper-import-test-{}", Uuid::new_v4()));
         let root = folder.join("recordings");
         fs::create_dir_all(&folder).unwrap();
         let source = folder.join("Voice memo.M4A");
@@ -1072,9 +1240,19 @@ mod tests {
         assert_eq!(metadata.bytes, 9);
         assert_eq!(metadata.status, "saved");
         assert!(metadata.created_at_ms > 0);
-        assert_eq!((metadata.transcript.as_str(), metadata.error.as_str()), ("", ""));
-        assert_eq!(fs::read(root.join(&id).join("audio.m4a")).unwrap(), b"m4a audio");
-        assert_eq!(fs::read(&source).unwrap(), b"m4a audio", "the original is untouched");
+        assert_eq!(
+            (metadata.transcript.as_str(), metadata.error.as_str()),
+            ("", "")
+        );
+        assert_eq!(
+            fs::read(root.join(&id).join("audio.m4a")).unwrap(),
+            b"m4a audio"
+        );
+        assert_eq!(
+            fs::read(&source).unwrap(),
+            b"m4a audio",
+            "the original is untouched"
+        );
 
         let empty = folder.join("empty.wav");
         fs::write(&empty, b"").unwrap();

@@ -3,15 +3,18 @@
 //! `overlay_geometry.rs`. Callers pass and get window and monitor handles as
 //! `isize`; they become `HWND` and `HMONITOR` only here.
 
-use openwhisper_core::{log_line, sync::lock};
 use openwhisper_core::overlay_geometry::{
     move_overlay_hidden, overlay_bottom_anchor, overlay_placement, settle_hidden,
     MonitorTransitionDebouncer, OverlayAnchor, OverlayLayoutSpec, OverlayPlacement,
     PlacementVisibility, Position, Size,
 };
+use openwhisper_core::{log_line, sync::lock};
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::{mpsc::{Receiver, RecvTimeoutError}, Mutex};
+use std::sync::{
+    mpsc::{Receiver, RecvTimeoutError},
+    Mutex,
+};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, WebviewWindow, Window};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -79,7 +82,8 @@ impl PillPlacement {
         let _placing = self.placing.lock().await;
         let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
         let window_dpi = unsafe { GetDpiForWindow(to_hwnd(hwnd)) };
-        let layout = OverlayLayoutSpec::from_css_pixels(width, height, device_pixel_ratio, window_dpi);
+        let layout =
+            OverlayLayoutSpec::from_css_pixels(width, height, device_pixel_ratio, window_dpi);
         *lock(&self.layout) = Some(layout);
 
         let Some((anchor, placement)) = self.current_placement() else {
