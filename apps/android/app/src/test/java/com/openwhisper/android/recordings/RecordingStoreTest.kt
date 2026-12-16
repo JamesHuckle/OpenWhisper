@@ -120,6 +120,20 @@ class RecordingStoreTest {
     }
 
     @Test
+    fun aCaptureWhoseMicrophoneNeverStartedLeavesNoRecordingAndPrunesNone() {
+        withRoot { root ->
+            val store = RecordingStore.forDirectory(root)
+            val saved = List(RecordingStore.RETAIN_COUNT) { index -> importInto(store, "clip-$index.wav") }
+            Thread.sleep(2)
+
+            store.beginPcm("Dictation", 16_000).discard()
+
+            assertEquals(saved.map { it.id }.toSet(), store.list().map { it.id }.toSet())
+            assertEquals(RecordingStore.RETAIN_COUNT, root.listFiles()!!.size)
+        }
+    }
+
+    @Test
     fun atTheLimitAStatusUpdateReadsOnlyItsOwnRecordingAndAnImportReadsNone() {
         withRoot { root ->
             val reads = mutableListOf<String>()

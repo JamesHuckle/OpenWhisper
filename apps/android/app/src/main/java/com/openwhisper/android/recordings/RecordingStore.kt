@@ -134,6 +134,14 @@ class RecordingStore private constructor(
         }
     }
 
+    /** Deletes [id], a capture that never started, without pruning any other recording. */
+    internal fun discard(id: String) {
+        synchronized(lock) {
+            File(root, id).deleteRecursively()
+            release(id)
+        }
+    }
+
     fun import(
         name: String,
         mimeType: String,
@@ -358,6 +366,18 @@ class PcmRecordingWriter internal constructor(
             }
         }
         return checkNotNull(finished) { "The recording could not be saved" }
+    }
+
+    /** Removes the recording when its microphone never started. */
+    @Synchronized
+    fun discard() {
+        if (closed) return
+        closed = true
+        runCatching { wav.close() }
+        if (reserved) {
+            reserved = false
+            store.discard(id)
+        }
     }
 
     /**

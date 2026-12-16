@@ -82,17 +82,18 @@ class AndroidAudioRecorder(
         )
         check(minimum > 0) { "This device does not support 16 kHz microphone capture" }
         val bufferSize = max(minimum * 2, 8_192)
-        // The microphone opens first: a start that fails leaves no empty
-        // recording behind to push a saved one out of the history.
-        val (initialInput, recorder) = preference.start { createRecorder(bufferSize, it) }
-        val sink = try {
-            recordingStore.beginPcm(
-                "Recording ${DateFormat.getDateTimeInstance().format(Date())}",
-                SAMPLE_RATE,
-            )
+        // The file is ready before the microphone starts, so a store slowed by
+        // an import or the disk never makes the first read overrun the
+        // microphone's buffer. A start that fails removes that empty
+        // recording without pushing a saved one out of the history.
+        val sink = recordingStore.beginPcm(
+            "Recording ${DateFormat.getDateTimeInstance().format(Date())}",
+            SAMPLE_RATE,
+        )
+        val (initialInput, recorder) = try {
+            preference.start { createRecorder(bufferSize, it) }
         } catch (error: Exception) {
-            runCatching { recorder.stop() }
-            recorder.release()
+            sink.discard()
             throw error
         }
 
