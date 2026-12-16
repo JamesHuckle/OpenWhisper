@@ -95,8 +95,9 @@ export function createDictationController(deps: DictationDeps) {
       stopError: null as unknown,
       // A cancel's microphone stop, waiting for the last samples.
       stopAtCancel: null as Promise<void> | null,
-      // Set until the WAV file has opened and, if the start was cancelled
-      // meanwhile, its audio is saved, or until the start fails; it settles then.
+      // Set until startCaptureAndBackup ends: the WAV file has opened and, if
+      // the start was cancelled meanwhile, its audio is saved, or the start
+      // failed. It never rejects.
       backupOpening: null as Promise<void> | null,
       // Set when the WAV file could not open or take all of the audio.
       saveFailed: false,
@@ -339,8 +340,6 @@ export function createDictationController(deps: DictationDeps) {
     log(`startRecording enter state=${state} held=${pressToTalkHeld} starting=${holdStart !== null}`);
     if (state !== "idle" || refuseWhileStartsRefused()) return;
     const op = ++operationId;
-    // Settles this start's backupOpening; called on every way the start ends.
-    let markBackupOpened = () => undefined as void;
     // Show the pill before anything is awaited, so it appears as the shortcut
     // is pressed. A missing key, when already known, shows only its toast.
     // The notice is cleared after, so a pill already showing one stays up.
@@ -364,66 +363,23 @@ export function createDictationController(deps: DictationDeps) {
       const audio = newCaptureAudio();
       captureAudio = audio;
       shouldPasteFinalTranscript = true;
-      audio.backupOpening = new Promise((resolve) => {
-        markBackupOpened = () => {
-          audio.backupOpening = null;
-          resolve();
-        };
-      });
-      recordingsSaving = Promise.all([recordingsSaving, audio.backupOpening]);
 
       // The microphone starts first, so words said right after the shortcut
       // are kept. The paste target is locked at once, alongside it; its
       // failure is reported below, unless capture fails first.
       const pasteTarget = invoke("capture_paste_target");
       pasteTarget.catch(() => undefined);
-      // Capture is deliberately attached before the backup file, the session
-      // or any network startup. Its opening chunks wait until those are ready.
-      // A cancel ends the wait, so a microphone that never opens or stops holds
-      // up neither the next recording's backup file nor runOnceIdle's task.
-      await Promise.race([
-        capture.start((chunk) => queueAudioChunk(audio, chunk)),
-        audio.cancelled,
-      ]);
-      // Cancelled while the microphone was opening: the pill and the meter may
-      // now be a newer recording's. Only the backup is left to save, below.
-      if (op === operationId) {
-        setState("recording");
-        deps.startMeter();
-        log(`capture ready startup_ms=${Math.round(performance.now() - startupStartedAt)}`);
-
-        // A hold shortcut may be released, or a toggle shortcut may be pressed
-        // again, while microphone permission/capture is still starting. From
-        // here on the shortcut handlers stop the recording themselves.
-        if ((holdStart && !pressToTalkHeld) || toggleStart?.stopRequested) {
-          await Promise.race([stopRecording(), audio.cancelled]);
-        }
-      }
-
-      // The backup opens while the paste target is still being locked.
-      const backupId = (await invoke("recording_begin", {
-        name: `Recording ${new Date().toLocaleString()}`,
-        live,
-      }).catch((error) => {
-        audio.saveFailed = true;
-        throw error;
-      })) as string;
-      try {
-        if (op !== operationId) {
-          // Cancelled while the microphone or the file was opening; the cancel
-          // already tidied up, and a new recording may have started since. A
-          // cancelled recording neither waits for nor reports the paste target.
-          await audio.stopAtCancel;
-          audio.wav.attach(backupId);
-          await saveAudio(audio, backupId);
-          await finishRecording(backupId, "cancelled", "", "Cancelled by user");
-          return;
-        }
-        currentRecordingId = backupId;
-        audio.wav.attach(backupId);
-      } finally {
-        markBackupOpened();
-      }
+      const backup = startCaptureAndBackup(op, audio, live, startupStartedAt);
+      // A failed start is reported below; the cancel's notice and
+      // runOnceIdle's task only wait for the backup's attempt to end.
+      audio.backupOpening = backup.catch(() => undefined).then(() => {
+        audio.backupOpening = null;
+      });
+      recordingsSaving = Promise.all([recordingsSaving, audio.backupOpening]);
+      const backupId = await backup;
+      // Cancelled while the microphone or the file was opening: the backup
+      // saved its audio, and a new recording may have started since.
+      if (!backupId) return;
 
       // The backup was handed over first, so a paste target failure still
       // finishes it with the audio captured so far.
@@ -455,14 +411,62 @@ export function createDictationController(deps: DictationDeps) {
       log(`startRecording ready session=${sessionId} held=${pressToTalkHeld}`);
       await finalizeOnceStopped(op, audio);
     } catch (err) {
-      // A start that failed before its backup file opened never handed it
-      // over; runOnceIdle's task must not wait on it.
-      markBackupOpened();
       log(`startRecording error=${errorMessage(err)}`);
       // Unless a cancel already tidied this recording up: the microphone and
       // backup may now be a newer recording's.
       await failAndReset(err, () => op === operationId);
     }
+  }
+
+  // Opens a start's microphone, then its backup WAV file, and hands the file
+  // to the recording: returns its id. A start cancelled meanwhile instead
+  // saves its audio to the file, marks it cancelled and returns null. Throws
+  // when the microphone or the file cannot open.
+  async function startCaptureAndBackup(op: number, audio: typeof captureAudio, live: boolean, startupStartedAt: number) {
+    // Capture is deliberately attached before the backup file, the session
+    // or any network startup. Its opening chunks wait until those are ready.
+    // A cancel ends the wait, so a microphone that never opens or stops holds
+    // up neither the next recording's backup file nor runOnceIdle's task.
+    await Promise.race([
+      capture.start((chunk) => queueAudioChunk(audio, chunk)),
+      audio.cancelled,
+    ]);
+    // Cancelled while the microphone was opening: the pill and the meter may
+    // now be a newer recording's. Only the backup is left to save, below.
+    if (op === operationId) {
+      setState("recording");
+      deps.startMeter();
+      log(`capture ready startup_ms=${Math.round(performance.now() - startupStartedAt)}`);
+
+      // A hold shortcut may be released, or a toggle shortcut may be pressed
+      // again, while microphone permission/capture is still starting. From
+      // here on the shortcut handlers stop the recording themselves.
+      if ((holdStart && !pressToTalkHeld) || toggleStart?.stopRequested) {
+        await Promise.race([stopRecording(), audio.cancelled]);
+      }
+    }
+
+    // The backup opens while the paste target is still being locked.
+    const backupId = (await invoke("recording_begin", {
+      name: `Recording ${new Date().toLocaleString()}`,
+      live,
+    }).catch((error) => {
+      audio.saveFailed = true;
+      throw error;
+    })) as string;
+    if (op === operationId) {
+      currentRecordingId = backupId;
+      audio.wav.attach(backupId);
+      return backupId;
+    }
+    // Cancelled while the microphone or the file was opening; the cancel
+    // already tidied up, and a new recording may have started since. A
+    // cancelled recording neither waits for nor reports the paste target.
+    await audio.stopAtCancel;
+    audio.wav.attach(backupId);
+    await saveAudio(audio, backupId);
+    await finishRecording(backupId, "cancelled", "", "Cancelled by user");
+    return null;
   }
 
   async function stopRecording() {
