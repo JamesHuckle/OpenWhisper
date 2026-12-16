@@ -294,13 +294,16 @@ async fn app_save_settings(
     let path = settings_path(&app_handle).map_err(|e| e.to_string())?;
     let current = lock(&state.settings).clone();
     let updated = settings::save_change(&path, current, change, &api_key_store(&path))?;
-    *lock(&state.settings) = updated.clone();
-
-    CTRL_SPACE.set_hold_to_talk_enabled(updated.hold_to_talk);
-    native_microphone::set_microphone_ready(updated.microphone_ready);
-
     // The next dictation reads the new settings when it starts.
+    use_settings(&state, updated.clone());
     Ok(frontend_settings_from(&updated))
+}
+
+/// Gives the native code the settings it reads itself, then stores them all.
+fn use_settings(state: &AppState, settings: AppSettings) {
+    CTRL_SPACE.set_hold_to_talk_enabled(settings.hold_to_talk);
+    native_microphone::set_microphone_ready(settings.microphone_ready);
+    *lock(&state.settings) = settings;
 }
 
 // The session commands keep their worker_ names so the window's calls stay
@@ -761,6 +764,73 @@ fn start_log(app: &AppHandle) {
     log_line!("log", "could not open the log file: {file_error}");
 }
 
+/// A reloaded page can no longer finish the sessions and recordings it
+/// started, so off the main thread its sessions are stopped, closing their
+/// Live connections, and its files are closed, complete, and marked failed.
+fn stop_reloaded_page(webview: &tauri::Webview) {
+    let state = webview.state::<Arc<AppState>>().inner().clone();
+    let page = state.page_loads.fetch_add(1, Ordering::SeqCst) + 1;
+    let root = recordings_root(webview.app_handle());
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(sessions) = state.transcription.get() {
+            sessions.stop_left_open(page);
+        }
+        let Ok(root) = root else {
+            return;
+        };
+        if let Err(error) = close_left_open(&state.recordings, &root, page) {
+            log_line!("recording", "closing a reloaded page's recordings failed: {error}");
+        }
+    });
+}
+
+/// Starts the Ctrl+Space hook, a thread acting on its shortcuts, and the pill's cursor follow.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn start_shortcuts_and_cursor_follow(app: &AppHandle) {
+    let (shortcut_sender, shortcuts) = std::sync::mpsc::channel();
+    CTRL_SPACE.set_sender(shortcut_sender);
+    let (monitor_wake, monitor_woken) = std::sync::mpsc::channel::<()>();
+    // A test copy run beside the installed app leaves Ctrl+Space
+    // to it, so a dictation is never caught twice.
+    if std::env::var_os("OPENWHISPER_WITHOUT_GLOBAL_SHORTCUT").is_some() {
+        log_line!("shortcut", "global shortcut off (test copy)");
+    } else {
+        std::thread::spawn(move || text_inserter::install_input_hooks(monitor_wake));
+    }
+
+    // Handles each shortcut in the order the keys were pressed, sleeping until
+    // the hook thread sends one, so an idle app does no work here.
+    let shortcut_handle = app.clone();
+    std::thread::spawn(move || {
+        use ctrl_space_shortcut::Shortcut;
+        for shortcut in shortcuts {
+            // Sent with start events, so the page can log how long they took to reach it.
+            let pressed_at_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis() as u64);
+            log_line!("shortcut", "{shortcut:?}");
+            let event = match shortcut {
+                Shortcut::HoldStart => "press-to-talk-start",
+                Shortcut::Toggle => "toggle-recording",
+                Shortcut::HoldStop { .. } => {
+                    let _ = shortcut_handle.emit("press-to-talk-stop", ());
+                    continue;
+                }
+            };
+            give_keyboard_back(&shortcut_handle);
+            text_inserter::track_foreground();
+            reveal_window(&shortcut_handle, OverlayRevealIntent::Passive);
+            let _ = shortcut_handle.emit(event, pressed_at_ms);
+        }
+    });
+
+    // The pill follows the cursor to whichever screen it is on.
+    let app = app.clone();
+    std::thread::spawn(move || {
+        app.state::<Arc<AppState>>().pill.follow_cursor_monitor(&app, monitor_woken)
+    });
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
@@ -795,28 +865,10 @@ pub fn run() {
                 _ => {}
             }
         })
-        // A reloaded page can no longer finish the sessions and recordings it
-        // started, so off the main thread its sessions are stopped, closing
-        // their Live connections, and its files are closed, complete, and
-        // marked failed.
         .on_page_load(|webview, payload| {
-            if webview.label() != "main" || payload.event() != PageLoadEvent::Started {
-                return;
+            if webview.label() == "main" && payload.event() == PageLoadEvent::Started {
+                stop_reloaded_page(webview);
             }
-            let state = webview.state::<Arc<AppState>>().inner().clone();
-            let page = state.page_loads.fetch_add(1, Ordering::SeqCst) + 1;
-            let root = recordings_root(webview.app_handle());
-            tauri::async_runtime::spawn_blocking(move || {
-                if let Some(sessions) = state.transcription.get() {
-                    sessions.stop_left_open(page);
-                }
-                let Ok(root) = root else {
-                    return;
-                };
-                if let Err(error) = close_left_open(&state.recordings, &root, page) {
-                    log_line!("recording", "closing a reloaded page's recordings failed: {error}");
-                }
-            });
         })
         .setup(|app| {
             // First, so every later line also reaches the log file.
@@ -840,10 +892,7 @@ pub fn run() {
                 }
                 Err(error) => log_line!("transcriber", "{error}"),
             }
-            let loaded = load_settings_and_api_key(app.handle());
-            CTRL_SPACE.set_hold_to_talk_enabled(loaded.hold_to_talk);
-            native_microphone::set_microphone_ready(loaded.microphone_ready);
-            *lock(&app.state::<Arc<AppState>>().settings) = loaded;
+            use_settings(&app.state::<Arc<AppState>>(), load_settings_and_api_key(app.handle()));
 
             // macOS: the pill is above every window, on every Space and over
             // full-screen apps, as Windows' topmost pill is.
@@ -861,56 +910,7 @@ pub fn run() {
             // placement and must remain hidden.
 
             #[cfg(any(target_os = "windows", target_os = "macos"))]
-            {
-                let (shortcut_sender, shortcuts) = std::sync::mpsc::channel();
-                CTRL_SPACE.set_sender(shortcut_sender);
-                let (monitor_wake, monitor_woken) = std::sync::mpsc::channel::<()>();
-                // A test copy run beside the installed app leaves Ctrl+Space
-                // to it, so a dictation is never caught twice.
-                if std::env::var_os("OPENWHISPER_WITHOUT_GLOBAL_SHORTCUT").is_some() {
-                    log_line!("shortcut", "global shortcut off (test copy)");
-                } else {
-                    std::thread::spawn(move || text_inserter::install_input_hooks(monitor_wake));
-                }
-
-                // Handles each shortcut in the order the keys were pressed,
-                // sleeping until the hook thread sends one, so an idle app
-                // does no work here.
-                let shortcut_handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    use ctrl_space_shortcut::Shortcut;
-                    for shortcut in shortcuts {
-                        // Sent with start events, so the page can log how long they took to reach it.
-                        let pressed_at_ms = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map_or(0, |since| since.as_millis() as u64);
-                        log_line!("shortcut", "{shortcut:?}");
-                        match shortcut {
-                            Shortcut::HoldStart => {
-                                give_keyboard_back(&shortcut_handle);
-                                text_inserter::track_foreground();
-                                reveal_window(&shortcut_handle, OverlayRevealIntent::Passive);
-                                let _ = shortcut_handle.emit("press-to-talk-start", pressed_at_ms);
-                            }
-                            Shortcut::HoldStop { .. } => {
-                                let _ = shortcut_handle.emit("press-to-talk-stop", ());
-                            }
-                            Shortcut::Toggle => {
-                                give_keyboard_back(&shortcut_handle);
-                                text_inserter::track_foreground();
-                                reveal_window(&shortcut_handle, OverlayRevealIntent::Passive);
-                                let _ = shortcut_handle.emit("toggle-recording", pressed_at_ms);
-                            }
-                        }
-                    }
-                });
-
-                // The pill follows the cursor to whichever screen it is on.
-                let app = app.handle().clone();
-                std::thread::spawn(move || {
-                    app.state::<Arc<AppState>>().pill.follow_cursor_monitor(&app, monitor_woken)
-                });
-            }
+            start_shortcuts_and_cursor_follow(app.handle());
 
             Ok(())
         })
