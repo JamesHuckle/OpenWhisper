@@ -87,7 +87,17 @@ type Capture = {
   /** Set once Stop starts: a move to a fresh context then ends without building one. */
   stopping?: boolean;
   /** The shared context it waits on or runs on. */
-  sharedContext?: Promise<AudioContext>;
+  sharedContext?: SharedContext;
+};
+
+// The audio context shared by every recording: built once at the upload rate
+// with the worklet loaded, then suspended between recordings, so the
+// microphone opens without rebuilding it.
+type SharedContext = {
+  /** Set as the build starts, so one whose setup stalls can still be closed. */
+  context?: AudioContext;
+  /** Settles once the worklet is loaded and the context suspended. */
+  ready: Promise<AudioContext>;
 };
 
 type CaptureGraph = {
@@ -146,11 +156,8 @@ async function withDeadline<T>(work: Promise<T>, ms: number, message: string): P
 }
 
 export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): MicrophoneCapture {
-  // Built once at the upload rate with the worklet loaded, then suspended
-  // between recordings, so the microphone opens without rebuilding it.
-  let pcmContextReady: Promise<AudioContext> | null = null;
-  // The context each build made, so one whose setup stalls can still be closed.
-  const contextOfBuild = new WeakMap<Promise<AudioContext>, AudioContext>();
+  // The context the next recording uses; null until built, and once closed.
+  let shared: SharedContext | null = null;
   // The latest capture, until it is torn down. One torn down while it was still
   // opening closes its own microphone, never a newer capture's.
   let currentCapture: Capture | null = null;
@@ -171,34 +178,32 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
     }
   }
 
-  function pcmCaptureContext(): Promise<AudioContext> {
-    if (!pcmContextReady) {
-      let built: AudioContext | undefined;
-      const ready = (async () => {
-        const context = (built = new AudioContext(CAPTURE_CONTEXT_OPTIONS));
-        try {
-          if (context.sampleRate !== PCM_SAMPLE_RATE) {
-            throw new Error(
-              `Audio capture runs at ${context.sampleRate} Hz, not ${PCM_SAMPLE_RATE} Hz`,
-            );
-          }
-          await context.audioWorklet.addModule(pcmCaptureWorkletUrl);
-          await context.suspend();
-          return context;
-        } catch (error) {
-          // A deadline may already have closed it.
-          void context.close().catch(() => undefined);
-          throw error;
+  function sharedContext(): SharedContext {
+    if (!shared) {
+      const record = (shared = {} as SharedContext);
+      record.ready = (async () => {
+        const context = (record.context = new AudioContext(CAPTURE_CONTEXT_OPTIONS));
+        if (context.sampleRate !== PCM_SAMPLE_RATE) {
+          throw new Error(`Audio capture runs at ${context.sampleRate} Hz, not ${PCM_SAMPLE_RATE} Hz`);
         }
+        await context.audioWorklet.addModule(pcmCaptureWorkletUrl);
+        await context.suspend();
+        return context;
       })();
-      if (built) contextOfBuild.set(ready, built);
-      pcmContextReady = ready;
-      // A failed build is tried again at the next recording.
-      ready.catch(() => {
-        if (pcmContextReady === ready) pcmContextReady = null;
-      });
+      // A failed build is no use to any recording waiting on it, and is tried
+      // again at the next recording.
+      record.ready.catch(() => closeShared(record));
     }
-    return pcmContextReady;
+    return shared;
+  }
+
+  // Closes `record`'s context so the next recording builds a fresh one. Only
+  // the shared record is closed, and a record leaves the cache only here, so
+  // a second call (a deadline, then a late setup failure) does nothing.
+  function closeShared(record: SharedContext) {
+    if (shared !== record) return;
+    shared = null;
+    void record.context?.close().catch(() => undefined);
   }
 
   async function startCapture(capture: Capture) {
@@ -222,10 +227,10 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
     // resumes a context, which a newer recording may own by then.
     let expired = false;
     const start = async () => {
-      let context = await (capture.sharedContext = pcmCaptureContext());
+      let context = await (capture.sharedContext = sharedContext()).ready;
       if (context.state === "closed" && !expired) {
-        if (pcmContextReady === capture.sharedContext) pcmContextReady = null;
-        context = await (capture.sharedContext = pcmCaptureContext());
+        closeShared(capture.sharedContext);
+        context = await (capture.sharedContext = sharedContext()).ready;
       }
       if (!expired) await context.resume();
       return context;
@@ -240,10 +245,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       expired = true;
       const stalled = capture.sharedContext;
       const newerUses = currentCapture !== capture && currentCapture?.sharedContext === stalled;
-      if (stalled && pcmContextReady === stalled && !newerUses) {
-        pcmContextReady = null;
-        void contextOfBuild.get(stalled)?.close().catch(() => undefined);
-      }
+      if (stalled && !newerUses) closeShared(stalled);
       throw error;
     }
   }
@@ -319,8 +321,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       if (currentCapture !== capture || capture.stopping) return;
       disconnectGraph(graph);
       capture.graph = undefined;
-      pcmContextReady = null;
-      void graph.context.close();
+      closeShared(capture.sharedContext!);
       await connectGraph(capture, capture.stream);
     } catch (error) {
       deps.log(`audio capture rebuild failed=${errorMessage(error)}; ending the recording early`);
@@ -402,7 +403,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       return source ? analyserMeterInput(source) : null;
     },
     warmUp() {
-      void pcmCaptureContext().catch((error) => {
+      void sharedContext().ready.catch((error) => {
         deps.log(`audio capture warm-up failed=${errorMessage(error)}`);
       });
     },

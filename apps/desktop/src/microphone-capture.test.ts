@@ -465,6 +465,28 @@ describe("microphone capture", () => {
     expect(contexts).toHaveLength(2);
   });
 
+  it("closes a timed-out start's context once when its setup then fails", async () => {
+    vi.useFakeTimers();
+    let failSetup!: (error: Error) => void;
+    vi.stubGlobal(
+      "AudioContext",
+      class extends FakeAudioContext {
+        suspend = () => new Promise<undefined>((_, reject) => (failSetup = reject));
+      },
+    );
+    const { capture, onAudio } = setup();
+    const failed = expect(capture.start(onAudio)).rejects.toThrow("audio context not running");
+    await vi.advanceTimersByTimeAsync(0);
+    const close = vi.spyOn(contexts[0], "close");
+    await vi.advanceTimersByTimeAsync(CONTEXT_START_DEADLINE_MS);
+    await failed;
+
+    failSetup(new Error("suspend failed"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it("builds no extra context when a timed-out start's setup finishes after a newer recording started", async () => {
     // Bug: the late setup found its context closed, dropped the newer
     // recording's context from the cache and resumed one nobody owned.
