@@ -133,6 +133,20 @@ describe("native microphone capture", () => {
     expect(run.deps.onFellBackToDefaultMicrophone).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a microphone picked in the menu while the system default opens", async () => {
+    const run = setup("USB Microphone");
+    let picked = "USB Microphone";
+    run.deps.selectedMicrophoneId = () => picked;
+    const opened = run.holdOpening();
+    const start = run.capture.start(run.onAudio);
+
+    picked = "AirPods";
+    opened();
+    await start;
+
+    expect(run.deps.onFellBackToDefaultMicrophone).not.toHaveBeenCalled();
+  });
+
   it("logs when audio and sound first arrive, and how much audio was kept", async () => {
     const run = setup();
     await run.capture.start(run.onAudio);

@@ -58,6 +58,7 @@ export function createNativeMicrophoneCapture(deps: NativeMicrophoneDeps) {
       }),
     };
     current = capture;
+    const picked = deps.selectedMicrophoneId();
     const channel = deps.openChannel((chunk) => {
       if (chunk.byteLength === 0) return markEnded();
       // Sound after a discard is dropped.
@@ -67,7 +68,7 @@ export function createNativeMicrophoneCapture(deps: NativeMicrophoneDeps) {
     });
     const started = (await deps.invoke("native_microphone_start", {
       captureId: capture.id,
-      microphone: deps.selectedMicrophoneId(),
+      microphone: picked,
       onAudio: channel,
     })) as NativeMicrophoneStarted;
     // Discarded while the microphone opened: close it now it is open.
@@ -77,7 +78,8 @@ export function createNativeMicrophoneCapture(deps: NativeMicrophoneDeps) {
     }
     if (started.fellBack) {
       deps.log("picked microphone unavailable; using the system default");
-      deps.onFellBackToDefaultMicrophone();
+      // A microphone picked in the menu meanwhile stays the choice.
+      if (deps.selectedMicrophoneId() === picked) deps.onFellBackToDefaultMicrophone();
     }
     deps.log(`native microphone ${started.device} rate=${started.sampleRate}`);
     capture.active = true;

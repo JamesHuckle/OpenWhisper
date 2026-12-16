@@ -197,6 +197,23 @@ describe("microphone capture", () => {
     expect(events).toEqual(["microphone closed"]);
   });
 
+  it("keeps a microphone picked in the menu while the system default opens", async () => {
+    // Bug: a slow fallback set the choice back to the system default.
+    const opening = deferred<unknown>();
+    getUserMedia.mockRejectedValueOnce(new DOMException("gone", "NotFoundError")).mockReturnValueOnce(opening.promise);
+    let picked = "usb-mic";
+    const { capture, deps, onAudio } = setup();
+    deps.selectedMicrophoneId = () => picked;
+    const start = capture.start(onAudio);
+
+    picked = "headset";
+    opening.resolve(microphone());
+    await start;
+
+    expect(deps.onFellBackToDefaultMicrophone).not.toHaveBeenCalled();
+    expect(capture.isActive()).toBe(true);
+  });
+
   it("delivers the last audio before tearing the capture down", async () => {
     const { capture, onAudio } = setup();
     await capture.start(onAudio);

@@ -158,8 +158,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
   // Opens the picked microphone. One that is gone (headphones switched off or
   // unplugged) falls back to the Windows default; startCapture makes it the
   // choice once it opens for the current recording.
-  async function openMicrophone(): Promise<{ stream: MediaStream; fellBack: boolean }> {
-    const selectedMicId = deps.selectedMicrophoneId();
+  async function openMicrophone(selectedMicId: string): Promise<{ stream: MediaStream; fellBack: boolean }> {
     try {
       const audio = selectedMicId === "default" ? true : { deviceId: { exact: selectedMicId } };
       return { stream: await navigator.mediaDevices.getUserMedia({ audio }), fellBack: false };
@@ -203,12 +202,14 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
   }
 
   async function startCapture(capture: Capture) {
-    const { stream, fellBack } = await openMicrophone();
+    const picked = deps.selectedMicrophoneId();
+    const { stream, fellBack } = await openMicrophone(picked);
     if (currentCapture !== capture) {
       closeMicrophone(stream);
       return;
     }
-    if (fellBack) deps.onFellBackToDefaultMicrophone();
+    // A microphone picked in the menu meanwhile stays the choice.
+    if (fellBack && deps.selectedMicrophoneId() === picked) deps.onFellBackToDefaultMicrophone();
     capture.stream = stream;
     await connectGraph(capture, stream);
   }
