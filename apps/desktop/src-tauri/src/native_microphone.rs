@@ -287,22 +287,29 @@ mod platform {
         messages: Sender<Message>,
     ) -> Result<(cpal::Stream, NativeMicrophoneStarted), String> {
         let host = cpal::default_host();
-        let wanted = if microphone == "default" {
-            default_microphone()
-        } else {
-            Some(microphone.to_string())
-        };
-        let picked = match wanted {
-            Some(wanted) => host
+        let named = |name: &str| -> Result<Option<cpal::Device>, String> {
+            Ok(host
                 .input_devices()
                 .map_err(|error| error.to_string())?
-                .find(|device| device.name().ok().as_deref() == Some(wanted.as_str())),
-            None => None,
+                .find(|device| device.name().ok().as_deref() == Some(name)))
+        };
+        let picked = if microphone == "default" {
+            None
+        } else {
+            named(microphone)?
         };
         let fell_back = microphone != "default" && picked.is_none();
         let device = match picked {
             Some(device) => device,
-            None => host.default_input_device().ok_or("No microphone found")?,
+            // "default", or a picked microphone that is gone: the system
+            // default device itself (never the first of two with its name),
+            // with the Mac's own microphone in place of a Bluetooth headset's.
+            None => match core_audio::built_in_instead_of_bluetooth() {
+                Some(name) => named(&name)?,
+                None => None,
+            }
+            .or_else(|| host.default_input_device())
+            .ok_or("No microphone found")?,
         };
         let config = device
             .default_input_config()
