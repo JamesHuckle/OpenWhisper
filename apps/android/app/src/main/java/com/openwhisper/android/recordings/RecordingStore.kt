@@ -49,7 +49,9 @@ data class StoredRecording(
  * Cleanup runs when an import or a status change is saved, never when a
  * capture begins, so the microphone starts without reading any recording's
  * details. A capture can so hold one recording over the limit until it
- * finishes, and its finish deletes the oldest unreserved one.
+ * finishes, and its finish deletes the oldest unreserved one; until then
+ * cleanup does not count it, so a capture whose microphone fails to start
+ * never costs a saved recording.
  */
 class RecordingStore private constructor(
     private val root: File,
@@ -311,13 +313,19 @@ class RecordingStore private constructor(
      * Deletes every recording past the newest [RETAIN_COUNT] that is not
      * reserved. Each recording has its own folder, so with at most
      * [RETAIN_COUNT] folders there is nothing to delete and no details are read.
+     * A capture still running is not counted: its microphone may yet fail
+     * to start, and its discard must not leave a saved recording deleted.
      */
     private fun prune() {
         val folders = recordingFolders()
         if (folders.size <= RETAIN_COUNT) return
-        newestFirst(folders).drop(RETAIN_COUNT).filter { it.id !in reservations }.forEach { recording ->
-            File(root, recording.id).takeIf { it.parentFile == root }?.deleteRecursively()
-        }
+        newestFirst(folders)
+            .filterNot { it.status == RECORDING && it.id in reservations }
+            .drop(RETAIN_COUNT)
+            .filter { it.id !in reservations }
+            .forEach { recording ->
+                File(root, recording.id).takeIf { it.parentFile == root }?.deleteRecursively()
+            }
     }
 
     companion object {

@@ -134,6 +134,22 @@ class RecordingStoreTest {
     }
 
     @Test
+    fun aCleanupWhileTheMicrophoneStartsKeepsEverySavedRecordingIfItFails() {
+        withRoot { root ->
+            val store = RecordingStore.forDirectory(root)
+            val saved = List(RecordingStore.RETAIN_COUNT) { index -> importInto(store, "clip-$index.wav") }
+            Thread.sleep(2)
+
+            val writer = store.beginPcm("Dictation", 16_000)
+            // A transcription finishes while the microphone is still starting.
+            store.finish(saved.last().id, "complete", transcript = "Hello.")
+            writer.discard()
+
+            assertEquals(saved.map { it.id }.toSet(), store.list().map { it.id }.toSet())
+        }
+    }
+
+    @Test
     fun atTheLimitAStatusUpdateReadsOnlyItsOwnRecordingAndAnImportReadsNone() {
         withRoot { root ->
             val reads = mutableListOf<String>()
