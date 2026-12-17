@@ -1812,6 +1812,19 @@ describe("dictation controller", () => {
     expect(dictation.state).toBe("idle");
   });
 
+  it("never marks a transcript cancelled when cancelled while it is pasted", async () => {
+    const { app, dictation } = setup();
+    await startRecording(dictation);
+    await dictation.toggleRecording();
+    app.hold("insert_final_text");
+    const delivering = dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Kept", saved: true }));
+    await settle();
+    await dictation.cancelTranscription();
+    app.release("insert_final_text");
+    await delivering;
+    expect(app.commands()).not.toContain("recording_finish");
+  });
+
   it("logs a session that fails to stop and still finishes the cancel", async () => {
     const { app, dictation, logs } = setup();
     await startRecording(dictation);
