@@ -504,6 +504,11 @@ function handleWidgetClick(e: MouseEvent) {
 function handleWidgetKeydown(e: KeyboardEvent) {
   if (e.key !== "Enter" && e.key !== " ") return;
   if (btnDropdown.contains(e.target as Node)) return;
+  // A held key repeats its keydown; only a fresh press starts or ends a dictation.
+  if (e.repeat) {
+    e.preventDefault();
+    return;
+  }
   if (stopOrCancel()) {
     e.preventDefault();
     return;

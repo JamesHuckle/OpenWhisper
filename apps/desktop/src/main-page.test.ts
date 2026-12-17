@@ -154,8 +154,8 @@ async function returnToIdle() {
 }
 
 // A native button clicks itself on Enter or Space unless the key is cancelled.
-function pressKey(button: HTMLElement, key: string) {
-  const press = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+function pressKey(button: HTMLElement, key: string, repeat = false) {
+  const press = new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true });
   if (button.dispatchEvent(press) && button instanceof HTMLButtonElement) button.click();
 }
 
@@ -413,6 +413,7 @@ describe("settings arrow on the pill", () => {
     click: () => arrow().click(),
     Enter: () => pressKey(arrow(), "Enter"),
     Space: () => pressKey(arrow(), " "),
+    "held Enter": () => pressKey(arrow(), "Enter", true),
   };
 
   beforeEach(async () => {
@@ -432,6 +433,18 @@ describe("settings arrow on the pill", () => {
         expect([widget().dataset.state, menuShown()]).toEqual([state, true]);
       });
     }
+
+    it(`keeps the dictation through a held Enter or Space on the pill while ${state}`, async () => {
+      await startDictation(state);
+
+      for (const key of ["Enter", " "]) pressKey(widget(), key, true);
+      await settled();
+      expect(widget().dataset.state).toBe(state);
+
+      pressKey(widget(), " ");
+      await settled();
+      expect(widget().dataset.state).toBe(state === "recording" ? "transcribing" : "idle");
+    });
 
     it(`still ends the dictation on a click elsewhere on the pill while ${state}`, async () => {
       await startDictation(state);
