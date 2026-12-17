@@ -1053,6 +1053,19 @@ describe("dictation controller", () => {
     expect(dictation.state).toBe("idle");
   });
 
+  it("shows a failure the app saved without saving it again", async () => {
+    const { app, dictation, failures, changes } = setup();
+    await startRecording(dictation);
+    await dictation.toggleRecording();
+
+    await dictation.receiveSessionEvent(sessionEvent({ type: "error", text: "Audio too short", saved: true }));
+
+    expect(failures).toEqual([{ message: "Audio too short", recordingId: "rec-1" }]);
+    expect(app.commands()).not.toContain("recording_finish");
+    expect(changes.recordings).toBe(1);
+    expect(dictation.state).toBe("idle");
+  });
+
   it("pastes a dictation's final transcript, which the app saved, through insert_final_text", async () => {
     const { app, dictation, changes } = setup();
     await startRecording(dictation);

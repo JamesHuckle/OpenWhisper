@@ -182,9 +182,10 @@ and errors as `code: message` text, such as
 
 Live text, warnings and the result reach the window as the
 `worker-session-event` Tauri event. A `final` or `error` event is the
-session's last, after which the session is forgotten. A `final` event's
-transcript is saved with its recording first, so a reloaded window cannot
-lose it, and `saved` says whether that worked:
+session's last, after which the session is forgotten. Its transcript
+("complete") or error ("failed") is saved with its recording first, so a
+reloaded window cannot lose it and a later cancel never replaces it. `saved`
+says whether that worked; the window saves a failure itself only when not:
 
 ```json
 { "session_id": "...", "event": { "type": "partial", "text": " and then the meeting" } }

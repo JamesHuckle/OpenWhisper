@@ -1,8 +1,7 @@
 //! Dictation sessions: each dictation starts one with the settings saved at
-//! that moment, and it ends with one `final` or `error` event. A `final`
-//! event's transcript is saved with its recording before the event is sent,
-//! so a page reloaded meanwhile cannot lose it; `saved` says whether that
-//! worked.
+//! that moment, and it ends with one `final` or `error` event. Its transcript
+//! or error is saved with its recording before the event is sent, so a page
+//! reloaded meanwhile cannot lose it; `saved` says whether that worked.
 //!
 //! A Standard session is transcribed from the saved recording on disk when
 //! the user stops (src/transcriber.rs). A Live session opens a Realtime
@@ -293,36 +292,31 @@ impl Sessions {
         !session.cancel.is_cancelled() && lock(&self.sessions).remove(&session.id).is_some()
     }
 
-    /// Ends the session with an error.
-    fn fail(&self, session: &Session, text: &str) {
-        if self.claim(session) {
-            self.send(session, json!({ "type": "error", "text": text }));
-        }
-    }
-
-    /// Saves the transcript with its recording, then sends it.
-    fn complete(
+    /// Saves the transcript or error with its recording, then sends it as
+    /// the `final` or `error` event.
+    fn end(
         &self,
         session: &Session,
-        text: String,
-        save: impl FnOnce(&str) -> Result<(), String>,
+        outcome: Result<String, String>,
+        save: impl FnOnce(Result<&str, &str>) -> Result<(), String>,
     ) {
         if !self.claim(session) {
             return;
         }
-        let saved = save(text.trim())
+        let saved = save(outcome.as_deref().map(str::trim).map_err(String::as_str))
             .inspect_err(|error| {
                 log_line!(
                     "transcriber",
-                    "finalize session_id={:?} transcript save failed={error}",
+                    "finalize session_id={:?} save failed={error}",
                     session.id
                 )
             })
             .is_ok();
-        self.send(
-            session,
-            json!({ "type": "final", "text": text, "saved": saved }),
-        );
+        let (kind, text) = match outcome {
+            Ok(text) => ("final", text),
+            Err(error) => ("error", error),
+        };
+        self.send(session, json!({ "type": kind, "text": text, "saved": saved }));
     }
 
     /// Live text goes to the window as it arrives, until the session stops.
@@ -501,12 +495,13 @@ impl Sessions {
     /// needs the recording, and is kept when it cannot be had. A Live session
     /// without it has only its Live text. `prepare` also closes the
     /// recording, which ends the audio a Live session streams. `save` stores
-    /// the transcript with the recording before the `final` event is sent.
+    /// the transcript or error with the recording before the `final` or
+    /// `error` event is sent.
     pub async fn finalize(
         &self,
         session_id: &str,
         prepare: impl FnOnce() -> Result<SavedAudio, String>,
-        save: impl FnOnce(&str) -> Result<(), String>,
+        save: impl FnOnce(Result<&str, &str>) -> Result<(), String>,
     ) -> Result<(), String> {
         let session = self.session(session_id)?;
         let audio = {
@@ -557,33 +552,38 @@ impl Sessions {
         &self,
         session: &Session,
         audio: FinalizeAudio,
-        save: impl FnOnce(&str) -> Result<(), String>,
+        save: impl FnOnce(Result<&str, &str>) -> Result<(), String>,
     ) {
+        let outcome = self.transcript_or_error(session, audio).await;
+        self.end(session, outcome, save);
+    }
+
+    /// The session's tidied transcript, or the error to show instead.
+    async fn transcript_or_error(
+        &self,
+        session: &Session,
+        audio: FinalizeAudio,
+    ) -> Result<String, String> {
         let mut text = match self.transcribe(session, audio).await {
             Ok(text) => text,
-            Err(NoTranscript::NoAudio(reason)) => {
-                return self.finish_without_audio(session, &reason)
-            }
+            Err(NoTranscript::NoAudio(reason)) => return Err(Self::no_audio(session, &reason)),
             Err(NoTranscript::Failed(error)) => {
                 let message = without_prompt(&error, &session.prompt);
                 let message = message.trim();
-                return self.fail(
-                    session,
-                    if message.is_empty() {
-                        "Transcription failed"
-                    } else {
-                        message
-                    },
-                );
+                return Err(if message.is_empty() {
+                    "Transcription failed".into()
+                } else {
+                    message.into()
+                });
             }
         };
 
         if text.trim().is_empty() {
-            return self.finish_without_audio(session, "empty_transcript");
+            return Err(Self::no_audio(session, "empty_transcript"));
         }
         if echoes_prompt(&text, &session.prompt) || made_of_glossary_entries(&text, &session.prompt)
         {
-            return self.finish_without_audio(session, "prompt_echo");
+            return Err(Self::no_audio(session, "prompt_echo"));
         }
 
         // A short clean transcript is pasted at once: the default tidy pass
@@ -646,7 +646,7 @@ impl Sessions {
             );
         }
 
-        self.complete(session, text, save);
+        Ok(text)
     }
 
     /// The session's text: the Live text, or the saved recording's when it
@@ -735,13 +735,14 @@ impl Sessions {
             .map_err(|error| NoTranscript::Failed(error.to_string()))
     }
 
-    fn finish_without_audio(&self, session: &Session, reason: &str) {
+    /// Logs why the session heard no speech; returns the error to show.
+    fn no_audio(session: &Session, reason: &str) -> String {
         log_line!(
             "transcriber",
             "finalize session_id={:?} no_audio={reason}",
             session.id
         );
-        self.fail(session, &rules().no_audio_message);
+        rules().no_audio_message.clone()
     }
 }
 
@@ -782,8 +783,8 @@ mod tests {
     struct Harness {
         sessions: Arc<Sessions>,
         events: Arc<Mutex<Vec<Value>>>,
-        /// The transcripts saved with their recordings, in order.
-        saved: Arc<Mutex<Vec<String>>>,
+        /// The transcripts and errors saved with their recordings, in order.
+        saved: Arc<Mutex<Vec<Result<String, String>>>>,
         dir: PathBuf,
     }
 
@@ -829,11 +830,17 @@ mod tests {
                 .collect()
         }
 
-        /// Saves a finished transcript in `saved`.
-        fn save(&self) -> impl FnOnce(&str) -> Result<(), String> + Send + 'static {
-            let saved = self.saved.clone();
-            move |transcript| {
-                saved.lock().unwrap().push(transcript.to_string());
+        /// Saves a session's transcript or error in `saved`, and checks that
+        /// its final or error event is not sent yet.
+        fn save(&self) -> impl FnOnce(Result<&str, &str>) -> Result<(), String> + Send + 'static {
+            let (saved, events) = (self.saved.clone(), self.events.clone());
+            move |outcome| {
+                let ended = |event: &&Value| {
+                    matches!(event["event"]["type"].as_str(), Some("final" | "error"))
+                };
+                let mut saved = saved.lock().unwrap();
+                assert_eq!(events.lock().unwrap().iter().filter(ended).count(), saved.len());
+                saved.push(outcome.map(str::to_string).map_err(str::to_string));
                 Ok(())
             }
         }
@@ -1022,7 +1029,7 @@ mod tests {
         // Saved with its recording before it was sent.
         assert_eq!(
             *h.saved.lock().unwrap(),
-            ["My bank PIN is 4471. Please remind me at noon."]
+            [Ok("My bank PIN is 4471. Please remind me at noon.".into())]
         );
         assert_eq!(h.events.lock().unwrap()[0]["event"]["saved"], true);
         let received = server.received();
@@ -1453,30 +1460,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reload_while_a_session_finishes_still_saves_and_sends_its_transcript() {
-        let server = TestServer::start(vec![
-            Reply::transcript(DICTATED).after(Duration::from_millis(300))
-        ])
-        .await;
-        let h = harness(&server.base_url);
-        let id = h.start("gpt-transcribe", false, "").await;
-        let path = h.wav(1.0, 6_000);
-        let sessions = h.sessions.clone();
-        let finalize_id = id.clone();
-        let save = h.save();
-        let running = tokio::spawn(async move {
-            sessions
-                .finalize(&finalize_id, || Ok(saved_wav(path)), save)
-                .await
-        });
-        wait_for_requests(&server, 1).await;
+    async fn a_reload_while_a_session_finishes_still_saves_and_sends_its_result() {
+        let refused = Reply::error(400, "Audio too short", "invalid_value", None);
+        for (reply, outcome, ending) in [
+            (Reply::transcript(DICTATED), DICTATED, "final"),
+            (refused, "Error code: 400 - Audio too short", "error"),
+        ] {
+            let server = TestServer::start(vec![reply.after(Duration::from_millis(300))]).await;
+            let h = harness(&server.base_url);
+            let id = h.start("gpt-transcribe", false, "").await;
+            let path = h.wav(1.0, 6_000);
+            let sessions = h.sessions.clone();
+            let finalize_id = id.clone();
+            let save = h.save();
+            let running = tokio::spawn(async move {
+                sessions
+                    .finalize(&finalize_id, || Ok(saved_wav(path)), save)
+                    .await
+            });
+            wait_for_requests(&server, 1).await;
 
-        h.sessions.page_loads.fetch_add(1, Ordering::SeqCst);
-        h.sessions.stop_left_open(1);
-        running.await.unwrap().unwrap();
+            h.sessions.page_loads.fetch_add(1, Ordering::SeqCst);
+            h.sessions.stop_left_open(1);
+            running.await.unwrap().unwrap();
 
-        assert_eq!(*h.saved.lock().unwrap(), [DICTATED]);
-        assert_eq!(h.events(), [("final".into(), DICTATED.into(), true)]);
+            let saved = h.saved.lock().unwrap()[0].clone();
+            assert_eq!(saved.unwrap_or_else(|error| error), outcome);
+            assert_eq!(h.events(), [(ending.into(), outcome.into(), true)]);
+            assert_eq!(h.events.lock().unwrap()[0]["event"]["saved"], true);
+        }
     }
 
     #[tokio::test]

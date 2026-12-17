@@ -4,8 +4,8 @@ import { isLiveTranscription, type TranscriptionModel } from "./models";
 import { AudioUploadQueue, sendAudioChunk, type Invoke } from "./recording-pipeline";
 import { deliverFinalTranscript, type TargetWrite } from "./target-write";
 
-// A final event's transcript is saved with its recording before it is sent;
-// `saved` is false when that failed.
+// A final or error event's transcript or error is saved with its recording
+// before it is sent; `saved` is false when that failed.
 export type TranscriptEvent = { type: "partial" | "final" | "warning" | "error"; text: string; saved?: boolean };
 // One update the app pushes for a session; a final or error event is its last.
 export type WorkerSessionEvent = { session_id: string; event: TranscriptEvent };
@@ -300,8 +300,9 @@ export function createDictationController(deps: DictationDeps) {
 
   // Reports a failure and returns the pill to idle. It stops once `current`
   // says a cancel or a newer recording took over, before or while this waited,
-  // leaving the microphone, the backup and the pill to that one.
-  async function failAndReset(error: unknown, current: () => boolean) {
+  // leaving the microphone, the backup and the pill to that one. `saved` says
+  // the app already saved the failure with the recording.
+  async function failAndReset(error: unknown, current: () => boolean, saved = false) {
     if (!current()) return;
     // A recording fails once: a second failure while the first is reported (a
     // command failing as its session reports an error) is only logged, so it
@@ -319,7 +320,10 @@ export function createDictationController(deps: DictationDeps) {
       if (!current()) return;
       const message = errorMessage(error);
       const recordingId = currentRecordingId;
-      if (recordingId) {
+      if (saved) {
+        currentRecordingId = null;
+        deps.recordingsChanged();
+      } else if (recordingId) {
         await finishCurrentRecording("failed", "", message);
         if (!current()) return;
       }
@@ -753,7 +757,7 @@ export function createDictationController(deps: DictationDeps) {
         deps.showTranscript(event.text, true);
         await completeSession(sessionId, event.text.trim(), event.saved === true);
       } else if (event.type === "error") {
-        await failAndReset(event.text, owned);
+        await failAndReset(event.text, owned, event.saved === true);
       } else if (event.type === "warning") {
         deps.showToast(event.text, 8000);
       } else {
