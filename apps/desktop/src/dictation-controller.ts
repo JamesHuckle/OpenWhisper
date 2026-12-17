@@ -75,13 +75,19 @@ const CANCEL_STOP_LIMIT_MS = 500;
 export function createDictationController(deps: DictationDeps) {
   const { invoke, capture, log } = deps;
 
-  // One microphone capture's audio on its way to its recording.
-  function newCaptureAudio() {
+  // One dictation, import or retry: its audio, recording, session and result.
+  // `paste` is false for saved audio, whose transcript is only copied.
+  function newDictation(paste: boolean) {
     let markCancelled = () => undefined as void;
     const cancelled = new Promise<void>((resolve) => {
       markCancelled = resolve;
     });
     return {
+      paste,
+      sessionId: null as string | null,
+      recordingId: null as string | null,
+      // Set first by a cancel: nothing of it is pasted, typed or reported after.
+      cancelRequested: false,
       // Settles once markCancelled is called, as a cancel takes the capture over.
       cancelled,
       markCancelled,
@@ -101,29 +107,25 @@ export function createDictationController(deps: DictationDeps) {
       backupOpening: null as Promise<void> | null,
       // Set when the WAV file could not open or take all of the audio.
       saveFailed: false,
+      // Settles once its session's events so far are handled.
+      events: Promise.resolve(),
+      // Settles once worker_finalize_session_audio has answered, after its
+      // session saved and sent its transcript. It never rejects.
+      finalizing: Promise.resolve(),
+      liveTranscript: "",
+      // True while Live text is typed into the locked field, as liveTyping.
+      typeLive: false,
+      liveTyping: Promise.resolve(),
+      failing: false,
     };
   }
+  type Dictation = ReturnType<typeof newDictation>;
 
   let state: WidgetState = "idle";
-  let currentSessionId: string | null = null;
-  // Advanced as each dictation, import or retry starts and by every cancel.
-  // Each one keeps its own number, so one that a cancel or a newer one
-  // replaced stops its own late session instead of transcribing it, and its
-  // late failure is only logged; it never stops, fails or resets the
-  // recording that is current now.
-  let operationId = 0;
-  // Settles once the current session's events so far are handled.
-  let sessionEventTail: Promise<void> = Promise.resolve();
-  // Settles once the latest worker_finalize_session_audio has answered, which
-  // is after its session saved and sent its transcript. It never rejects.
-  let sessionFinalizing: Promise<void> = Promise.resolve();
-  let liveTranscript = "";
-  let streamTextToTarget = false;
-  let targetWriteQueue: Promise<void> = Promise.resolve();
-  let currentRecordingId: string | null = null;
-  // The current capture's audio. A capture cancelled before its backup file
-  // opened keeps its own, and saves it once the file opens.
-  let captureAudio = newCaptureAudio();
+  // The dictation running now, until endSession; a cancelled one stays, so its
+  // microphone's last samples are saved. One that a cancel or a newer one
+  // replaced stops its late session and only logs its late failure.
+  let current: Dictation | null = null;
   // Settles once every capture's backup file has opened (a cancelled one's
   // audio saved) and every recording_finish called so far has answered. A
   // cancel can return the pill to idle while a backup still opens or a
@@ -131,7 +133,6 @@ export function createDictationController(deps: DictationDeps) {
   // installing) must not close the app first. A transcript the app saves
   // itself is saved before its session ends: the cancel waits for it.
   let recordingsSaving: Promise<unknown> = Promise.resolve();
-  let shouldPasteFinalTranscript = true;
   let pressToTalkHeld = false;
   // The start each shortcut is running, if any. A cancel ends it at once, so
   // the next press starts a new recording, and the start it cancelled, once
@@ -196,6 +197,11 @@ export function createDictationController(deps: DictationDeps) {
     return state;
   }
 
+  // True while `d` runs and no cancel or newer one has taken over.
+  function isCurrent(d: Dictation) {
+    return current === d && !d.cancelRequested;
+  }
+
   // -------------------------------------------------------------------------
   // Transcription sessions
   // -------------------------------------------------------------------------
@@ -228,9 +234,9 @@ export function createDictationController(deps: DictationDeps) {
   // Keeps a Live session that is still opening from streaming the audio of a
   // recording that was cancelled or whose microphone failed. One already open
   // is stopped instead.
-  function stopOpeningLiveAudio() {
-    if (currentSessionId || !currentRecordingId) return;
-    invoke("recording_stop_live", { recordingId: currentRecordingId }).catch((error) => {
+  function stopOpeningLiveAudio(d: Dictation) {
+    if (d.sessionId || !d.recordingId) return;
+    invoke("recording_stop_live", { recordingId: d.recordingId }).catch((error) => {
       log(`stop live audio failed=${errorMessage(error)}`);
     });
   }
@@ -238,10 +244,10 @@ export function createDictationController(deps: DictationDeps) {
   // -------------------------------------------------------------------------
   // Recording audio
   // -------------------------------------------------------------------------
-  function queueAudioChunk(audio: typeof captureAudio, buffer: ArrayBuffer) {
-    // Sound that arrives after the capture was cleaned up is not kept.
-    if (audio !== captureAudio) return;
-    audio.wav.append(buffer);
+  function queueAudioChunk(d: Dictation, buffer: ArrayBuffer) {
+    // Sound after the capture was cleaned up is not kept; a cancelled one's is.
+    if (current !== d) return;
+    d.wav.append(buffer);
   }
 
   // Stops a running capture once its last samples are queued. A microphone
@@ -255,14 +261,14 @@ export function createDictationController(deps: DictationDeps) {
 
   // Waits until a capture's audio so far is in its recording's WAV file. A
   // failure is logged and noted for a cancel's message; the caller carries on.
-  async function saveAudio(audio: typeof captureAudio, recordingId: string | null) {
+  async function saveAudio(d: Dictation, recordingId = d.recordingId) {
     try {
-      await audio.wav.drain();
+      await d.wav.drain();
       // The app answers each chunk as it queues it for the file, so only this
       // reports a failed write.
       if (recordingId) await invoke("recording_wait_until_saved", { recordingId });
     } catch (error) {
-      audio.saveFailed = true;
+      d.saveFailed = true;
       log(`recording append failed=${errorMessage(error)}`);
     }
   }
@@ -288,51 +294,48 @@ export function createDictationController(deps: DictationDeps) {
   }
 
   // True once the recording's metadata is written.
-  async function finishCurrentRecording(status: string, transcript: string, error: string) {
-    const recordingId = currentRecordingId;
+  async function finishCurrentRecording(d: Dictation, status: string, transcript: string, error: string) {
+    const recordingId = d.recordingId;
     if (!recordingId) return false;
-    currentRecordingId = null;
+    d.recordingId = null;
     return finishRecording(recordingId, status, transcript, error);
   }
 
-  // The `current` check of the failure being reported now, if any.
-  let failureBeingReported: (() => boolean) | null = null;
-
-  // Reports a failure and returns the pill to idle. It stops once `current`
-  // says a cancel or a newer recording took over, before or while this waited,
-  // leaving the microphone, the backup and the pill to that one. `saved` says
-  // the app already saved the failure with the recording.
-  async function failAndReset(error: unknown, current: () => boolean, saved = false) {
-    if (!current()) return;
+  // Reports `d`'s failure and returns the pill to idle. It stops once a cancel
+  // or a newer recording took over, before or while this waited, leaving the
+  // microphone, the backup and the pill to that one. `saved` says the app
+  // already saved the failure with the recording.
+  async function failAndReset(d: Dictation, error: unknown, saved = false) {
+    if (!isCurrent(d)) return;
     // A recording fails once: a second failure while the first is reported (a
     // command failing as its session reports an error) is only logged, so it
     // never replaces the first notice, which keeps the raw audio one click away.
-    if (failureBeingReported?.()) {
+    if (d.failing) {
       log(`failure already reported, also=${errorMessage(error)}`);
       return;
     }
-    failureBeingReported = current;
+    d.failing = true;
     try {
       await stopCapture();
-      if (!current()) return;
+      if (!isCurrent(d)) return;
       // A failed write never replaces the failure being reported.
-      await saveAudio(captureAudio, currentRecordingId);
-      if (!current()) return;
+      await saveAudio(d);
+      if (!isCurrent(d)) return;
       const message = errorMessage(error);
-      const recordingId = currentRecordingId;
+      const recordingId = d.recordingId;
       if (saved) {
-        currentRecordingId = null;
+        d.recordingId = null;
         deps.recordingsChanged();
       } else if (recordingId) {
-        await finishCurrentRecording("failed", "", message);
-        if (!current()) return;
+        await finishCurrentRecording(d, "failed", "", message);
+        if (!isCurrent(d)) return;
       }
       // Failures never open the menu or steal the flow: the pill briefly shows
       // a short notice in place, and the raw audio stays one click away.
       deps.showFailure(message, recordingId);
-      if (current()) endSession();
+      if (isCurrent(d)) endSession();
     } finally {
-      if (failureBeingReported === current) failureBeingReported = null;
+      d.failing = false;
     }
   }
 
@@ -343,7 +346,8 @@ export function createDictationController(deps: DictationDeps) {
     const startupStartedAt = performance.now();
     log(`startRecording enter state=${state} held=${pressToTalkHeld} starting=${holdStart !== null}`);
     if (state !== "idle" || refuseWhileStartsRefused()) return;
-    const op = ++operationId;
+    const d = newDictation(true);
+    current = d;
     // Show the pill before anything is awaited, so it appears as the shortcut
     // is pressed. A missing key, when already known, shows only its toast.
     // The notice is cleared after, so a pill already showing one stays up.
@@ -355,7 +359,7 @@ export function createDictationController(deps: DictationDeps) {
       // Cancelled or replaced meanwhile: the cancel already tidied up. A start
       // whose key was known missing leaves the pill idle, so runOnceIdle's
       // task may have begun meanwhile.
-      if (op !== operationId || startsRefused) return;
+      if (!isCurrent(d) || startsRefused) return;
       if (!settings.hasOpenaiApiKey) {
         deps.showToast("Set your OpenAI API key first (click arrow)");
         setState("idle");
@@ -363,23 +367,18 @@ export function createDictationController(deps: DictationDeps) {
       }
       const live = isLiveTranscription(settings.transcriptionModel);
 
-      currentRecordingId = null;
-      const audio = newCaptureAudio();
-      captureAudio = audio;
-      shouldPasteFinalTranscript = true;
-
       // The microphone starts first, so words said right after the shortcut
       // are kept. The paste target is locked at once, alongside it; its
       // failure is reported below, unless capture fails first.
       const pasteTarget = invoke("capture_paste_target");
       pasteTarget.catch(() => undefined);
-      const backup = startCaptureAndBackup(op, audio, live, startupStartedAt);
+      const backup = startCaptureAndBackup(d, live, startupStartedAt);
       // A failed start is reported below; the cancel's notice and
       // runOnceIdle's task only wait for the backup's attempt to end.
-      audio.backupOpening = backup.catch(() => undefined).then(() => {
-        audio.backupOpening = null;
+      d.backupOpening = backup.catch(() => undefined).then(() => {
+        d.backupOpening = null;
       });
-      recordingsSaving = Promise.all([recordingsSaving, audio.backupOpening]);
+      recordingsSaving = Promise.all([recordingsSaving, d.backupOpening]);
       const backupId = await backup;
       // Cancelled while the microphone or the file was opening: the backup
       // saved its audio, and a new recording may have started since.
@@ -390,35 +389,33 @@ export function createDictationController(deps: DictationDeps) {
       await pasteTarget;
       // Cancelled while the paste target was locking; the cancel already
       // finished the backup, so no session opens.
-      if (op !== operationId) return;
+      if (!isCurrent(d)) return;
       // The microphone failed to stop while this started: no session opens.
-      if (audio.stopError) throw audio.stopError;
+      if (d.stopError) throw d.stopError;
       // Live text can arrive before the session's id does. Its events wait for
-      // the id; a start that ends without one drops them in endSession.
+      // the id; a start that ends without one drops them with the dictation.
       let markSessionKnown = () => undefined as void;
-      sessionEventTail = new Promise((resolve) => {
+      d.events = new Promise((resolve) => {
         markSessionKnown = resolve;
       });
       const session = await openSession(live ? backupId : undefined);
       const sessionId = session.session_id;
-      if (op !== operationId) {
+      if (!isCurrent(d)) {
         // Cancelled while the session was starting; the cancel already tidied up.
         await stopSession(sessionId);
         return;
       }
-      currentSessionId = sessionId;
-      liveTranscript = "";
-      streamTextToTarget = live && session.live !== false;
-      targetWriteQueue = Promise.resolve();
+      d.sessionId = sessionId;
+      d.typeLive = live && session.live !== false;
       markSessionKnown();
       log(`session ready startup_ms=${Math.round(performance.now() - startupStartedAt)}`);
       log(`startRecording ready session=${sessionId} held=${pressToTalkHeld}`);
-      await finalizeOnceStopped(op, audio);
+      await finalizeOnceStopped(d);
     } catch (err) {
       log(`startRecording error=${errorMessage(err)}`);
       // Unless a cancel already tidied this recording up: the microphone and
       // backup may now be a newer recording's.
-      await failAndReset(err, () => op === operationId);
+      await failAndReset(d, err);
     }
   }
 
@@ -426,18 +423,18 @@ export function createDictationController(deps: DictationDeps) {
   // to the recording: returns its id. A start cancelled meanwhile instead
   // saves its audio to the file, marks it cancelled and returns null. Throws
   // when the microphone or the file cannot open.
-  async function startCaptureAndBackup(op: number, audio: typeof captureAudio, live: boolean, startupStartedAt: number) {
+  async function startCaptureAndBackup(d: Dictation, live: boolean, startupStartedAt: number) {
     // Capture is deliberately attached before the backup file, the session
     // or any network startup. Its opening chunks wait until those are ready.
     // A cancel ends the wait, so a microphone that never opens or stops holds
     // up neither the next recording's backup file nor runOnceIdle's task.
     await Promise.race([
-      capture.start((chunk) => queueAudioChunk(audio, chunk)),
-      audio.cancelled,
+      capture.start((chunk) => queueAudioChunk(d, chunk)),
+      d.cancelled,
     ]);
     // Cancelled while the microphone was opening: the pill and the meter may
     // now be a newer recording's. Only the backup is left to save, below.
-    if (op === operationId) {
+    if (isCurrent(d)) {
       setState("recording");
       deps.startMeter();
       log(`capture ready startup_ms=${Math.round(performance.now() - startupStartedAt)}`);
@@ -446,7 +443,7 @@ export function createDictationController(deps: DictationDeps) {
       // again, while microphone permission/capture is still starting. From
       // here on the shortcut handlers stop the recording themselves.
       if ((holdStart && !pressToTalkHeld) || toggleStart?.stopRequested) {
-        await Promise.race([stopRecording(), audio.cancelled]);
+        await Promise.race([stopRecording(), d.cancelled]);
       }
     }
 
@@ -455,82 +452,78 @@ export function createDictationController(deps: DictationDeps) {
       name: `Recording ${new Date().toLocaleString()}`,
       live,
     }).catch((error) => {
-      audio.saveFailed = true;
+      d.saveFailed = true;
       throw error;
     })) as string;
-    if (op === operationId) {
-      currentRecordingId = backupId;
-      audio.wav.attach(backupId);
+    if (isCurrent(d)) {
+      d.recordingId = backupId;
+      d.wav.attach(backupId);
       return backupId;
     }
     // Cancelled while the microphone or the file was opening; the cancel
     // already tidied up, and a new recording may have started since. A
     // cancelled recording neither waits for nor reports the paste target.
-    await audio.stopAtCancel;
-    audio.wav.attach(backupId);
-    await saveAudio(audio, backupId);
+    await d.stopAtCancel;
+    d.wav.attach(backupId);
+    await saveAudio(d, backupId);
     await finishRecording(backupId, "cancelled", "", "Cancelled by user");
     return null;
   }
 
   async function stopRecording() {
-    log(`stopRecording enter state=${state} session=${currentSessionId ?? "none"}`);
-    if (state !== "recording") return;
+    const d = current;
+    log(`stopRecording enter state=${state} session=${d?.sessionId ?? "none"}`);
+    if (state !== "recording" || !d) return;
     setState("transcribing");
     deps.stopMeter();
-    const op = operationId;
-    const audio = captureAudio;
 
-    audio.stopping = (async () => {
+    d.stopping = (async () => {
       try {
         if (capture.isActive()) await capture.stop();
       } catch (error) {
         log(`capture stop error=${errorMessage(error)}`);
         // Fails the recording below, once its session is ready.
-        audio.stopError = error;
-        if (op === operationId) {
+        d.stopError = error;
+        if (isCurrent(d)) {
           // The microphone is released now, not once the session is ready,
           // and no audio goes to a session this recording never uses. The
           // audio already received is still saved.
           capture.discard();
-          stopOpeningLiveAudio();
+          stopOpeningLiveAudio(d);
         }
       }
     })();
-    await audio.stopping;
-    audio.stopping = null;
-    await finalizeOnceStopped(op, audio);
+    await d.stopping;
+    d.stopping = null;
+    await finalizeOnceStopped(d);
   }
 
   // Finalizes a stopped recording once its session is ready and its microphone
   // has stopped: startup and Stop both call this, and the second finalizes. A
   // failed stop fails it instead; a cancel or failure meanwhile tidied up.
-  function finalizeOnceStopped(op: number, audio: typeof captureAudio) {
-    const sessionId = currentSessionId;
-    if (op !== operationId || !sessionId || state !== "transcribing" || audio.stopping) return;
-    return finalizeSessionAudio(sessionId, async () => {
-      if (audio.stopError) throw audio.stopError;
-      await audio.wav.drain();
+  function finalizeOnceStopped(d: Dictation) {
+    if (!isCurrent(d) || !d.sessionId || state !== "transcribing" || d.stopping) return;
+    return finalizeSessionAudio(d, d.sessionId, async () => {
+      if (d.stopError) throw d.stopError;
+      await d.wav.drain();
     });
   }
 
-  // Asks the app to transcribe the current recording with its session, after
+  // Asks the app to transcribe `d`'s recording with its session, after
   // `prepare`; the result arrives as the session's last event. A failure stops
   // the session and fails the recording, unless a cancel, a newer recording
   // or the session's own end took it over meanwhile; then that one finishes it.
-  async function finalizeSessionAudio(sessionId: string, prepare?: () => Promise<void>) {
-    const op = operationId;
-    const owned = () => op === operationId && currentSessionId === sessionId;
+  async function finalizeSessionAudio(d: Dictation, sessionId: string, prepare?: () => Promise<void>) {
     try {
       await prepare?.();
-      if (!owned()) return;
+      if (!isCurrent(d)) return;
       // The app fails this when the backup could not all be written, and
       // transcribes the backup with Standard when the Live text cannot be had.
       const finalizing = invoke("worker_finalize_session_audio", {
         sessionId,
-        recordingId: currentRecordingId,
+        recordingId: d.recordingId,
       });
-      sessionFinalizing = finalizing.then(
+      d.finalizing = finalizing.then(
         () => undefined,
         () => undefined,
       );
@@ -540,11 +533,11 @@ export function createDictationController(deps: DictationDeps) {
       log(`finalize error=${errorMessage(err)}`);
       // Cancel answers at once, so a cancelled session's last request can
       // still fail here; the cancel handles it.
-      if (!owned()) return;
+      if (!isCurrent(d)) return;
       // The app keeps the session, and a Live session its connection, until
       // it is stopped. failAndReset checks again that this still owns it.
       await stopSession(sessionId);
-      await failAndReset(err, owned);
+      await failAndReset(d, err);
     }
   }
 
@@ -561,39 +554,37 @@ export function createDictationController(deps: DictationDeps) {
   }
 
   async function cancelOnce() {
-    operationId += 1;
+    // With nothing running, an empty dictation is cancelled the same way.
+    const d = current ?? newDictation(false);
+    // First, so a result arriving while the session stops is never pasted.
+    d.cancelRequested = true;
     holdStart = null;
     toggleStart = null;
-    const audio = captureAudio;
     // The microphone's last samples are saved with the recording, and none of
     // them go to the stopping session. A backup still opening saves them once
     // it opens. A microphone that does not stop never holds up the cancel.
-    stopOpeningLiveAudio();
+    stopOpeningLiveAudio(d);
     deps.stopMeter();
-    audio.stopAtCancel = Promise.race([
-      audio.stopping ?? stopCapture(),
+    d.stopAtCancel = Promise.race([
+      d.stopping ?? stopCapture(),
       new Promise<void>((resolve) => setTimeout(resolve, CANCEL_STOP_LIMIT_MS)),
     ]);
-    audio.markCancelled();
-    const sessionId = currentSessionId;
-    // The session stops being this recording's at once, so a result that
-    // arrives while it stops is not pasted or copied. One that already ended
-    // may still be saving its transcript, which the app then keeps: the
-    // recording is marked cancelled only after.
-    currentSessionId = null;
-    if (sessionId && !(await stopSession(sessionId))) await sessionFinalizing;
-    await audio.stopAtCancel;
+    d.markCancelled();
+    // A session that already ended may still be saving its transcript, which
+    // the app then keeps: the recording is marked cancelled only after.
+    if (d.sessionId && !(await stopSession(d.sessionId))) await d.finalizing;
+    await d.stopAtCancel;
     // Capture has stopped; let its last pieces reach the backup before closing
     // it. A failed write still lets the cancel finish.
-    await saveAudio(audio, currentRecordingId);
-    await finishCurrentRecording("cancelled", "", "Cancelled by user");
+    await saveAudio(d);
+    await finishCurrentRecording(d, "cancelled", "", "Cancelled by user");
     endSession();
-    if (audio.backupOpening) {
+    if (d.backupOpening) {
       deps.showToast("Transcription cancelled. Its audio is still being saved.", 4000);
       // A newer dictation may run by then, so this names the cancelled one.
-      void audio.backupOpening.then(() => {
+      void d.backupOpening.then(() => {
         deps.showToast(
-          audio.saveFailed
+          d.saveFailed
             ? "The cancelled dictation's audio could not all be saved."
             : "The cancelled dictation's audio is saved.",
           4000,
@@ -602,7 +593,7 @@ export function createDictationController(deps: DictationDeps) {
       return;
     }
     deps.showToast(
-      audio.saveFailed
+      d.saveFailed
         ? "Transcription cancelled. Its audio could not all be saved."
         : "Transcription cancelled. Raw audio is still saved.",
       4000,
@@ -621,21 +612,22 @@ export function createDictationController(deps: DictationDeps) {
     return true;
   }
 
-  // Takes the idle controller for an import or a retry and returns its
-  // operation. The pill shows it transcribing at once, so nothing else starts
-  // and the pill can cancel it, even while a retry still reads its settings.
-  function beginStoredAudio(): number {
-    operationId += 1;
+  // Takes the idle controller for an import or a retry and returns it. The
+  // pill shows it transcribing at once, so nothing else starts and the pill
+  // can cancel it, even while a retry still reads its settings.
+  function beginStoredAudio(): Dictation {
+    const d = newDictation(false);
+    current = d;
     deps.clearNotice();
     setState("transcribing");
-    return operationId;
+    return d;
   }
 
   async function transcribeImportedFile() {
     if (refuseWhileBusy()) return;
     // Set once the import reserves the controller; until then it owns none of
     // the current recording's state.
-    let op: number | null = null;
+    let d: Dictation | null = null;
     let picking = true;
     importsPicking += 1;
     try {
@@ -652,10 +644,10 @@ export function createDictationController(deps: DictationDeps) {
       picking = false;
       importsPicking -= 1;
       if (refuseWhileBusy()) return;
-      op = beginStoredAudio();
-      await transcribeStoredAudio(importedId, op);
+      d = beginStoredAudio();
+      await transcribeStoredAudio(d, importedId);
     } catch (error) {
-      if (op === null) {
+      if (d === null) {
         // The picker or the copy failed before the import started; a
         // dictation may have started meanwhile, and stays untouched.
         const message = errorMessage(error);
@@ -664,7 +656,7 @@ export function createDictationController(deps: DictationDeps) {
         else deps.showToast(message);
         return;
       }
-      await failStoredAudio(op, error);
+      await failStoredAudio(d, error);
     } finally {
       if (picking) {
         importsPicking -= 1;
@@ -675,63 +667,56 @@ export function createDictationController(deps: DictationDeps) {
 
   async function retranscribeRecording(recordingId: string) {
     if (refuseWhileBusy()) return;
-    const op = beginStoredAudio();
+    const d = beginStoredAudio();
     try {
       const settings = await deps.settings();
       // Cancelled while the settings were read; the cancel already tidied up.
-      if (op !== operationId) return;
+      if (!isCurrent(d)) return;
       if (!settings.hasOpenaiApiKey) {
         throw new Error("Set your OpenAI API key before transcribing saved audio");
       }
-      await transcribeStoredAudio(recordingId, op);
+      await transcribeStoredAudio(d, recordingId);
     } catch (error) {
-      await failStoredAudio(op, error);
+      await failStoredAudio(d, error);
     }
   }
 
   // Reports a failed import or retry, unless a cancel replaced it; then the
   // failure is expected, and the controller may hold a newer recording.
-  async function failStoredAudio(op: number, error: unknown) {
-    if (op !== operationId) {
+  async function failStoredAudio(d: Dictation, error: unknown) {
+    if (!isCurrent(d)) {
       log(`saved audio error after cancel=${errorMessage(error)}`);
       return;
     }
-    await failAndReset(error, () => op === operationId);
+    await failAndReset(d, error);
   }
 
   // Transcribes a saved recording with a new Standard session; the app reads
   // the file from disk, so the audio never loads into this window.
-  async function transcribeStoredAudio(recordingId: string, op: number) {
-    currentRecordingId = recordingId;
-    shouldPasteFinalTranscript = false;
-    targetWriteQueue = Promise.resolve();
+  async function transcribeStoredAudio(d: Dictation, recordingId: string) {
+    d.recordingId = recordingId;
     deps.closeMenu();
 
     // Saved audio is always transcribed with Standard, so no Live
     // connection is opened even when Live is selected.
     const { session_id: sessionId } = await openSession();
-    if (op !== operationId) {
+    if (!isCurrent(d)) {
       // Cancelled while the session was starting; the cancel already tidied up.
       await stopSession(sessionId);
       return;
     }
-    currentSessionId = sessionId;
-    liveTranscript = "";
-    await finalizeSessionAudio(sessionId);
+    d.sessionId = sessionId;
+    await finalizeSessionAudio(d, sessionId);
   }
 
+  // Ends the current dictation. The next one's events never wait for one of
+  // this one's, such as a cancelled dictation's failure still being saved.
   function endSession() {
-    log(`endSession state=${state} session=${currentSessionId ?? "none"}`);
+    log(`endSession state=${state} session=${current?.sessionId ?? "none"}`);
     deps.stopMeter();
     capture.discard();
-    currentSessionId = null;
-    // The next session's events never wait for one of this session's, such as
-    // a cancelled dictation's failure still being saved.
-    sessionEventTail = Promise.resolve();
-    captureAudio = newCaptureAudio();
-    liveTranscript = "";
+    current = null;
     deps.clearTranscript();
-    streamTextToTarget = false;
     setState("idle");
   }
 
@@ -740,55 +725,56 @@ export function createDictationController(deps: DictationDeps) {
   // they happen. A session's events are handled one at a time, in the order
   // they arrive.
   // -------------------------------------------------------------------------
-  function queueSessionWork(work: () => Promise<void>): Promise<void> {
-    sessionEventTail = sessionEventTail.then(work).catch((error) => {
+  /** Queues a pushed session event; resolves once it has been handled. */
+  function receiveSessionEvent(message: WorkerSessionEvent): Promise<void> {
+    const d = current;
+    if (!d) return Promise.resolve();
+    d.events = d.events.then(() => handleSessionEvent(d, message)).catch((error) => {
       log(`session event failed=${errorMessage(error)}`);
     });
-    return sessionEventTail;
+    return d.events;
   }
 
   // A final or error event is a session's last one: it ends the dictation.
-  async function handleSessionEvent(message: WorkerSessionEvent) {
+  async function handleSessionEvent(d: Dictation, message: WorkerSessionEvent) {
     const { session_id: sessionId, event } = message;
-    if (!currentSessionId || sessionId !== currentSessionId) return;
-    const owned = () => currentSessionId === sessionId;
+    if (sessionId !== d.sessionId || !isCurrent(d)) return;
     try {
       if (event.type === "final") {
         deps.showTranscript(event.text, true);
-        await completeSession(sessionId, event.text.trim(), event.saved === true);
+        await completeSession(d, event.text.trim(), event.saved === true);
       } else if (event.type === "error") {
-        await failAndReset(event.text, owned, event.saved === true);
+        await failAndReset(d, event.text, event.saved === true);
       } else if (event.type === "warning") {
         deps.showToast(event.text, 8000);
       } else {
-        showLiveText(event.text);
+        showLiveText(d, event.text);
       }
     } catch (error) {
       const text = errorMessage(error, "Could not finish the transcription");
       log(`session event failed=${text}`);
       const last = event.type === "final" || event.type === "error";
       if (last && (state === "recording" || state === "transcribing")) {
-        await failAndReset(text, owned);
+        await failAndReset(d, text);
       }
     }
   }
 
-  function showLiveText(text: string) {
-    liveTranscript += text;
-    deps.showTranscript(liveTranscript, false);
-    if (!streamTextToTarget) return;
-    // A piece still queued when its session is cancelled is never typed
+  function showLiveText(d: Dictation, text: string) {
+    d.liveTranscript += text;
+    deps.showTranscript(d.liveTranscript, false);
+    if (!d.typeLive) return;
+    // A piece still queued when its dictation is cancelled is never typed
     // into the field a later recording locked.
-    const sessionId = currentSessionId;
-    targetWriteQueue = targetWriteQueue.then(async () => {
-      if (!streamTextToTarget || currentSessionId !== sessionId) return;
+    d.liveTyping = d.liveTyping.then(async () => {
+      if (!d.typeLive || !isCurrent(d)) return;
       // The native side checks the field before each piece. Once it stops
       // (field changed, cursor moved, password field), the final text is
       // pasted without deleting what the user did.
       const write = (await invoke("type_to_target", { text })) as TargetWrite;
-      if (currentSessionId !== sessionId) return;
+      if (!isCurrent(d)) return;
       if (write.outcome !== "typed") {
-        streamTextToTarget = false;
+        d.typeLive = false;
         log(`live target typing stopped reason=${write.reason ?? "unknown"}`);
       }
     }).catch((err) => {
@@ -796,29 +782,29 @@ export function createDictationController(deps: DictationDeps) {
     });
   }
 
-  async function completeSession(sessionId: string, transcript: string, saved: boolean) {
+  async function completeSession(d: Dictation, transcript: string, saved: boolean) {
     // A cancel (or a new recording) while this waits takes the session over;
     // then nothing more is written, recorded or cleaned up here.
-    const owned = () => currentSessionId === sessionId;
     // The app ends an empty transcript as no audio, but text it keeps (a lone
     // U+FEFF) can still trim to nothing here; it ends the same way, so the
     // recording is marked failed and Transcribe can retry it.
-    if (!transcript) return failAndReset(audioRules.no_audio_message, owned);
+    if (!transcript) return failAndReset(d, audioRules.no_audio_message);
     // The app saved it with its recording before sending it, so a delivery
-    // error never turns a paid transcription into a failed recording.
-    currentRecordingId = null;
+    // error never turns a paid transcription into a failed recording, and a
+    // late cancel never marks it cancelled.
+    d.recordingId = null;
     deps.recordingsChanged();
     await deliverFinalTranscript({
       invoke,
       transcript,
-      paste: shouldPasteFinalTranscript,
-      owned,
+      paste: d.paste,
+      owned: () => isCurrent(d),
       saved,
-      liveTypingDone: () => targetWriteQueue,
+      liveTypingDone: () => d.liveTyping,
       notify: deps.showToast,
       log,
     });
-    if (owned()) endSession();
+    if (isCurrent(d)) endSession();
   }
 
   // -------------------------------------------------------------------------
@@ -872,7 +858,7 @@ export function createDictationController(deps: DictationDeps) {
     },
     /** The recording being made or transcribed now, if any. */
     get currentRecordingId(): string | null {
-      return currentRecordingId;
+      return current?.recordingId ?? null;
     },
     runOnceIdle,
     toggleRecording,
@@ -883,7 +869,6 @@ export function createDictationController(deps: DictationDeps) {
     transcribeImportedFile,
     retranscribeRecording,
     /** Queues a pushed session event; resolves once it has been handled. */
-    receiveSessionEvent: (message: WorkerSessionEvent) =>
-      queueSessionWork(() => handleSessionEvent(message)),
+    receiveSessionEvent,
   };
 }
