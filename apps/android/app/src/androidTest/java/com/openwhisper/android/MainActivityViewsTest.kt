@@ -244,6 +244,21 @@ class MainActivityViewsTest {
     }
 
     @Test
+    fun aRetryOfARecordingCleanupDeletedDropsItsRow() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitStorage(scenario)
+            delete(recording)
+            scenario.onActivity { activity ->
+                val row = requireNotNull(recordingRow(activity, "pin-test.wav"))
+                (row.getChildAt(1) as Button).performClick()
+            }
+            awaitStorage(scenario)
+            awaitStorage(scenario)
+            scenario.onActivity { activity -> assertNull(recordingRow(activity, "pin-test.wav")) }
+        }
+    }
+
+    @Test
     fun aSavedKeyShowsInItsFieldAndStatus() {
         SecureApiKeyStore(context).save(SAVED_KEY)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->

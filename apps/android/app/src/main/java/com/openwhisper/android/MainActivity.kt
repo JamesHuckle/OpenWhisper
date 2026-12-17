@@ -322,10 +322,17 @@ class MainActivity : Activity() {
     private fun retranscribeRecording(recording: StoredRecording) {
         // A recording already being transcribed (by the overlay, say) is not
         // sent again; its result shows here when it ends.
-        onStorageThread(
-            { runCatching { transcriptions.submit(recording, TranscriptionOrigin.BULK, showResultInApp = true) } },
-        ) { submitted ->
-            submitted.onFailure { error -> showAudioFailure(error, recording) }
+        onStorageThread({
+            val submitted = runCatching {
+                transcriptions.submit(recording, TranscriptionOrigin.BULK, showResultInApp = true)
+            }
+            // Cleanup may have deleted it since the list was shown.
+            submitted to (submitted.isFailure && recordingStore.get(recording.id) == null)
+        }) { (submitted, gone) ->
+            submitted.onFailure { error ->
+                if (gone) refreshRecordings()
+                showAudioFailure(error, recording.takeUnless { gone })
+            }
         }
     }
 
@@ -352,8 +359,10 @@ class MainActivity : Activity() {
                 else getString(R.string.transcription_failed_saved, detail),
             )
             .setPositiveButton(android.R.string.ok, null)
-            .setNeutralButton(R.string.view_raw_audio) { _, _ ->
-                recording?.let(::openRawRecording)
+            .apply {
+                if (recording != null) {
+                    setNeutralButton(R.string.view_raw_audio) { _, _ -> openRawRecording(recording) }
+                }
             }
             .show()
     }
