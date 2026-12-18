@@ -280,6 +280,9 @@ mod platform {
             })
             .map_err(|error| error.to_string())?;
         let started = opened.recv().map_err(|error| error.to_string())??;
+        // Unknown if it moved while the microphone opened: the next recording then opens it again.
+        let system_default =
+            system_default.filter(|&id| core_audio::system_default_input() == Some(id));
         Ok(OpenMicrophone {
             asked_for,
             system_default,
