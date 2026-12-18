@@ -88,6 +88,8 @@ async function answerLikeTheApp(command: string, args?: Record<string, unknown>)
   return undefined;
 }
 
+// The fake microphone's track; "ended" unplugs it.
+const micTrack = Object.assign(new EventTarget(), { stop() {} });
 const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
 const page = () =>
   (
@@ -207,7 +209,7 @@ beforeAll(async () => {
   vi.stubGlobal("AudioWorkletNode", FakeAudioWorkletNode);
   Object.defineProperty(navigator, "mediaDevices", {
     value: Object.assign(new EventTarget(), {
-      getUserMedia: vi.fn(async () => ({ getTracks: () => [] })),
+      getUserMedia: vi.fn(async () => ({ getTracks: () => [micTrack], getAudioTracks: () => [micTrack] })),
       enumerateDevices: vi.fn(async () => []),
     }),
   });
@@ -508,6 +510,17 @@ describe("settings arrow on the pill", () => {
     // Only the saved transcript asked for the list; the expanded card kept its state.
     expect(commandCalls("recording_list")).toHaveLength(1);
     expect([toggle().getAttribute("aria-expanded"), document.activeElement]).toEqual(["true", toggle()]);
+  });
+
+  it("says so and transcribes what was heard when the microphone is unplugged", async () => {
+    // Bug: the pill kept recording silence with no message.
+    await startDictation("recording");
+
+    micTrack.dispatchEvent(new Event("ended"));
+    await settled();
+
+    expect([widget().dataset.state, commandCalls("worker_finalize_session_audio").length]).toEqual(["transcribing", 1]);
+    expect(document.getElementById("toast")!.textContent).toContain("Recording stopped early");
   });
 
   it("asks for no list while the menu is closed, and shows the new recording when it opens", async () => {

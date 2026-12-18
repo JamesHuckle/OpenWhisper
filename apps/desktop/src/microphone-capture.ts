@@ -24,9 +24,9 @@ export type MicrophoneCaptureDeps = {
   /** The audio clock still runs slow after a rebuild: only this share (0-1) of the sound is kept. */
   onAudioLost: (keptShare: number) => void;
   /**
-   * The fresh context after a slow clock could not be built: the microphone is
-   * closed and capture has ended, with all its audio so far delivered. Finish
-   * the recording with that audio.
+   * The microphone went away, or the fresh context after a slow clock could
+   * not be built: the microphone is closed and capture has ended, with all its
+   * audio so far delivered. Finish the recording with that audio.
    */
   onEndedEarly: () => void;
   log: (message: string) => void;
@@ -217,6 +217,29 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
     if (fellBack && deps.selectedMicrophoneId() === picked) deps.onFellBackToDefaultMicrophone();
     capture.stream = stream;
     await connectGraph(capture, stream);
+    if (currentCapture !== capture) return;
+    const [track] = stream.getAudioTracks();
+    if (track.readyState === "ended") throw new Error("The microphone was disconnected");
+    // The browser's sign that the microphone was unplugged or switched off;
+    // closing the microphone ourselves does not fire it.
+    track.addEventListener("ended", () => void onMicrophoneGone(capture));
+  }
+
+  async function onMicrophoneGone(capture: Capture) {
+    // Stopped, stopping or discarded: that ends the recording.
+    const isOver = () => currentCapture !== capture || capture.stopping;
+    if (isOver()) return;
+    deps.log("microphone disconnected; ending the recording early");
+    if (capture.graph) await flushPcmWorklet(capture.graph, capture.onAudio);
+    if (!isOver()) endEarly(capture);
+  }
+
+  // Ends a recording whose microphone or audio context failed, its audio so
+  // far already delivered.
+  function endEarly(capture: Capture) {
+    void tearDown(capture);
+    capture.timing.logKept();
+    deps.onEndedEarly();
   }
 
   // Gets the shared context running for `capture` within the deadline. One
@@ -328,9 +351,7 @@ export function createMicrophoneCapture(deps: MicrophoneCaptureDeps): Microphone
       // Stopped or discarded meanwhile: that already closed the microphone.
       if (currentCapture !== capture) return;
       // The old worklet's audio, its tail included, is already delivered.
-      await tearDown(capture);
-      capture.timing.logKept();
-      deps.onEndedEarly();
+      endEarly(capture);
       return;
     } finally {
       capture.rebuilding = false;

@@ -77,6 +77,8 @@ WhisperFlow is split into two runtime layers, in one process:
    suspended between recordings. The paste target is locked and the WAV
    file opened meanwhile; audio captured before the file opens is held,
    then saved first. The recording file commands run off the main thread.
+   On Windows and Linux, a microphone unplugged while recording ends the
+   recording, says so and transcribes what was heard.
 2. The shell starts a session (`worker_start_session`) with the settings
    saved at that moment. A Live session opens its Realtime websocket at
    once. If it cannot, the shell opens a Standard session instead and

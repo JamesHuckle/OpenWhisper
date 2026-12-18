@@ -77,8 +77,17 @@ class FakeAudioWorkletNode {
   }
 }
 
+// Its track fires "ended" when a test unplugs it.
 function microphone(name = "microphone") {
-  return { getTracks: () => [{ stop: () => events.push(`${name} closed`) }] };
+  const track = Object.assign(new EventTarget(), {
+    readyState: "live",
+    stop: () => events.push(`${name} closed`),
+  });
+  const unplug = () => {
+    track.readyState = "ended";
+    track.dispatchEvent(new Event("ended"));
+  };
+  return { getTracks: () => [track], getAudioTracks: () => [track], unplug };
 }
 
 function deferred<T>() {
@@ -549,6 +558,69 @@ describe("microphone capture", () => {
     expect(capture.isActive()).toBe(true);
   });
 
+  describe("unplugged microphone", () => {
+    async function recording() {
+      const plugged = microphone();
+      getUserMedia.mockResolvedValueOnce(plugged);
+      const page = setup();
+      await page.capture.start(page.onAudio);
+      return { ...page, unplug: plugged.unplug };
+    }
+
+    it("ends the recording once, keeping its last audio", async () => {
+      // Bug: the recording ran on in silence, and later words were lost with no message.
+      const { capture, deps, unplug } = await recording();
+
+      unplug();
+      await vi.waitFor(() => expect(deps.onEndedEarly).toHaveBeenCalled());
+
+      expect(events).toEqual([
+        `asked for ${PCM_FLUSH_REQUEST}`,
+        "audio 512 bytes",
+        "source disconnected",
+        "worklet disconnected",
+        "gain disconnected",
+        "microphone closed",
+      ]);
+      expect(capture.isActive()).toBe(false);
+      expect(deps.onEndedEarly).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["before", "after"])("leaves the ending to a Stop pressed just %s it", async (order) => {
+      const { capture, deps, unplug } = await recording();
+
+      if (order === "after") unplug();
+      const stopped = capture.stop();
+      if (order === "before") unplug();
+      await stopped;
+
+      expect(events.filter((event) => event === "audio 512 bytes")).toHaveLength(1);
+      expect(events.filter((event) => event === "microphone closed")).toHaveLength(1);
+      expect(deps.onEndedEarly).not.toHaveBeenCalled();
+    });
+
+    it("leaves a newer recording running when a discarded one's microphone goes", async () => {
+      const { capture, deps, onAudio, unplug } = await recording();
+      capture.discard();
+      await capture.start(onAudio);
+
+      unplug();
+      await new Promise((resolve) => setTimeout(resolve));
+
+      expect(capture.isActive()).toBe(true);
+      expect(deps.onEndedEarly).not.toHaveBeenCalled();
+    });
+
+    it("fails a start whose microphone went while the audio context was starting", async () => {
+      const unplugged = microphone();
+      unplugged.unplug();
+      getUserMedia.mockResolvedValueOnce(unplugged);
+      const { capture, onAudio } = setup();
+
+      await expect(capture.start(onAudio)).rejects.toThrow("The microphone was disconnected");
+    });
+  });
+
   describe("audio clock check", () => {
     // Three checks: the first sets the start, the next two cover half a second.
     const FIRST_VERDICT_MS = CLOCK_CHECK_INTERVAL_MS * 3;
@@ -683,6 +755,30 @@ describe("microphone capture", () => {
       await capture.start(onAudio);
       expect(contexts).toHaveLength(3);
       expect(capture.isActive()).toBe(true);
+    });
+
+    it.each([
+      ["the last audio is awaited", false],
+      ["the fresh context starts", true],
+    ])("ends the recording once when the microphone goes while %s", async (_step, answersFlush) => {
+      workletAnswersFlush = answersFlush;
+      clockSpeeds = [0.45];
+      const plugged = microphone();
+      getUserMedia.mockResolvedValueOnce(plugged);
+      const { capture, deps, onAudio } = setup();
+      await capture.start(onAudio);
+      hearSound();
+      stallNextResume = answersFlush;
+      await vi.advanceTimersByTimeAsync(FIRST_VERDICT_MS);
+
+      plugged.unplug();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(capture.isActive()).toBe(false);
+      await vi.advanceTimersByTimeAsync(CONTEXT_START_DEADLINE_MS);
+
+      expect(events.filter((event) => event === "microphone closed")).toHaveLength(1);
+      expect(deps.onEndedEarly).toHaveBeenCalledTimes(1);
+      expect(deps.onSourceChanged).not.toHaveBeenCalled();
     });
 
     it("does not keep a fresh context that never started for the next recording when stopped meanwhile", async () => {
