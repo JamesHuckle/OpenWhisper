@@ -363,6 +363,14 @@ async fn worker_finalize_session_audio(
         let root = recordings_root(&app_handle)?;
         let (status, transcript, error) = match outcome {
             Ok(transcript) => ("complete", transcript, ""),
+            // A session from before the window reloaded can fail after a retry
+            // of its recording succeeded; the retry's transcript stays.
+            Err(_)
+                if read_recording_metadata(&root, &recording_id)
+                    .is_ok_and(|saved| saved.status == "complete") =>
+            {
+                return Ok(())
+            }
             Err(error) => ("failed", "", error),
         };
         finish_recording(
