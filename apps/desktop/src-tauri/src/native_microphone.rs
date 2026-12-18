@@ -114,6 +114,9 @@ mod platform {
     struct OpenMicrophone {
         /// The name asked for, or "default".
         asked_for: String,
+        /// The system default input device's CoreAudio id as it opened: two
+        /// microphones can share a name.
+        system_default: Option<u32>,
         started: NativeMicrophoneStarted,
         messages: Sender<Message>,
     }
@@ -174,7 +177,8 @@ mod platform {
         }
         // The system default may have moved, to headphones for example.
         microphone != "default"
-            || default_microphone().is_some_and(|name| name == open.started.device)
+            || (core_audio::system_default_input() == open.system_default
+                && default_microphone().is_some_and(|name| name == open.started.device))
     }
 
     /// The name of the microphone "default" opens: the system default, but
@@ -260,6 +264,7 @@ mod platform {
         let (ready, opened) = mpsc::channel();
         let callback_messages = messages.clone();
         let asked_for = microphone.to_string();
+        let system_default = core_audio::system_default_input();
         let to_open = asked_for.clone();
         std::thread::Builder::new()
             .name("microphone".into())
@@ -277,6 +282,7 @@ mod platform {
         let started = opened.recv().map_err(|error| error.to_string())??;
         Ok(OpenMicrophone {
             asked_for,
+            system_default,
             started,
             messages,
         })
@@ -606,9 +612,7 @@ mod platform {
         /// Bluetooth one; None otherwise, or with the lid shut, when the
         /// built-in microphone hears nothing.
         pub fn built_in_instead_of_bluetooth() -> Option<String> {
-            let system_default = values::<u32>(SYSTEM, DEFAULT_INPUT, GLOBAL)
-                .first()
-                .copied()?;
+            let system_default = system_default_input()?;
             if !BLUETOOTH.contains(&transport(system_default)?) || lid_shut() {
                 return None;
             }
@@ -619,6 +623,11 @@ mod platform {
                         && !values::<u32>(device, STREAMS, INPUT).is_empty()
                 })
                 .and_then(name)
+        }
+
+        /// The system default input device's id.
+        pub fn system_default_input() -> Option<u32> {
+            values::<u32>(SYSTEM, DEFAULT_INPUT, GLOBAL).first().copied()
         }
 
         fn transport(device: u32) -> Option<u32> {
