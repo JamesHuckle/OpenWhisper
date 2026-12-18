@@ -189,6 +189,14 @@ Useful individual commands:
 .\scripts\android-emulator.ps1 stop
 ```
 
+On Linux, `scripts/test-android-linux.sh` runs the JVM tests without an
+emulator, with any `--tests` filters given, keeping JDK 21 (an installed one
+when there is one), the Android SDK and Gradle's downloads in
+`~/.cache/openwhisper-android-linux` (`--clean` deletes them after the run).
+`--robolectric` adds `MainActivityViewsTest` under Robolectric through
+`scripts/android-robolectric.init.gradle`; its API-key cases need an Android
+Keystore Robolectric lacks.
+
 ## Install on a Galaxy S26 Ultra
 
 The public beta is a signed, non-debuggable APK:

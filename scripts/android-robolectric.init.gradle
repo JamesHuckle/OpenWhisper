@@ -1,0 +1,33 @@
+// Runs androidTest's MainActivityViewsTest as a JVM unit test under Robolectric,
+// without an emulator. scripts/test-android-linux.sh --robolectric passes this
+// with -I, the folder holding the test's copy in OPENWHISPER_ROBOLECTRIC_TESTS
+// and Robolectric's home folder in OPENWHISPER_ROBOLECTRIC_HOME, made before
+// Gradle starts: Robolectric cannot create its download lock file without it.
+
+// Google's copy of Maven Central, for when Maven Central answers HTTP 429.
+def mavenCentralMirror = "https://maven-central.storage-download.googleapis.com/maven2/"
+
+beforeSettings { settings ->
+    settings.dependencyResolutionManagement.repositories {
+        google()
+        maven { url = uri(mavenCentralMirror) }
+    }
+}
+
+allprojects {
+    plugins.withId("com.android.application") {
+        android.sourceSets.getByName("test").kotlin.directories.add(System.getenv("OPENWHISPER_ROBOLECTRIC_TESTS"))
+        android.testOptions.unitTests.includeAndroidResources = true
+        android.testOptions.unitTests.all {
+            // Robolectric downloads its Android framework jar into user.home/.m2.
+            systemProperty("robolectric.dependency.repo.url", mavenCentralMirror)
+            systemProperty("user.home", System.getenv("OPENWHISPER_ROBOLECTRIC_HOME"))
+        }
+        dependencies {
+            testImplementation("org.robolectric:robolectric:4.16")
+            testImplementation("androidx.test:core:1.7.0")
+            testImplementation("androidx.test:runner:1.7.0")
+            testImplementation("androidx.test.ext:junit:1.3.0")
+        }
+    }
+}
