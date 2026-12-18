@@ -103,6 +103,8 @@ jobs:
       - name: Android unit tests
         working-directory: apps/android
         run: sh ./gradlew --no-daemon testDebugUnitTest
+      - name: Main screen tests under Robolectric
+        run: JAVA_HOME="$JAVA_HOME_21_X64" scripts/test-android-linux.sh --robolectric '*MainActivityViewsTest*'
 
   build-windows:
     needs: [plan, test-web, test-desktop, test-android]

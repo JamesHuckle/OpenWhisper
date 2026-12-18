@@ -19,6 +19,8 @@ allprojects {
         android.sourceSets.getByName("test").kotlin.directories.add(System.getenv("OPENWHISPER_ROBOLECTRIC_TESTS"))
         android.testOptions.unitTests.includeAndroidResources = true
         android.testOptions.unitTests.all {
+            // The API-key cases need the Android Keystore, which Robolectric lacks.
+            filter.excludeTestsMatching("*MainActivityViewsTest.*Key*")
             // Robolectric downloads its Android framework jar into user.home/.m2.
             systemProperty("robolectric.dependency.repo.url", mavenCentralMirror)
             systemProperty("user.home", System.getenv("OPENWHISPER_ROBOLECTRIC_HOME"))
