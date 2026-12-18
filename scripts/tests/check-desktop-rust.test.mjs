@@ -152,6 +152,11 @@ describe("check-desktop-rust.sh", () => {
     assert.equal(cargoCall().args, `${expectedArgs.macos} --no-default-features`);
   });
 
+  it("all: says that the macOS microphone was not checked", { skip: process.platform === "darwin" }, (t) => {
+    const { check } = setUp(t, { appleSdk: false });
+    assert.match(check("all").stdout, /skipping the macOS microphone.*\n.*macos passed/);
+  });
+
   it("fails with cargo's status and says so", (t) => {
     const { check } = setUp(t, { failWhen: "--tests" });
     const result = check("linux");

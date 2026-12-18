@@ -32,7 +32,7 @@ if [ "$platform" = all ]; then
   status=0
   for each in core linux windows macos; do
     log="$(mktemp)"
-    if bash "$0" "$each" "$@" >"$log" 2>&1; then tail -n 1 "$log"; else status=1; tail -n 20 "$log"; fi
+    if bash "$0" "$each" "$@" >"$log" 2>&1; then grep '^No Apple SDK' "$log" || true; tail -n 1 "$log"; else status=1; tail -n 20 "$log"; fi
     rm -f "$log"
   done
   exit "$status"
