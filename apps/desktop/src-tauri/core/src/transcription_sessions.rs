@@ -41,7 +41,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -104,6 +104,8 @@ struct Session {
     cancel: CancellationToken,
     /// The window's page load that started it (see [`Sessions::stop_left_open`]).
     page: u64,
+    /// The recording it transcribes, once it finalizes.
+    recording_id: OnceLock<String>,
     state: Mutex<SessionState>,
 }
 
@@ -294,22 +296,19 @@ impl Sessions {
         }
     }
 
-    /// Ends the session for its last event, unless a stop or a reload ended
-    /// it first: forgetting it decides which, so only one of them wins. Its
-    /// transcript then does not stay in memory either.
-    fn claim(&self, session: &Session) -> bool {
-        !session.cancel.is_cancelled() && lock(&self.sessions).remove(&session.id).is_some()
-    }
-
     /// Saves the transcript or error with its recording, then sends it as
-    /// the `final` or `error` event.
+    /// the `final` or `error` event, unless a stop or a reload ended the
+    /// session first: forgetting it decides which, so only one of them wins.
+    /// Its transcript then does not stay in memory either.
     fn end(
         &self,
         session: &Session,
         outcome: Result<String, String>,
         save: impl FnOnce(Result<&str, &str>) -> Result<(), String>,
     ) {
-        if !self.claim(session) {
+        // Held until the result is saved, so a stop never returns while it is written.
+        let mut sessions = lock(&self.sessions);
+        if session.cancel.is_cancelled() || sessions.remove(&session.id).is_none() {
             return;
         }
         let saved = save(outcome.as_deref().map(str::trim).map_err(String::as_str))
@@ -321,6 +320,7 @@ impl Sessions {
                 )
             })
             .is_ok();
+        drop(sessions);
         let (kind, text) = match outcome {
             Ok(text) => ("final", text),
             Err(error) => ("error", error),
@@ -387,6 +387,7 @@ impl Sessions {
                 .as_ref()
                 .map_or_else(CancellationToken::new, |audio| audio.stopped.child_token()),
             page: self.page_loads.load(Ordering::SeqCst),
+            recording_id: OnceLock::new(),
             state: Mutex::default(),
         });
         // Kept before its Live connection opens, so a reload meanwhile stops it.
@@ -496,7 +497,9 @@ impl Sessions {
 
     /// Transcribes and tidies a session's audio. Its result arrives as a
     /// `final` or `error` event before this returns; a stopped session
-    /// sends nothing.
+    /// sends nothing. An older session still transcribing the same recording,
+    /// left by a page that reloaded, is stopped first, so it never replaces
+    /// this one's result.
     ///
     /// `prepare` marks the saved recording as being transcribed and
     /// describes its audio. It runs only for a session that is neither
@@ -510,10 +513,27 @@ impl Sessions {
     pub async fn finalize(
         &self,
         session_id: &str,
+        recording_id: &str,
         prepare: impl FnOnce() -> Result<SavedAudio, String>,
         save: impl FnOnce(Result<&str, &str>) -> Result<(), String>,
     ) -> Result<(), String> {
         let session = self.session(session_id)?;
+        let older: Vec<String> = {
+            // Named and looked up under one lock, so two never stop each other.
+            let sessions = lock(&self.sessions);
+            let _ = session.recording_id.set(recording_id.to_string());
+            sessions
+                .values()
+                .filter(|other| {
+                    other.id != session.id && other.recording_id == session.recording_id
+                })
+                .map(|other| other.id.clone())
+                .collect()
+        };
+        for id in older {
+            // Fails when it has just ended, its result saved.
+            let _ = self.stop(&id);
+        }
         let audio = {
             let mut state = lock(&session.state);
             if state.finalizing {
@@ -910,7 +930,7 @@ mod tests {
 
         async fn finalize_saved(&self, session_id: &str, path: PathBuf) {
             self.sessions
-                .finalize(session_id, || Ok(saved_wav(path)), self.save())
+                .finalize(session_id, "recording", || Ok(saved_wav(path)), self.save())
                 .await
                 .unwrap()
         }
@@ -1254,7 +1274,10 @@ mod tests {
                 parts_path: Some(h.dir.join("parts.json")),
             })
         };
-        h.sessions.finalize(&id, prepare, h.save()).await.unwrap();
+        h.sessions
+            .finalize(&id, "recording", prepare, h.save())
+            .await
+            .unwrap();
 
         assert_eq!(h.events(), [("final".into(), "One. Two.".into(), true)]);
         assert!(h.dir.join("parts.json").exists());
@@ -1271,7 +1294,7 @@ mod tests {
         let save = h.save();
         let running = tokio::spawn(async move {
             sessions
-                .finalize(&finalize_id, || Ok(saved_wav(path)), save)
+                .finalize(&finalize_id, "recording", || Ok(saved_wav(path)), save)
                 .await
         });
         wait_for_requests(&server, 1).await;
@@ -1303,7 +1326,7 @@ mod tests {
         let save = h.save();
         let running = tokio::spawn(async move {
             sessions
-                .finalize(&finalize_id, || Ok(saved_wav(path)), save)
+                .finalize(&finalize_id, "recording", || Ok(saved_wav(path)), save)
                 .await
         });
         wait_for_requests(&server, 1).await;
@@ -1311,7 +1334,7 @@ mod tests {
 
         assert_eq!(
             h.sessions
-                .finalize(&id, touched, h.save())
+                .finalize(&id, "recording", touched, h.save())
                 .await
                 .unwrap_err(),
             "bad_request: Session is already finalizing"
@@ -1319,7 +1342,7 @@ mod tests {
         h.sessions.stop(&id).unwrap();
         assert_eq!(
             h.sessions
-                .finalize(&id, touched, h.save())
+                .finalize(&id, "recording", touched, h.save())
                 .await
                 .unwrap_err(),
             "bad_request: Unknown session_id"
@@ -1370,6 +1393,7 @@ mod tests {
         h.sessions
             .finalize(
                 &id,
+                "recording",
                 || {
                     stopping = Some(std::thread::spawn(move || {
                         sessions.stop(&stop_id).unwrap();
@@ -1407,7 +1431,7 @@ mod tests {
 
         let refused = h
             .sessions
-            .finalize(&id, || Err("unreadable".into()), h.save())
+            .finalize(&id, "recording", || Err("unreadable".into()), h.save())
             .await;
 
         assert_eq!(refused.unwrap_err(), "unreadable");
@@ -1437,7 +1461,7 @@ mod tests {
             }
 
             h.sessions
-                .finalize(&id, || Err("unreadable".into()), h.save())
+                .finalize(&id, "recording", || Err("unreadable".into()), h.save())
                 .await
                 .unwrap();
 
@@ -1460,7 +1484,7 @@ mod tests {
         let save = h.save();
         let running = tokio::spawn(async move {
             sessions
-                .finalize(&finalize_id, || Ok(saved_wav(path)), save)
+                .finalize(&finalize_id, "recording", || Ok(saved_wav(path)), save)
                 .await
         });
         wait_for_requests(&server, 2).await;
@@ -1488,7 +1512,7 @@ mod tests {
             let save = h.save();
             let running = tokio::spawn(async move {
                 sessions
-                    .finalize(&finalize_id, || Ok(saved_wav(path)), save)
+                    .finalize(&finalize_id, "recording", || Ok(saved_wav(path)), save)
                     .await
             });
             wait_for_requests(&server, 1).await;
@@ -1505,6 +1529,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_retry_stops_the_session_a_reload_left_transcribing_its_recording() {
+        // Bug: the older session saved its result over the retry's.
+        let server = TestServer::start(vec![
+            Reply::transcript("Older text.").after(Duration::from_millis(300)),
+            Reply::transcript("Retried text."),
+        ])
+        .await;
+        let h = harness(&server.base_url);
+        let older = h.start("gpt-transcribe", false, "").await;
+        let (sessions, path, save) = (h.sessions.clone(), h.wav(1.0, 6_000), h.save());
+        let running = tokio::spawn(async move {
+            sessions
+                .finalize(&older, "recording", || Ok(saved_wav(path)), save)
+                .await
+        });
+        wait_for_requests(&server, 1).await;
+
+        let retry = h.start("gpt-transcribe", false, "").await;
+        h.finalize_saved(&retry, h.wav(1.0, 6_000)).await;
+        running.await.unwrap().unwrap();
+
+        assert_eq!(*h.saved.lock().unwrap(), [Ok("Retried text.".into())]);
+        assert_eq!(h.events(), [("final".into(), "Retried text.".into(), true)]);
+    }
+
+    #[tokio::test]
     async fn a_transcript_that_could_not_be_saved_is_still_sent() {
         let server = TestServer::start(vec![Reply::transcript(DICTATED)]).await;
         let h = harness(&server.base_url);
@@ -1512,7 +1562,12 @@ mod tests {
         let path = h.wav(1.0, 6_000);
 
         h.sessions
-            .finalize(&id, || Ok(saved_wav(path)), |_| Err("Disk full".into()))
+            .finalize(
+                &id,
+                "recording",
+                || Ok(saved_wav(path)),
+                |_| Err("Disk full".into()),
+            )
             .await
             .unwrap();
 
@@ -1544,7 +1599,7 @@ mod tests {
         );
         assert_eq!(
             h.sessions
-                .finalize(&id, || unreachable!(), h.save())
+                .finalize(&id, "recording", || unreachable!(), h.save())
                 .await
                 .unwrap_err(),
             "bad_request: Unknown session_id"
@@ -1672,7 +1727,10 @@ mod tests {
             begin_transcription(&recordings, &h.dir, &recording).unwrap();
             Ok(saved_wav(h.dir.join(&recording).join("audio.wav")))
         };
-        h.sessions.finalize(&id, prepare, h.save()).await.unwrap();
+        h.sessions
+            .finalize(&id, "recording", prepare, h.save())
+            .await
+            .unwrap();
 
         assert_eq!(h.events(), [("final".into(), "Hello world.".into(), true)]);
         let wav = std::fs::read(h.dir.join(&recording).join("audio.wav")).unwrap();
@@ -1860,7 +1918,7 @@ mod tests {
         let save = h.save();
         let running = tokio::spawn(async move {
             sessions
-                .finalize(&finalize_id, || Ok(saved_wav(path)), save)
+                .finalize(&finalize_id, "recording", || Ok(saved_wav(path)), save)
                 .await
         });
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -2048,7 +2106,7 @@ mod tests {
         drop(audio);
 
         h.sessions
-            .finalize(&id, || Err("unreadable".into()), h.save())
+            .finalize(&id, "recording", || Err("unreadable".into()), h.save())
             .await
             .unwrap();
 
@@ -2074,7 +2132,7 @@ mod tests {
         let save = h.save();
         let running = tokio::spawn(async move {
             sessions
-                .finalize(&finalize_id, || Ok(saved_wav(path)), save)
+                .finalize(&finalize_id, "recording", || Ok(saved_wav(path)), save)
                 .await
         });
         wait_for_requests(&server, 1).await;
