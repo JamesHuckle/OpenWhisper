@@ -3,14 +3,14 @@
 #   scripts/test-android-linux.sh [--robolectric] [--clean] [test filters]
 # Each filter becomes a Gradle --tests argument. --robolectric also runs
 # androidTest's MainActivityViewsTest under Robolectric, with
-# scripts/android-robolectric.init.gradle (its API-key cases need the Android
-# Keystore, which Robolectric lacks, so filter to the others). --clean deletes
-# the cached toolchain once the run ends.
-# JDK 21 (an installed one when there is one), the Android SDK and Gradle's
-# downloads stay in $OPENWHISPER_ANDROID_CACHE, else
+# scripts/android-robolectric.init.gradle, except its API-key cases. --clean
+# deletes the cached toolchain once the run ends.
+# JDK 21 (an installed one when there is one; releases build with 17, but
+# Robolectric needs 21 for Android API 36), the Android SDK, Gradle's downloads
+# and Robolectric's stay in $OPENWHISPER_ANDROID_CACHE, else
 # ~/.cache/openwhisper-android-linux, so only the first run downloads them; never
-# put it in /dev/shm or another tmpfs, which are memory. The build folders are
-# removed after every run.
+# put it in /dev/shm or another tmpfs, which are memory. Runs that share it take
+# turns. The build folders are removed after every run.
 set -euo pipefail
 
 robolectric="" clean=""
@@ -26,12 +26,19 @@ done
 scripts="$(cd "$(dirname "$0")" && pwd)"
 android="$(dirname "$scripts")/apps/android"
 cache="${OPENWHISPER_ANDROID_CACHE:-$HOME/.cache/openwhisper-android-linux}"
+mkdir -p "$cache"
+cache="$(cd "$cache" && pwd)"
+# Held until this run ends. Beside the cache, so --clean leaves it.
+exec 9>"$cache.lock"
+flock -n 9 || { echo "Waiting for another run that uses $cache"; flock 9; }
+mkdir -p "$cache" # A --clean run may have deleted it meanwhile.
 cleanup() {
   rm -rf "$android/app/build" "$android/build" "$android/.gradle" "$android/.kotlin" "$cache/download" "$cache"/*.part
   if [ -n "$clean" ]; then rm -rf "$cache"; fi
 }
 trap cleanup EXIT
-mkdir -p "$cache"
+# Left by a run that was killed.
+rm -rf "$cache"/*.part
 
 # Downloads $2 to $cache/download, or names what could not be downloaded.
 download() {
@@ -47,6 +54,7 @@ if [ -z "$java_home" ]; then
   download "JDK 21" https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jdk/hotspot/normal/eclipse
   mkdir "$cache/jdk.part"
   tar xzf "$cache/download" -C "$cache/jdk.part" --strip-components=1
+  rm -rf "$cache/jdk"
   mv "$cache/jdk.part" "$cache/jdk"
   java_home="$cache/jdk"
 fi
@@ -54,9 +62,10 @@ fi
 sdk="$cache/android-sdk"
 sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
 if [ ! -x "$sdkmanager" ]; then
-  download "the Android command-line tools" https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+  download "the Android command-line tools" https://dl.google.com/android/repository/commandlinetools-linux-14742923_latest.zip
   unzip -q "$cache/download" -d "$cache/cmdline-tools.part"
   mkdir -p "$sdk/cmdline-tools"
+  rm -rf "$sdk/cmdline-tools/latest"
   mv "$cache/cmdline-tools.part/cmdline-tools" "$sdk/cmdline-tools/latest"
 fi
 export JAVA_HOME="$java_home" ANDROID_HOME="$sdk" GRADLE_USER_HOME="$cache/gradle"
@@ -69,7 +78,7 @@ fi
 
 init=()
 if [ -n "$robolectric" ]; then
-  export OPENWHISPER_ROBOLECTRIC_TESTS="$android/build/robolectric/tests" OPENWHISPER_ROBOLECTRIC_HOME="$android/build/robolectric/home"
+  export OPENWHISPER_ROBOLECTRIC_TESTS="$android/build/robolectric/tests" OPENWHISPER_ROBOLECTRIC_HOME="$cache/robolectric-home"
   mkdir -p "$OPENWHISPER_ROBOLECTRIC_TESTS" "$OPENWHISPER_ROBOLECTRIC_HOME"
   cp "$android/app/src/androidTest/java/com/openwhisper/android/MainActivityViewsTest.kt" "$OPENWHISPER_ROBOLECTRIC_TESTS/"
   init=(-I "$scripts/android-robolectric.init.gradle")
