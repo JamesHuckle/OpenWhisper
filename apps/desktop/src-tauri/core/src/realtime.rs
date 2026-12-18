@@ -54,11 +54,13 @@ pub struct RealtimeStream {
 
 impl RealtimeStream {
     /// Opens the connection and starts a transcription session with
-    /// `model`. `on_delta` hears each piece of text as it arrives.
+    /// `model`, hearing `language` ("en"), or detecting it when empty.
+    /// `on_delta` hears each piece of text as it arrives.
     pub async fn connect(
         base_url: &str,
         api_key: &str,
         model: &str,
+        language: &str,
         on_delta: DeltaHandler,
     ) -> Result<Self, String> {
         ensure_crypto_provider();
@@ -80,6 +82,10 @@ impl RealtimeStream {
                 .map_err(|_| "Realtime connection timed out".to_string())?
                 .map_err(|error| format!("Realtime connection failed: {error}"))?;
         let (mut sink, events) = socket.split();
+        let mut transcription = json!({ "model": model, "delay": "minimal" });
+        if !language.is_empty() {
+            transcription["languages"] = json!([language]);
+        }
         let update = json!({
             "type": "session.update",
             "session": {
@@ -87,7 +93,7 @@ impl RealtimeStream {
                 "audio": {
                     "input": {
                         "format": { "type": "audio/pcm", "rate": MICROPHONE_SAMPLE_RATE },
-                        "transcription": { "model": model, "delay": "minimal" },
+                        "transcription": transcription,
                         "turn_detection": null,
                     }
                 },
@@ -402,10 +408,15 @@ mod tests {
         .await;
         let (on_delta, deltas) = collecting();
 
-        let mut stream =
-            RealtimeStream::connect(&server.base_url, "sk-test", "gpt-live-transcribe", on_delta)
-                .await
-                .unwrap();
+        let mut stream = RealtimeStream::connect(
+            &server.base_url,
+            "sk-test",
+            "gpt-live-transcribe",
+            "en",
+            on_delta,
+        )
+        .await
+        .unwrap();
         stream.append(&[1, 2]).await.unwrap();
         let text = stream.finalize(FINAL_TIMEOUT).await.unwrap();
 
@@ -423,6 +434,10 @@ mod tests {
             session["audio"]["input"]["transcription"]["model"],
             "gpt-live-transcribe"
         );
+        assert_eq!(
+            session["audio"]["input"]["transcription"]["languages"],
+            json!(["en"])
+        );
         assert_eq!(session["audio"]["input"]["format"]["rate"], 24_000);
         assert!(session["audio"]["input"]["turn_detection"].is_null());
         assert_eq!(connection.events[1]["type"], "input_audio_buffer.append");
@@ -439,7 +454,7 @@ mod tests {
         }])
         .await;
         let (on_delta, _) = collecting();
-        let mut stream = RealtimeStream::connect(&server.base_url, "sk-test", "m", on_delta)
+        let mut stream = RealtimeStream::connect(&server.base_url, "sk-test", "m", "", on_delta)
             .await
             .unwrap();
 
@@ -455,7 +470,7 @@ mod tests {
         }])
         .await;
         let (on_delta, _) = collecting();
-        let mut stream = RealtimeStream::connect(&server.base_url, "sk-test", "m", on_delta)
+        let mut stream = RealtimeStream::connect(&server.base_url, "sk-test", "m", "", on_delta)
             .await
             .unwrap();
 
@@ -469,7 +484,7 @@ mod tests {
     async fn a_clean_close_without_a_transcript_is_an_error_at_once() {
         let server = RealtimeServer::start(vec![Script::default()]).await;
         let (on_delta, _) = collecting();
-        let mut stream = RealtimeStream::connect(&server.base_url, "sk-test", "m", on_delta)
+        let mut stream = RealtimeStream::connect(&server.base_url, "sk-test", "m", "", on_delta)
             .await
             .unwrap();
 
@@ -500,7 +515,7 @@ mod tests {
             std::future::pending::<()>().await;
         });
         let (on_delta, _) = collecting();
-        let mut stream = RealtimeStream::connect(&base_url, "sk-test", "m", on_delta)
+        let mut stream = RealtimeStream::connect(&base_url, "sk-test", "m", "", on_delta)
             .await
             .unwrap();
         // Fills the socket until a send is stuck, as on a peer that stopped reading.
@@ -528,7 +543,7 @@ mod tests {
     #[tokio::test]
     async fn no_key_opens_no_connection() {
         let (on_delta, _) = collecting();
-        let error = RealtimeStream::connect("http://127.0.0.1:9/v1", " ", "m", on_delta)
+        let error = RealtimeStream::connect("http://127.0.0.1:9/v1", " ", "m", "", on_delta)
             .await
             .err()
             .unwrap();

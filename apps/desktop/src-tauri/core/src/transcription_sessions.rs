@@ -118,13 +118,22 @@ struct SessionState {
 struct LiveConnector {
     base_url: String,
     api_key: String,
+    /// AppSettings::transcription_language.
+    language: String,
     on_delta: DeltaHandler,
 }
 
 impl LiveConnector {
     async fn connect(&self) -> Result<RealtimeStream, String> {
         let model = live_transcription_model();
-        RealtimeStream::connect(&self.base_url, &self.api_key, model, self.on_delta.clone()).await
+        RealtimeStream::connect(
+            &self.base_url,
+            &self.api_key,
+            model,
+            &self.language,
+            self.on_delta.clone(),
+        )
+        .await
     }
 }
 
@@ -410,6 +419,7 @@ impl Sessions {
         let connector = LiveConnector {
             base_url: self.base_url.clone(),
             api_key: session.api_key.clone(),
+            language: session.language.clone(),
             on_delta: self.delta_handler(&session.id, &session.cancel),
         };
         let connection = match until_cancelled(&session.cancel, connector.connect()).await {
@@ -914,6 +924,9 @@ mod tests {
             self.finalize_saved(&id, path).await
         }
     }
+
+    /// Where a Live connection's session.update names the spoken language.
+    const LANGUAGES: &str = "/session/audio/input/transcription/languages";
 
     fn live_settings() -> AppSettings {
         AppSettings {
@@ -1621,6 +1634,9 @@ mod tests {
                 "input_audio_buffer.commit"
             ]]
         );
+        // Detect automatically sends no language.
+        let connections = server.connections.lock().unwrap();
+        assert!(connections[0].events[0].pointer(LANGUAGES).is_none());
     }
 
     #[tokio::test]
@@ -1765,7 +1781,17 @@ mod tests {
         .await;
         let mut h = harness(&server.base_url);
         Arc::get_mut(&mut h.sessions).unwrap().live_rotate_bytes = 30_000;
-        let (id, audio) = h.start_live().await;
+        let (audio, live_audio) = live_audio();
+        let settings = AppSettings {
+            transcription_language: "en".into(),
+            ..live_settings()
+        };
+        let id = h
+            .sessions
+            .start(settings, Some(live_audio))
+            .await
+            .unwrap()
+            .session_id;
 
         audio.send(tone(0.5, 6_000)).unwrap();
         audio.send(tone(0.5, 6_000)).unwrap();
@@ -1780,6 +1806,11 @@ mod tests {
                 true
             )]
         );
+        // The rotated connection hears the chosen language too.
+        for connection in server.connections.lock().unwrap().iter() {
+            let languages = connection.events[0].pointer(LANGUAGES);
+            assert_eq!(languages, Some(&json!(["en"])));
+        }
         assert_eq!(server.event_types().len(), 2);
     }
 
