@@ -19,6 +19,11 @@ export type NativeMicrophoneDeps = {
   selectedMicrophoneId: () => string;
   /** The picked microphone was gone, so the system default was opened and is now the choice. */
   onFellBackToDefaultMicrophone: () => void;
+  /**
+   * The microphone went away: capture has ended, with all its audio so far
+   * delivered. Finish the recording with that audio.
+   */
+  onEndedEarly: () => void;
   log: (message: string) => void;
 };
 
@@ -35,6 +40,7 @@ type Capture = {
   active: boolean;
   /** Settles when Rust's end message arrives. */
   ended: Promise<void>;
+  hasEnded: boolean;
 };
 
 export function createNativeMicrophoneCapture(deps: NativeMicrophoneDeps) {
@@ -56,11 +62,23 @@ export function createNativeMicrophoneCapture(deps: NativeMicrophoneDeps) {
       ended: new Promise((resolve) => {
         markEnded = resolve;
       }),
+      hasEnded: false,
     };
     current = capture;
     const picked = deps.selectedMicrophoneId();
     const channel = deps.openChannel((chunk) => {
-      if (chunk.byteLength === 0) return markEnded();
+      if (chunk.byteLength === 0) {
+        capture.hasEnded = true;
+        markEnded();
+        // Neither stopped nor discarded: the microphone went away.
+        if (current === capture && capture.active) {
+          current = null;
+          deps.log("native microphone went away; ending the recording early");
+          capture.timing.logKept();
+          deps.onEndedEarly();
+        }
+        return;
+      }
       // Sound after a discard is dropped.
       if (current !== capture) return;
       capture.meter.push(chunk);
@@ -76,6 +94,7 @@ export function createNativeMicrophoneCapture(deps: NativeMicrophoneDeps) {
       await close(capture, false);
       return;
     }
+    if (capture.hasEnded) throw new Error("The microphone was disconnected");
     if (started.fellBack) {
       deps.log("picked microphone unavailable; using the system default");
       // A microphone picked in the menu meanwhile stays the choice.

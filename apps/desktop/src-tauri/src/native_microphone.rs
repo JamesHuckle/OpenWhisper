@@ -84,6 +84,10 @@ mod platform {
 
     /// How long `MicrophoneReady::TwoMinutes` keeps the microphone open.
     const READY_FOR: Duration = Duration::from_secs(120);
+    /// A recording's microphone that sends nothing for this long has gone: an
+    /// open one sends sound many times a second, and cpal reports the loss
+    /// only of a microphone picked by name, not of the system default.
+    const GONE_AFTER: Duration = Duration::from_secs(3);
 
     enum Message {
         /// Mono samples at the microphone's own rate, from the audio thread.
@@ -459,11 +463,19 @@ mod platform {
         let mut recording: Option<Recording> = None;
         let mut idle_since = Instant::now();
         let closed_because = loop {
-            let message = match recording.is_none().then(|| close_at(idle_since)).flatten() {
-                Some(close) => {
-                    match inbox.recv_timeout(close.saturating_duration_since(Instant::now())) {
+            let (wait_until, timed_out) = if recording.is_some() {
+                (
+                    Some(Instant::now() + GONE_AFTER),
+                    "it stopped sending sound",
+                )
+            } else {
+                (close_at(idle_since), "ready time over")
+            };
+            let message = match wait_until {
+                Some(time) => {
+                    match inbox.recv_timeout(time.saturating_duration_since(Instant::now())) {
                         Ok(message) => message,
-                        Err(RecvTimeoutError::Timeout) => break "ready time over".to_string(),
+                        Err(RecvTimeoutError::Timeout) => break timed_out.to_string(),
                         Err(RecvTimeoutError::Disconnected) => break "app closing".to_string(),
                     }
                 }

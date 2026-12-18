@@ -44,6 +44,11 @@ export function createMicrophoneMenu(deps: MicrophoneMenuDeps) {
     renderMicList();
   }
 
+  function endedEarly() {
+    deps.showToast("Recording stopped early: the audio device failed. Transcribing what was recorded.", 8000);
+    deps.endRecordingEarly();
+  }
+
   const browserMicrophone = createMicrophoneCapture({
     selectedMicrophoneId: () => selectedMicId,
     onFellBackToDefaultMicrophone: fellBackToDefaultMicrophone,
@@ -56,10 +61,7 @@ export function createMicrophoneMenu(deps: MicrophoneMenuDeps) {
         8000,
       );
     },
-    onEndedEarly() {
-      deps.showToast("Recording stopped early: the audio device failed. Transcribing what was recorded.", 8000);
-      deps.endRecordingEarly();
-    },
+    onEndedEarly: endedEarly,
     log,
   });
   // The Mac records with its native microphone (native-microphone-capture.ts),
@@ -72,6 +74,7 @@ export function createMicrophoneMenu(deps: MicrophoneMenuDeps) {
           openChannel: (onMessage) => new Channel<ArrayBuffer>(onMessage),
           selectedMicrophoneId: () => selectedMicId,
           onFellBackToDefaultMicrophone: fellBackToDefaultMicrophone,
+          onEndedEarly: endedEarly,
           log,
         }),
         browserMicrophone,

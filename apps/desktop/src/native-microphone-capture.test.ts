@@ -27,6 +27,7 @@ function setup(selectedMicrophone = "default") {
     },
     selectedMicrophoneId: () => selectedMicrophone,
     onFellBackToDefaultMicrophone: vi.fn(),
+    onEndedEarly: vi.fn(),
     log: vi.fn(),
   };
   const heard: number[] = [];
@@ -74,6 +75,32 @@ describe("native microphone capture", () => {
     expect(run.heard).toEqual([5, 6]);
     expect(run.capture.isActive()).toBe(false);
     expect(run.capture.meterInput()).toBeNull();
+    expect(run.deps.onEndedEarly).not.toHaveBeenCalled();
+  });
+
+  it("ends the recording once when the microphone goes away", async () => {
+    // Bug: the pill kept recording nothing, with no message.
+    const run = setup();
+    await run.capture.start(run.onAudio);
+    run.sendFromRust(1, 2);
+
+    run.sendFromRust();
+
+    expect(run.heard).toEqual([1, 2]);
+    expect(run.capture.isActive()).toBe(false);
+    expect(run.deps.onEndedEarly).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails a start whose microphone went away as it opened", async () => {
+    const run = setup();
+    const opened = run.holdOpening();
+    const start = run.capture.start(run.onAudio);
+
+    run.sendFromRust();
+    opened();
+
+    await expect(start).rejects.toThrow("The microphone was disconnected");
+    expect(run.deps.onEndedEarly).not.toHaveBeenCalled();
   });
 
   it("stops waiting for the last samples after 250 ms", async () => {
@@ -105,8 +132,10 @@ describe("native microphone capture", () => {
 
     run.capture.discard();
     run.sendFromRust(9);
+    run.sendFromRust();
 
     expect(run.heard).toEqual([]);
+    expect(run.deps.onEndedEarly).not.toHaveBeenCalled();
     expect(run.calls.at(-1)).toEqual(["native_microphone_stop", { captureId: 1, keepTail: false }]);
     expect(run.capture.isActive()).toBe(false);
   });
