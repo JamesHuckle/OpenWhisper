@@ -222,7 +222,7 @@ app.innerHTML = `
       <div class="menu-toggle-row">
         <span class="menu-section menu-section-inline">Refine with AI</span>
         <label class="toggle-switch">
-          <input id="menu-refine-toggle" type="checkbox" />
+          <input id="menu-refine-toggle" type="checkbox" aria-label="Refine with AI" />
           <span class="toggle-track"></span>
           <span class="toggle-thumb"></span>
         </label>
