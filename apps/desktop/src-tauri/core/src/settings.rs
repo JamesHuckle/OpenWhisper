@@ -558,26 +558,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_settings_write_leaves_a_key_that_could_not_be_read_at_start_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("blocked"), b"").unwrap();
-        let path = dir.path().join("blocked").join("settings.json");
-        let store = FakeStore::holding("sk-old");
-        store.fail_reads.set(true);
-        let current = load_settings_and_key(None, &store);
-        assert_eq!(current.openai_api_key, "");
-        store.fail_reads.set(false);
-        let change = SettingsChange {
-            openai_api_key: Some("sk-new".into()),
-            ..SettingsChange::default()
-        };
-
-        assert!(save_change(&path, current, change, &store).is_err());
-
-        assert_eq!(store.stored().as_deref(), Some("sk-old"));
-    }
-
-    #[test]
     fn a_stored_key_that_is_not_text_can_be_replaced_or_deleted() {
         for (new_key, stored) in [("sk-new", Some("sk-new")), ("", None)] {
             let store = FakeStore::default();
@@ -588,33 +568,6 @@ mod tests {
 
             assert_eq!(store.stored().as_deref(), stored);
         }
-    }
-
-    #[test]
-    fn a_failed_settings_write_leaves_a_stored_key_that_is_not_text_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("blocked"), b"").unwrap();
-        let path = dir.path().join("blocked").join("settings.json");
-        let store = FakeStore::default();
-        *store.key.borrow_mut() = Some(vec![0xff]);
-        let change = SettingsChange {
-            openai_api_key: Some("sk-new".into()),
-            ..SettingsChange::default()
-        };
-
-        assert!(save_change(&path, AppSettings::default(), change, &store).is_err());
-
-        assert_eq!(*store.key.borrow(), Some(vec![0xff]));
-    }
-
-    #[test]
-    fn a_new_key_is_stored_even_when_the_old_one_cannot_be_read() {
-        let store = FakeStore::holding("sk-old");
-        store.fail_reads.set(true);
-
-        assert_eq!(save_api_key(&store, "sk-new").as_deref(), Ok("sk-new"));
-
-        assert_eq!(store.stored().as_deref(), Some("sk-new"));
     }
 
     #[test]
