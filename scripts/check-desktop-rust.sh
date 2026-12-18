@@ -1,25 +1,44 @@
 #!/usr/bin/env bash
 # Checks the desktop app's Rust with the cargo on PATH, from Linux or a Mac:
-#   scripts/check-desktop-rust.sh core|linux|windows|macos [cargo arguments]
+#   scripts/check-desktop-rust.sh all|core|linux|windows|macos [cargo arguments]
 # core runs the openwhisper_core tests; the others type-check the app crate,
-# tests included, for that system. CI compiles Windows and macOS only when it
-# builds a release, after the code reaches main, so run these before merging.
+# tests included, for that system; all runs the four in turn. CI compiles Windows
+# and macOS only when it builds a release, after the code reaches main, so run
+# these before merging. On Linux with no cargo on PATH, it installs Rust once into
+# $OPENWHISPER_RUST_CACHE (default ~/.cache/openwhisper-rust), which every
+# worktree then shares with its downloaded crates.
 # Builds in $CARGO_TARGET_DIR, else this checkout's target/desktop-check. Never
 # share one folder across worktrees: Cargo can then check another worktree's code.
 set -euo pipefail
 
 platform="${1:-}"
 case "$platform" in
-  core | linux) target="" ;;
+  all | core | linux) target="" ;;
   windows) target=x86_64-pc-windows-msvc ;;
   macos) target=aarch64-apple-darwin ;;
-  *) echo "usage: $0 core|linux|windows|macos [cargo arguments]" >&2; exit 2 ;;
+  *) echo "usage: $0 all|core|linux|windows|macos [cargo arguments]" >&2; exit 2 ;;
 esac
 shift
+if ! command -v cargo >/dev/null && [ "$(uname)" = Linux ]; then
+  rust_cache="${OPENWHISPER_RUST_CACHE:-$HOME/.cache/openwhisper-rust}"
+  export RUSTUP_HOME="$rust_cache/rustup" CARGO_HOME="$rust_cache/cargo"
+  export PATH="$CARGO_HOME/bin:$PATH"
+  if ! command -v cargo >/dev/null; then
+    echo "Installing Rust in $rust_cache"
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
+  fi
+fi
+if [ "$platform" = all ]; then
+  status=0
+  for each in core linux windows macos; do
+    log="$(mktemp)"
+    if bash "$0" "$each" "$@" >"$log" 2>&1; then tail -n 1 "$log"; else status=1; tail -n 20 "$log"; fi
+    rm -f "$log"
+  done
+  exit "$status"
+fi
 if [ -n "$target" ] && [ ! -d "$(rustc --print sysroot)/lib/rustlib/$target" ]; then
-  echo "The Rust standard library for $target is missing. Add it with:" >&2
-  echo "  rustup target add $target" >&2
-  exit 1
+  rustup target add "$target"
 fi
 # cpal's coreaudio-sys makes its bindings from Apple's SDK headers (found with
 # xcrun, or in COREAUDIO_SDK_PATH), which only a Mac has: without them, check

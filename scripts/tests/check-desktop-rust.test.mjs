@@ -11,23 +11,38 @@ import { fileURLToPath } from "node:url";
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const checkScript = "scripts/check-desktop-rust.sh";
 
-/** A repository copy, a sysroot with the Windows and macOS libraries, a stand-in Apple SDK folder and a cargo that records its call. */
-function setUp(t, { cargoStatus = 0, targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"], appleSdk = true } = {}) {
+/**
+ * A repository copy, a sysroot with the Windows and macOS libraries, a stand-in Apple SDK folder, and a
+ * cargo, rustc and rustup that log their calls: on PATH, or (rustInstalled: false) left for a fake
+ * rustup installer from curl to put in $CARGO_HOME/bin.
+ */
+function setUp(t, { failWhen = "no such argument", targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"], appleSdk = true, rustInstalled = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), "check-desktop-rust-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
   mkdirSync(join(repo, "apps", "desktop", "src-tauri"), { recursive: true });
   cpSync(join(repositoryRoot, checkScript), join(repo, checkScript));
-  for (const target of targets) mkdirSync(join(root, "sysroot", "lib", "rustlib", target), { recursive: true });
+  const sysroot = join(root, "sysroot");
+  for (const target of targets) mkdirSync(join(sysroot, "lib", "rustlib", target), { recursive: true });
   const bin = join(root, "bin");
   mkdirSync(bin);
   const call = join(root, "cargo-call");
-  writeFileSync(join(bin, "rustc"), `#!/bin/sh\necho "${join(root, "sysroot")}"\n`);
-  writeFileSync(join(bin, "cargo"), `#!/bin/sh\nenv > "${call}.env"\npwd > "${call}.pwd"\necho "$@" > "${call}.args"\nexit ${cargoStatus}\n`);
-  for (const tool of ["rustc", "cargo"]) chmodSync(join(bin, tool), 0o755);
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, COREAUDIO_SDK_PATH: appleSdk ? root : "" };
-  delete env.CARGO_TARGET_DIR;
-  delete env.CARGO_BUILD_JOBS;
+  const log = join(root, "rust-log");
+  const tools = {
+    rustc: `echo "${sysroot}"`,
+    cargo: `env > "${call}.env"\npwd > "${call}.pwd"\necho "$@" >> "${call}.args"\ncase "$*" in *"${failWhen}"*) exit 101 ;; esac`,
+    rustup: `echo "rustup $*" >> "${log}"\n[ "$1 $2" = "target add" ] && mkdir -p "${sysroot}/lib/rustlib/$3"`,
+    curl: `echo 'echo "install $*" >> "${log}"; mkdir -p "$CARGO_HOME/bin"; cp "${bin}/rust-tools"/* "$CARGO_HOME/bin"'`,
+  };
+  mkdirSync(join(bin, "rust-tools"));
+  for (const [tool, body] of Object.entries(tools)) {
+    const file = join(tool === "curl" || rustInstalled ? bin : join(bin, "rust-tools"), tool);
+    writeFileSync(file, `#!/bin/sh\n${body}\n`);
+    chmodSync(file, 0o755);
+  }
+  // With Rust "installed", the real PATH follows; without, only the system's own tools, so no real cargo.
+  const env = { ...process.env, PATH: `${bin}:${rustInstalled ? process.env.PATH : "/usr/bin:/bin"}`, HOME: root, COREAUDIO_SDK_PATH: appleSdk ? root : "" };
+  for (const name of ["CARGO_TARGET_DIR", "CARGO_BUILD_JOBS", "CARGO_HOME", "RUSTUP_HOME", "OPENWHISPER_RUST_CACHE"]) delete env[name];
   const check = (...args) => spawnSync("bash", [join(repo, checkScript), ...args], { encoding: "utf8", env });
   const checkFrom = ({ cwd, ...extraEnv }, ...args) => spawnSync("bash", [join(repo, checkScript), ...args], { cwd, encoding: "utf8", env: { ...env, ...extraEnv } });
   const cargoCall = () => ({
@@ -35,7 +50,8 @@ function setUp(t, { cargoStatus = 0, targets = ["x86_64-pc-windows-msvc", "aarch
     directory: readFileSync(`${call}.pwd`, "utf8").trim(),
     env: Object.fromEntries(readFileSync(`${call}.env`, "utf8").trim().split("\n").map((line) => line.split(/=(.*)/s).slice(0, 2))),
   });
-  return { root, repo, check, checkFrom, cargoCall, called: () => existsSync(`${call}.args`) };
+  const rustLog = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+  return { root, repo, check, checkFrom, cargoCall, rustLog, called: () => existsSync(`${call}.args`) };
 }
 
 describe("check-desktop-rust.sh", () => {
@@ -95,12 +111,37 @@ describe("check-desktop-rust.sh", () => {
     }
   });
 
-  it("names the rustup line for a missing target, without running cargo", (t) => {
-    const { check, called } = setUp(t, { targets: [] });
-    const result = check("windows");
+  it("adds a missing target with rustup, then checks", (t) => {
+    const { check, cargoCall, rustLog } = setUp(t, { targets: [] });
+    assert.equal(check("windows").status, 0);
+    assert.deepEqual(rustLog(), ["rustup target add x86_64-pc-windows-msvc"]);
+    assert.equal(cargoCall().args, expectedArgs.windows);
+  });
+
+  it("all, with no cargo on PATH: installs Rust once into the shared cache, then runs the four checks in turn", { skip: process.platform !== "linux" }, (t) => {
+    const { root, check, cargoCall, rustLog } = setUp(t, { targets: [], rustInstalled: false });
+    const first = check("all");
+    assert.equal(first.status, 0, first.stdout);
+    assert.match(first.stdout, /core passed in \d+ s\n.*linux passed in \d+ s\n.*windows passed in \d+ s\n.*macos passed in \d+ s\n$/);
+    assert.deepEqual(rustLog(), [
+      "install -y --profile minimal --no-modify-path",
+      "rustup target add x86_64-pc-windows-msvc",
+      "rustup target add aarch64-apple-darwin",
+    ]);
+    assert.equal(check("all").status, 0);
+    assert.equal(rustLog().length, 3);
+    const { args, env } = cargoCall();
+    assert.equal(args, Array(2).fill(Object.values(expectedArgs).join("\n")).join("\n"));
+    assert.equal(env.CARGO_HOME, join(root, ".cache", "openwhisper-rust", "cargo"));
+    assert.equal(env.RUSTUP_HOME, join(root, ".cache", "openwhisper-rust", "rustup"));
+  });
+
+  it("all: runs every check, shows a failing one's log and fails", (t) => {
+    const { check, cargoCall } = setUp(t, { failWhen: "x86_64-pc-windows-msvc" });
+    const result = check("all");
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /rustup target add x86_64-pc-windows-msvc/);
-    assert.equal(called(), false);
+    assert.match(result.stdout, /linux passed in \d+ s\nBuilding in .*\n.*windows failed in \d+ s\n.*macos passed in \d+ s\n$/);
+    assert.equal(cargoCall().args.split("\n").length, 4);
   });
 
   it("checks macOS without its native microphone when Apple's SDK is missing", { skip: process.platform === "darwin" }, (t) => {
@@ -112,7 +153,7 @@ describe("check-desktop-rust.sh", () => {
   });
 
   it("fails with cargo's status and says so", (t) => {
-    const { check } = setUp(t, { cargoStatus: 101 });
+    const { check } = setUp(t, { failWhen: "--tests" });
     const result = check("linux");
     assert.equal(result.status, 101);
     assert.match(result.stdout, /linux failed in \d+ s/);

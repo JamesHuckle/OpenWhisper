@@ -53,8 +53,8 @@ WhisperFlow is split into two runtime layers, in one process:
      (`cargo test --locked -p openwhisper_core` in `src-tauri`). The two
      crates are one Cargo workspace with one `Cargo.lock`, so the tests
      build the same dependency versions as the app.
-     `scripts/check-desktop-rust.sh core|linux|windows|macos` runs those
-     tests or type-checks the app crate for one system from Linux (there
+     `scripts/check-desktop-rust.sh all|core|linux|windows|macos` runs those
+     tests or type-checks the app crate for one system (`all`: each in turn) from Linux (there
      `macos` skips the cpal microphone in `native_microphone.rs`, which needs
      Apple's audio headers, so a Mac).
      The Windows-only `text_inserter.rs` and `overlay_positioner.rs` make the
