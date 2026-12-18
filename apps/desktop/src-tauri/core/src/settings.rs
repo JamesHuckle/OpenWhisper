@@ -727,6 +727,24 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_key_write_leaves_the_plain_key_in_the_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let current = with_plain_key("sk-legacy");
+        save_settings_file(&path, &current).unwrap();
+        let store = FakeStore::default();
+        store.fail_writes.set(true);
+        let change = SettingsChange {
+            openai_api_key: Some("sk-new".into()),
+            ..SettingsChange::default()
+        };
+
+        assert!(save_change(&path, current, change, &store).is_err());
+
+        assert!(fs::read_to_string(&path).unwrap().contains("sk-legacy"));
+    }
+
+    #[test]
     fn loading_moves_a_plain_key_into_the_store_and_out_of_the_settings_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
