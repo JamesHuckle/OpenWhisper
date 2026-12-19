@@ -68,25 +68,38 @@ class DictationCoordinatorTest {
     }
 
     @Test
-    fun focusChangeAtCommitIsReportedAndTranscriptIsNotRetriedElsewhere() {
-        val backend = FakeDictationBackend()
-        val editor = FakeEditorSessionPort(commitResult = EditorCommitResult.FocusChanged)
-        val states = mutableListOf<DictationState>()
-        val copiedTranscripts = mutableListOf<String>()
-        val coordinator = DictationCoordinator(
-            { backend },
-            editor,
-            states::add,
-            copiedTranscripts::add,
-        )
+    fun aTranscriptThatIsNotInsertedIsCopiedAndTheNextPressRecordsAgain() {
+        for (result in EditorCommitResult.entries - EditorCommitResult.Committed) {
+            val backend = FakeDictationBackend()
+            val editor = FakeEditorSessionPort(commitResult = result)
+            val states = mutableListOf<DictationState>()
+            val copiedTranscripts = mutableListOf<String>()
+            val coordinator = DictationCoordinator(
+                { backend },
+                editor,
+                states::add,
+                copiedTranscripts::add,
+            )
 
-        coordinator.onMicPressed()
-        coordinator.onMicPressed()
-        backend.listener?.onFinal("private words")
+            coordinator.onMicPressed()
+            coordinator.onMicPressed()
+            backend.listener?.onFinal("private words")
+            coordinator.onMicPressed()
 
-        assertEquals(1, editor.commitCount)
-        assertEquals(listOf("private words"), copiedTranscripts)
-        assertEquals(DictationState.Failed("Focused field changed; transcript was not inserted"), states.last())
+            assertEquals(1, editor.commitCount)
+            assertEquals(listOf("private words"), copiedTranscripts)
+            assertEquals(
+                "$result",
+                listOf(
+                    DictationState.Listening,
+                    DictationState.Finalizing,
+                    DictationState.Idle,
+                    DictationState.Listening,
+                ),
+                states,
+            )
+            assertEquals(2, backend.startCount)
+        }
     }
 
     @Test

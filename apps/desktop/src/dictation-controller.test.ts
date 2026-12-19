@@ -1095,6 +1095,20 @@ describe("dictation controller", () => {
     expect(dictation.state).toBe("idle");
   });
 
+  it("is ready for the next recording at once when the transcript was only copied", async () => {
+    const { app, dictation, failures } = setup();
+    app.answers.insert_final_text = { outcome: "copied", reason: "window_changed" };
+    await startRecording(dictation);
+    await dictation.toggleRecording();
+
+    await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello world", saved: true }));
+
+    expect(failures).toEqual([]);
+    expect(dictation.state).toBe("idle");
+    await startRecording(dictation);
+    expect(dictation.state).toBe("recording");
+  });
+
   it("keeps a dictation's saved transcript and tells the user when pasting it fails", async () => {
     const { app, dictation, failures, toasts } = setup();
     app.fail("insert_final_text", new Error("Paste blocked"));

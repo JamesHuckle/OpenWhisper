@@ -1,6 +1,5 @@
 package com.openwhisper.android.dictation
 
-import com.openwhisper.android.editor.EditorCommitResult
 import com.openwhisper.android.editor.EditorSession
 import com.openwhisper.android.editor.EditorSessionPort
 
@@ -53,14 +52,9 @@ class DictationCoordinator(
         onTranscriptReady(text)
         // The transcript callback may have cancelled the session; then nothing is inserted.
         if (state !is DictationState.Finalizing) return
-        val captured = session ?: return onError("Captured editor session was lost")
-        val failure = when (editor.commit(captured, text)) {
-            EditorCommitResult.Committed -> null
-            EditorCommitResult.FocusChanged -> "Focused field changed; transcript was not inserted"
-            EditorCommitResult.ContentChanged -> "Text changed while recording; transcript was not inserted"
-            EditorCommitResult.Unsupported -> "This field does not support safe text insertion"
-        }
-        if (failure != null) return onError(failure)
+        // Text that cannot be inserted (the user moved to another field, say) is no error:
+        // it is already copied, and the microphone is ready for the next dictation.
+        session?.let { editor.commit(it, text) }
         session = null
         transition(DictationState.Idle)
     }
