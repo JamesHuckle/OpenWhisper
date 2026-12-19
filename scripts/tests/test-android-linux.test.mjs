@@ -58,9 +58,9 @@ mkdir -p app/build build/robolectric .gradle .kotlin\n`);
 
 describe("test-android-linux.sh", { skip: process.platform !== "linux" }, () => {
   it("downloads the SDK once, reuses JDK 21, passes the filters to a capped Gradle and removes the build", (t) => {
-    const { cache, jdk, run, read, gradleEnv, leftovers } = setUp(t);
+    const { cache, jdk, runWith, read, gradleEnv, leftovers } = setUp(t);
     for (let attempt = 0; attempt < 2; attempt++) {
-      const result = run("com.openwhisper.android.NamedExecutorTest", "*Retry*");
+      const result = runWith({ ANDROID_SDK_ROOT: "/another/sdk" }, "com.openwhisper.android.NamedExecutorTest", "*Retry*");
       assert.equal(result.status, 0, result.stderr);
       assert.match(read("curl"), /^-fsSL --retry 3 -o \S+ https:\/\/dl\.google\.com\/android\/repository\/commandlinetools-linux-\d+_latest\.zip$/);
       assert.equal(read("sdkmanager").split("\n").length, 2);
@@ -74,6 +74,7 @@ describe("test-android-linux.sh", { skip: process.platform !== "linux" }, () => 
     const env = gradleEnv();
     assert.equal(env.JAVA_HOME, jdk);
     assert.equal(env.ANDROID_HOME, join(cache, "android-sdk"));
+    assert.equal(env.ANDROID_SDK_ROOT, env.ANDROID_HOME);
     assert.equal(env.GRADLE_USER_HOME, join(cache, "gradle"));
   });
 

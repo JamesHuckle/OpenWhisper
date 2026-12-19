@@ -68,7 +68,8 @@ if [ ! -x "$sdkmanager" ]; then
   rm -rf "$sdk/cmdline-tools/latest"
   mv "$cache/cmdline-tools.part/cmdline-tools" "$sdk/cmdline-tools/latest"
 fi
-export JAVA_HOME="$java_home" ANDROID_HOME="$sdk" GRADLE_USER_HOME="$cache/gradle"
+# GitHub's runners set ANDROID_SDK_ROOT to their own SDK; Gradle refuses two that differ.
+export JAVA_HOME="$java_home" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" GRADLE_USER_HOME="$cache/gradle"
 api="$(sed -n 's/^ *compileSdk = \([0-9]*\)$/\1/p' "$android/app/build.gradle.kts")"
 if [ ! -d "$sdk/platforms/android-$api" ] || [ ! -d "$sdk/platform-tools" ]; then
   (yes | "$sdkmanager" --sdk_root="$sdk" --licenses >/dev/null) || true
