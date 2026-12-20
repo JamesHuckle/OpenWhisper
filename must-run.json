@@ -1,0 +1,21 @@
+{
+  "routines": [
+    {
+      "name": "install-keeps-installed-work",
+      "job": "an install never replaces James's /Applications/OpenWhisper.app with a build lacking work installed there: the checkout is committed and contains the installed app's commit, and James is not dictating",
+      "when": ["publish"],
+      "check": "bash scripts/check-install-keeps-installed-work.sh",
+      "test": "node --test scripts/tests/install-keeps-installed-work.test.mjs",
+      "timeout_s": 150,
+      "proofs": [
+        { "why": "a committed checkout containing the installed app's commit passes", "fixture": "scripts/tests/fixtures/install-check", "args": "--repo {fixture} {fixture}/installed/contains", "env": { "GIT_DIR": "dotgit", "GIT_WORK_TREE": "." }, "expect": 0 },
+        { "why": "an installed build from a branch this checkout lacks fails", "fixture": "scripts/tests/fixtures/install-check", "args": "--repo {fixture} {fixture}/installed/lacks", "env": { "GIT_DIR": "dotgit", "GIT_WORK_TREE": "." }, "expect": 2 },
+        { "why": "an installed commit this repository does not have fails", "fixture": "scripts/tests/fixtures/install-check", "args": "--repo {fixture} {fixture}/installed/unknown", "env": { "GIT_DIR": "dotgit", "GIT_WORK_TREE": "." }, "expect": 2 },
+        { "why": "an uncommitted change to an app file (deleted, emptied or edited) fails", "fixture": "scripts/tests/fixtures/install-check", "args": "--repo {fixture} {fixture}/installed/contains", "env": { "GIT_DIR": "dotgit", "GIT_WORK_TREE": "." }, "mutate": ["delete", "empty", "corrupt"], "files": ["apps/*"] },
+        { "why": "an emptied or garbled install stamp fails", "fixture": "scripts/tests/fixtures/install-check", "args": "--repo {fixture} {fixture}/installed/contains", "env": { "GIT_DIR": "dotgit", "GIT_WORK_TREE": "." }, "mutate": ["empty", "corrupt"], "files": ["installed/contains/Contents/Resources/installed-from.txt"] },
+        { "why": "before replacing the app, James idle passes (this check's own bash stands in for the running app)", "fixture": "scripts/tests/fixtures/install-check", "args": "--repo {fixture} {fixture}/installed/contains --before-replacing", "env": { "GIT_DIR": "dotgit", "GIT_WORK_TREE": ".", "OPENWHISPER_PROCESS": "bash", "OPENWHISPER_LOG": "idle.log", "OPENWHISPER_IDLE_WAIT_SECONDS": "0" }, "expect": 0 },
+        { "why": "before replacing the app, James dictating is busy: install later", "fixture": "scripts/tests/fixtures/install-check", "args": "--repo {fixture} {fixture}/installed/contains --before-replacing", "env": { "GIT_DIR": "dotgit", "GIT_WORK_TREE": ".", "OPENWHISPER_PROCESS": "bash", "OPENWHISPER_LOG": "dictating.log", "OPENWHISPER_IDLE_WAIT_SECONDS": "0" }, "expect": 75 }
+      ]
+    }
+  ]
+}

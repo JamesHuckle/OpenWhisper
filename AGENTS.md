@@ -14,3 +14,4 @@
 - After merging to `main` or installing, send each other active OpenWhisper chat one message: the commit, what changed, the files touched.
 - Say so to the other chats before editing a shared file (`scripts/install-mac.sh`, the install check, `AGENTS.md`).
 - When the install guard refuses, merge what it names; never override it.
+- **Must-run routines (20 Dec 2026):** `must-run.json` registers the install check as `install-keeps-installed-work` (`publish`: install-mac.sh runs it). `node ~/.agents/skills/deterministic-routines/scripts/must-run.mjs prove .` must exit 0: its proofs show a check made to always pass, or always refuse, fails. Its fixture `scripts/tests/fixtures/install-check` is a small git repository kept in `dotgit/` (the proofs set `GIT_DIR=dotgit`); change the check only with its proofs and fixture.

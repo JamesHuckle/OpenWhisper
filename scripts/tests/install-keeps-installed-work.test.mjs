@@ -63,7 +63,7 @@ describe("check-install-keeps-installed-work.sh", () => {
     const { feature, stamp, check } = setUp(t);
     stamp(feature);
     const result = check();
-    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.status, 2, result.stderr);
     assert.match(result.stderr, /has work this checkout lacks/);
     assert.match(result.stderr, new RegExp(`commit=${feature}`));
   });
@@ -79,11 +79,11 @@ describe("check-install-keeps-installed-work.sh", () => {
   it("refuses uncommitted changes, tracked or new app files", (t) => {
     const { repo, git, check } = setUp(t);
     writeFileSync(join(repo, "apps", "app.txt"), "changed\n");
-    assert.equal(check().status, 1);
+    assert.equal(check().status, 2);
     git("checkout", "--", "apps/app.txt");
     writeFileSync(join(repo, "apps", "new.txt"), "new\n");
     const result = check();
-    assert.equal(result.status, 1);
+    assert.equal(result.status, 2);
     assert.match(result.stderr, /commit your changes first/);
   });
 
@@ -109,7 +109,7 @@ describe("check-install-keeps-installed-work.sh", () => {
     const { stamp, check } = setUp(t);
     stamp("0123456789abcdef0123456789abcdef01234567");
     const result = check();
-    assert.equal(result.status, 1);
+    assert.equal(result.status, 2);
     assert.match(result.stderr, /does not have/);
   });
 
@@ -118,7 +118,7 @@ describe("check-install-keeps-installed-work.sh", () => {
     assert.equal(check("--before-replacing").status, 0, "idle: allowed");
     dictating();
     const result = check("--before-replacing");
-    assert.equal(result.status, 1);
+    assert.equal(result.status, 75, "busy: install again later");
     assert.match(result.stderr, /James is dictating/);
   });
 

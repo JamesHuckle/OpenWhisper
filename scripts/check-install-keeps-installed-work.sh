@@ -17,23 +17,31 @@
 # --before-replacing (install-mac.sh, just before it quits the app) also waits
 # up to OPENWHISPER_IDLE_WAIT_SECONDS (120) for James to finish dictating: the
 # newest "setState" line in the app's log must end in "-> idle" while the app
-# runs. Still dictating after that: refused.
+# runs. Still dictating after that: busy, exit 75; install again later.
 #
-# Usage: check-install-keeps-installed-work.sh <installed app> [--abandon-installed-work] [--before-replacing]
+# Exit 0 allowed, 2 refused (the reason on stderr), 75 James is dictating. It is
+# the "install-keeps-installed-work" routine in must-run.json, whose proofs run
+# it on the repository in scripts/tests/fixtures/install-check (--repo).
+#
+# Usage: check-install-keeps-installed-work.sh [<installed app>] [--abandon-installed-work] [--before-replacing] [--repo <checkout>]
+#   <installed app> defaults to /Applications/OpenWhisper.app; --repo to this script's own checkout.
 set -euo pipefail
-installed_app="$1"
-shift
+installed_app="/Applications/OpenWhisper.app"
+repo="$(dirname "$0")/.."
 abandon=""
 before_replacing=""
-for argument in "$@"; do
-  case "$argument" in
-    --abandon-installed-work) abandon="$argument" ;;
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --abandon-installed-work) abandon="$1" ;;
     --before-replacing) before_replacing=1 ;;
+    --repo) repo="$2"; shift ;;
     "") ;;
-    *) echo "unknown argument: $argument" >&2; exit 2 ;;
+    -*) echo "unknown argument: $1" >&2; exit 2 ;;
+    *) installed_app="$1" ;;
   esac
+  shift
 done
-cd "$(dirname "$0")/.."
+cd "$repo"
 
 app_log="${OPENWHISPER_LOG:-$HOME/Library/Logs/com.openwhisper.app/openwhisper.log}"
 app_process="${OPENWHISPER_PROCESS:-openwhisper_desktop}"
@@ -51,7 +59,7 @@ if [ -n "$before_replacing" ]; then
   done
   if james_is_dictating; then
     echo "install refused: James is dictating ($(grep -h 'setState' "$app_log" | tail -1 | cut -c1-120)); install again once he is idle" >&2
-    exit 1
+    exit 75
   fi
 fi
 
@@ -62,7 +70,7 @@ $(git status --porcelain -- apps packages ':!**/package-lock.json' | grep '^??' 
 if [ -n "$(tr -d '[:space:]' <<<"$uncommitted")" ]; then
   echo "install refused: commit your changes first, so the installed build is a commit the next agent can merge:" >&2
   grep -v '^$' <<<"$uncommitted" >&2
-  exit 1
+  exit 2
 fi
 
 stamp="$installed_app/Contents/Resources/installed-from.txt"
@@ -84,12 +92,12 @@ if ! git cat-file -e "$installed_commit^{commit}" 2>/dev/null; then
   echo "install refused: the installed build is commit $installed_commit, which this repository does not have." >&2
   echo "Fetch it and merge it into your branch first (git fetch --all)." >&2
   describe_installed
-  exit 1
+  exit 2
 fi
 if ! git merge-base --is-ancestor "$installed_commit" HEAD; then
   echo "install refused: the installed build has work this checkout lacks." >&2
   describe_installed
   echo "Merge it first: git merge $installed_commit (or the branch named above), commit, then install again." >&2
-  exit 1
+  exit 2
 fi
 echo "install check: this checkout contains the installed build ($installed_commit)"
