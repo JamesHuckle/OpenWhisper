@@ -1,0 +1,29 @@
+# Proves this repository's must-run routines (must-run.json) on every push, on GitHub's machines, so an agent without
+# our hooks cannot skip them (rule [enforce-in-code]; agent-skills deterministic-routines/SKILL.md, "Must-run routines").
+# agent-skills is private: AGENT_SKILLS_DEPLOY_KEY is a read-only deploy key on it for this repository alone.
+name: must-run
+on: push
+permissions:
+  contents: read
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo
+          fetch-depth: 0   # must-run.json on main (or the main this push replaced) is the one a removal is judged against
+      - uses: actions/checkout@v7
+        with:
+          repository: JamesHuckle/agent-skills
+          ssh-key: ${{ secrets.AGENT_SKILLS_DEPLOY_KEY }}
+          path: agent-skills
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node agent-skills/skills/deterministic-routines/scripts/must-run.mjs prove repo
+        env:
+          # On a push to main, origin/main is this push itself: compare with the main it replaced.
+          MUST_RUN_BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || '' }}
