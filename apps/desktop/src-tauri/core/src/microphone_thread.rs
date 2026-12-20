@@ -281,6 +281,11 @@ mod tests {
             .then(|| sound.iter().map(Vec::len).sum())
     }
 
+    /// Whether `bytes` of sound ended without its tail: only whole chunks were sent.
+    fn without_tail(bytes: usize) -> bool {
+        bytes > 0 && bytes % (PCM_CHUNK_FRAMES * 2) == 0
+    }
+
     #[test]
     fn a_stop_with_its_tail_sends_all_the_sound_then_the_end() {
         let (messages, inbox) = mpsc::channel();
@@ -312,8 +317,7 @@ mod tests {
         let (second, _started) = start(&messages, 2);
         sound(&messages);
         run(messages, inbox);
-        let first = recorded(first).unwrap();
-        assert!(first > 0 && first % (PCM_CHUNK_FRAMES * 2) == 0);
+        assert!(without_tail(recorded(first).unwrap()));
         assert!(recorded(second).unwrap().abs_diff(24_000) < 100);
     }
 
@@ -331,23 +335,71 @@ mod tests {
     }
 
     #[test]
+    fn a_close_or_a_stop_without_its_tail_drops_the_tail_and_a_failure_keeps_it() {
+        // What capture 1's sink got, and why the thread closed, when `end` follows its sound.
+        let ended_by = |end: Message| {
+            let (messages, inbox) = mpsc::channel();
+            let (chunks, _started) = start(&messages, 1);
+            sound(&messages);
+            messages.send(end).unwrap();
+            let closed = run(messages, inbox);
+            (recorded(chunks).unwrap(), closed)
+        };
+        let done = mpsc::channel().0;
+        let (bytes, closed) = ended_by(Message::Stop {
+            capture_id: 1,
+            keep_tail: false,
+            done,
+        });
+        assert!(without_tail(bytes) && closed == "app closing");
+        let (bytes, closed) = ended_by(Message::Close);
+        assert!(without_tail(bytes) && closed == "another microphone opened");
+        let (bytes, closed) = ended_by(Message::Failed("x".into()));
+        assert!(bytes.abs_diff(24_000) < 100 && closed == "stream error=x");
+    }
+
+    #[test]
     fn an_idle_microphone_closes_as_the_ready_setting_says() {
         // The only test that changes the setting; the others never wait idle.
-        let (_messages, inbox) = mpsc::channel();
+        let open = |inbox: Receiver<Message>| {
+            std::thread::spawn(|| {
+                (
+                    send_audio((), 48_000, "test microphone", inbox),
+                    Instant::now(),
+                )
+            })
+        };
+        // Two minutes, the default: READY_FOR after the last recording stopped.
+        let (messages, inbox) = mpsc::channel();
+        let thread = open(inbox);
+        std::thread::sleep(READY_FOR / 4);
+        let (_chunks, _started) = start(&messages, 1);
+        let stopped = Instant::now();
+        stop(&messages, 1, true);
+        std::thread::sleep(READY_FOR * 2);
+        assert!(thread.is_finished());
+        let (closed, at) = thread.join().unwrap();
+        assert!(closed == "ready time over" && at - stopped >= READY_FOR);
+
         set_ready(MicrophoneReady::Off);
+        let (_messages, inbox) = mpsc::channel();
         let began = Instant::now();
         assert_eq!(
             send_audio((), 48_000, "test microphone", inbox),
             "ready time over"
         );
         assert!(began.elapsed() < READY_FOR);
+
+        // Always, until the setting changes.
         set_ready(MicrophoneReady::Always);
         let (messages, inbox) = mpsc::channel();
-        let thread = std::thread::spawn(move || send_audio((), 48_000, "test microphone", inbox));
+        let thread = open(inbox);
         std::thread::sleep(READY_FOR * 2);
         assert!(!thread.is_finished());
-        messages.send(Message::Close).unwrap();
-        assert_eq!(thread.join().unwrap(), "another microphone opened");
+        set_ready(MicrophoneReady::Off);
+        messages.send(Message::ReadyChanged).unwrap();
+        std::thread::sleep(READY_FOR);
+        assert!(thread.is_finished() && thread.join().unwrap().0 == "ready time over");
         set_ready(MicrophoneReady::TwoMinutes);
     }
 
