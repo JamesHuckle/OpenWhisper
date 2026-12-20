@@ -11,6 +11,8 @@ jobs:
     # (since 21 Nov 2026). A public repository never runs on master.
     runs-on: ${{ github.event.repository.private && 'self-hosted' || 'ubuntu-24.04' }}
     timeout-minutes: 15
+    env:
+      GIT_CONFIG_GLOBAL: /dev/null   # master's own git settings turn git@github.com into https, which skips the deploy key
     steps:
       - uses: actions/checkout@v7
         with:
