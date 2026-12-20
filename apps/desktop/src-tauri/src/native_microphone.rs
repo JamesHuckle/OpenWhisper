@@ -8,11 +8,12 @@
 //! 20 ms blip and then zeros until 210-370 ms after opening. An open one
 //! gives steady sound to a new stream in about 20 ms, so the stream stays
 //! open after a dictation for as long as the "microphone ready" setting
-//! says (`MicrophoneReady`), its sound dropped between dictations. Its audio
-//! is converted to the 24 kHz PCM chunks the page's
-//! worklet sends on Windows (openwhisper_core::pcm_resampler), raised to a
-//! steady speech level (openwhisper_core::microphone_gain) and streamed
-//! to the page over a channel, so the recording flow is the same on both.
+//! says (`MicrophoneReady`), its sound dropped between dictations. Its
+//! thread (openwhisper_core::microphone_thread) converts the audio to the
+//! 24 kHz PCM chunks the page's worklet sends on Windows
+//! (openwhisper_core::pcm_resampler), raises it to a steady speech level
+//! (openwhisper_core::microphone_gain) and streams it to the page over a
+//! channel, so the recording flow is the same on both.
 //! The page's side is apps/desktop/src/native-microphone-capture.ts.
 
 use serde::Serialize;
@@ -73,45 +74,12 @@ mod platform {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{FromSample, SampleFormat, SizedSample};
     use openwhisper_core::log_line;
-    use openwhisper_core::microphone_gain::MicrophoneGain;
-    use openwhisper_core::pcm_resampler::{Pcm16Chunker, Resampler};
+    use openwhisper_core::microphone_thread::{self, Message};
     use openwhisper_core::settings::MicrophoneReady;
-    use std::collections::BTreeMap;
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use tauri::ipc::{Channel, InvokeResponseBody};
-
-    /// How long `MicrophoneReady::TwoMinutes` keeps the microphone open.
-    const READY_FOR: Duration = Duration::from_secs(120);
-    /// A recording's microphone that sends nothing for this long has gone: an
-    /// open one sends sound many times a second, and cpal reports the loss
-    /// only of a microphone picked by name, not of the system default.
-    const GONE_AFTER: Duration = Duration::from_secs(3);
-
-    enum Message {
-        /// Mono samples at the microphone's own rate, from the audio thread.
-        Samples(Vec<f32>),
-        /// Starts sending the sound to `on_audio`, ending a running capture
-        /// without its tail; `started` hears back once it does.
-        Start {
-            capture_id: u32,
-            on_audio: Channel<InvokeResponseBody>,
-            started: Sender<()>,
-        },
-        Stop {
-            capture_id: u32,
-            keep_tail: bool,
-            done: Sender<()>,
-        },
-        /// The "microphone ready" setting changed.
-        ReadyChanged,
-        /// Another microphone is opened instead; a capture running ends
-        /// without its tail.
-        Close,
-        /// The microphone failed; it closes.
-        Failed(String),
-    }
 
     /// The open microphone: what it was opened for and the way to reach its
     /// thread. Left behind once that thread ends; a send to it then fails.
@@ -126,9 +94,6 @@ mod platform {
     }
 
     static OPEN: Mutex<Option<OpenMicrophone>> = Mutex::new(None);
-    static READY: Mutex<MicrophoneReady> = Mutex::new(MicrophoneReady::TwoMinutes);
-    /// The room noise each microphone's last recording measured, by name.
-    static ROOM_NOISE: Mutex<BTreeMap<String, f32>> = Mutex::new(BTreeMap::new());
 
     pub fn start(
         capture_id: u32,
@@ -206,7 +171,9 @@ mod platform {
         let (started, heard) = mpsc::channel();
         let _ = messages.send(Message::Start {
             capture_id,
-            on_audio,
+            sink: Box::new(move |chunk| {
+                let _ = on_audio.send(InvokeResponseBody::Raw(chunk));
+            }),
             started,
         });
         heard
@@ -245,7 +212,7 @@ mod platform {
     }
 
     pub fn set_microphone_ready(ready: MicrophoneReady) {
-        *READY.lock().unwrap() = ready;
+        microphone_thread::set_ready(ready);
         if let Some(open) = OPEN.lock().unwrap().as_ref() {
             let _ = open.messages.send(Message::ReadyChanged);
         }
@@ -276,7 +243,7 @@ mod platform {
                 Ok((stream, started)) => {
                     let (sample_rate, device) = (started.sample_rate, started.device.clone());
                     let _ = ready.send(Ok(started));
-                    send_audio(stream, sample_rate, &device, inbox);
+                    microphone_thread::send_audio(stream, sample_rate, &device, inbox);
                 }
                 Err(error) => {
                     let _ = ready.send(Err(error));
@@ -384,168 +351,6 @@ mod platform {
                 None,
             )
             .map_err(|error| error.to_string())
-    }
-
-    /// One dictation's audio: the microphone's own samples turned into gained
-    /// 24 kHz PCM16 chunks and sent to the page.
-    struct Recording {
-        capture_id: u32,
-        on_audio: Channel<InvokeResponseBody>,
-        resampler: Resampler,
-        gain: MicrophoneGain,
-        chunker: Pcm16Chunker,
-        resampled: Vec<f32>,
-        gained: Vec<f32>,
-    }
-
-    impl Recording {
-        fn push(&mut self, samples: &[f32]) {
-            self.resampled.clear();
-            self.gained.clear();
-            self.resampler.push(samples, &mut self.resampled);
-            self.gain.push(&self.resampled, &mut self.gained);
-            for chunk in self.chunker.push(&self.gained) {
-                self.send(chunk);
-            }
-        }
-
-        /// Sends the samples still held by the filter and the gain if
-        /// `keep_tail`, then the empty end message, and keeps the room noise
-        /// for the next recording.
-        fn end(mut self, keep_tail: bool, device: &str) {
-            if keep_tail {
-                self.resampled.clear();
-                self.gained.clear();
-                self.resampler.finish(&mut self.resampled);
-                self.gain.push(&self.resampled, &mut self.gained);
-                self.gain.finish(&mut self.gained);
-                let mut chunks = self.chunker.push(&self.gained);
-                chunks.extend(self.chunker.flush());
-                for chunk in chunks {
-                    self.send(chunk);
-                }
-            }
-            let room_noise = self.gain.room_noise();
-            if let Some(room_noise) = room_noise {
-                ROOM_NOISE
-                    .lock()
-                    .unwrap()
-                    .insert(device.to_string(), room_noise);
-            }
-            log_line!(
-                "microphone",
-                "capture {} ended gain_db={:.1} room_noise_dbfs={:.1}",
-                self.capture_id,
-                self.gain.gain_db(),
-                room_noise.map_or(f32::NAN, |noise| 20.0 * noise.log10())
-            );
-            self.send(Vec::new());
-        }
-
-        fn send(&self, chunk: Vec<u8>) {
-            let _ = self.on_audio.send(InvokeResponseBody::Raw(chunk));
-        }
-    }
-
-    /// When an open microphone with nothing to record closes, by the setting.
-    fn close_at(idle_since: Instant) -> Option<Instant> {
-        match *READY.lock().unwrap() {
-            MicrophoneReady::Off => Some(idle_since),
-            MicrophoneReady::TwoMinutes => Some(idle_since + READY_FOR),
-            MicrophoneReady::Always => None,
-        }
-    }
-
-    // Sends each recording's audio while the microphone is open, and drops the
-    // sound between recordings; closes the microphone when the setting says
-    // or it fails.
-    fn send_audio(stream: cpal::Stream, sample_rate: u32, device: &str, inbox: Receiver<Message>) {
-        let mut recording: Option<Recording> = None;
-        let mut idle_since = Instant::now();
-        let closed_because = loop {
-            let (wait_until, timed_out) = if recording.is_some() {
-                (
-                    Some(Instant::now() + GONE_AFTER),
-                    "it stopped sending sound",
-                )
-            } else {
-                (close_at(idle_since), "ready time over")
-            };
-            let message = match wait_until {
-                Some(time) => {
-                    match inbox.recv_timeout(time.saturating_duration_since(Instant::now())) {
-                        Ok(message) => message,
-                        Err(RecvTimeoutError::Timeout) => break timed_out.to_string(),
-                        Err(RecvTimeoutError::Disconnected) => break "app closing".to_string(),
-                    }
-                }
-                None => match inbox.recv() {
-                    Ok(message) => message,
-                    Err(_) => break "app closing".to_string(),
-                },
-            };
-            match message {
-                Message::Samples(samples) => {
-                    if let Some(recording) = recording.as_mut() {
-                        recording.push(&samples);
-                    }
-                }
-                Message::Start {
-                    capture_id,
-                    on_audio,
-                    started,
-                } => {
-                    if let Some(earlier) = recording.take() {
-                        earlier.end(false, device);
-                    }
-                    // The caller gave up waiting, and with it this capture.
-                    if started.send(()).is_err() {
-                        idle_since = Instant::now();
-                        continue;
-                    }
-                    recording = Some(Recording {
-                        capture_id,
-                        on_audio,
-                        resampler: Resampler::new(sample_rate),
-                        gain: MicrophoneGain::new(ROOM_NOISE.lock().unwrap().get(device).copied()),
-                        chunker: Pcm16Chunker::default(),
-                        resampled: Vec::new(),
-                        gained: Vec::new(),
-                    });
-                }
-                Message::Stop {
-                    capture_id,
-                    keep_tail,
-                    done,
-                } => {
-                    if recording
-                        .as_ref()
-                        .is_some_and(|r| r.capture_id == capture_id)
-                    {
-                        recording
-                            .take()
-                            .expect("the recording")
-                            .end(keep_tail, device);
-                        idle_since = Instant::now();
-                    }
-                    let _ = done.send(());
-                }
-                // The loop works out the new closing time.
-                Message::ReadyChanged => {}
-                Message::Close => {
-                    if let Some(replaced) = recording.take() {
-                        replaced.end(false, device);
-                    }
-                    break "another microphone opened".to_string();
-                }
-                Message::Failed(error) => break format!("stream error={error}"),
-            }
-        };
-        drop(stream);
-        if let Some(recording) = recording {
-            recording.end(true, device);
-        }
-        log_line!("microphone", "closed {device}: {closed_because}");
     }
 
     /// What cpal does not tell: how each microphone connects, and whether

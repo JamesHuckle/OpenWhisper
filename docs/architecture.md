@@ -56,7 +56,8 @@ WhisperFlow is split into two runtime layers, in one process:
      `scripts/check-desktop-rust.sh all|core|linux|windows|macos` runs those
      tests or type-checks the app crate for one system (`all`: each in turn) from Linux (there
      `macos` skips the cpal microphone in `native_microphone.rs`, which needs
-     Apple's audio headers, so a Mac).
+     Apple's audio headers, so a Mac; its thread, which records and closes
+     it, is `core/src/microphone_thread.rs`, tested on any system).
      The Windows-only `text_inserter.rs` and `overlay_positioner.rs` make the
      Win32 calls, all through the `windows` crate's types and functions.
    - transcription: the app calls OpenAI itself, as the Android app does;

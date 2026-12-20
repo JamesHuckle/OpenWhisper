@@ -18,6 +18,8 @@ pub mod overlay_geometry;
 pub mod pcm_resampler;
 // Raises the macOS native microphone's raw sound to a steady speech level.
 pub mod microphone_gain;
+// The macOS native microphone's thread: sends each recording's sound and closes the microphone.
+pub mod microphone_thread;
 pub mod paste_target;
 pub mod realtime;
 pub mod recording_store;
