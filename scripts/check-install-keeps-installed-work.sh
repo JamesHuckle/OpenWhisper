@@ -46,7 +46,9 @@ cd "$repo"
 app_log="${OPENWHISPER_LOG:-$HOME/Library/Logs/com.openwhisper.app/openwhisper.log}"
 app_process="${OPENWHISPER_PROCESS:-openwhisper_desktop}"
 james_is_dictating() {
-  pgrep -x "$app_process" >/dev/null || return 1
+  # -a: macOS pgrep skips its own ancestors unless told (Linux reads -a as "full command line", harmless here), so the
+  # proof that names this check's own bash passed or failed by whatever else ran on the Mac (20 Dec 2026).
+  pgrep -a -x "$app_process" >/dev/null || return 1
   local newest
   newest="$(grep -h 'setState' "$app_log" 2>/dev/null | tail -1)"
   [ -n "$newest" ] && [[ "$newest" != *"-> idle"* ]]
