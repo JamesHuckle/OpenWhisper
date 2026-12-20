@@ -1096,13 +1096,14 @@ describe("dictation controller", () => {
   });
 
   it("is ready for the next recording at once when the transcript was only copied", async () => {
-    const { app, dictation, failures } = setup();
+    const { app, dictation, failures, toasts } = setup();
     app.answers.insert_final_text = { outcome: "copied", reason: "window_changed" };
     await startRecording(dictation);
     await dictation.toggleRecording();
 
     await dictation.receiveSessionEvent(sessionEvent({ type: "final", text: "Hello world", saved: true }));
 
+    expect(toasts).toEqual(["You switched windows, so the transcript was copied"]);
     expect(failures).toEqual([]);
     expect(dictation.state).toBe("idle");
     await startRecording(dictation);
