@@ -128,13 +128,22 @@ impl Recording {
     }
 }
 
-/// When an open microphone with nothing to record closes, by the setting.
-fn close_at(idle_since: Instant) -> Option<Instant> {
-    match *READY.lock().unwrap() {
+/// Until when the thread waits for a message, and why the microphone closes
+/// if none comes by then: a recording's microphone has gone, or an open one
+/// with nothing to record has stayed as long as the setting says.
+fn wait_until(recording_running: bool, idle_since: Instant) -> (Option<Instant>, &'static str) {
+    if recording_running {
+        return (
+            Some(Instant::now() + GONE_AFTER),
+            "it stopped sending sound",
+        );
+    }
+    let close_at = match *READY.lock().unwrap() {
         MicrophoneReady::Off => Some(idle_since),
         MicrophoneReady::TwoMinutes => Some(idle_since + READY_FOR),
         MicrophoneReady::Always => None,
-    }
+    };
+    (close_at, "ready time over")
 }
 
 /// Sends each recording's audio while the microphone is open, and drops the
@@ -149,26 +158,15 @@ pub fn send_audio<Stream>(
     let mut recording: Option<Recording> = None;
     let mut idle_since = Instant::now();
     let closed_because = loop {
-        let (wait_until, timed_out) = if recording.is_some() {
-            (
-                Some(Instant::now() + GONE_AFTER),
-                "it stopped sending sound",
-            )
-        } else {
-            (close_at(idle_since), "ready time over")
+        let (deadline, timed_out) = wait_until(recording.is_some(), idle_since);
+        let received = match deadline {
+            Some(time) => inbox.recv_timeout(time.saturating_duration_since(Instant::now())),
+            None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
-        let message = match wait_until {
-            Some(time) => {
-                match inbox.recv_timeout(time.saturating_duration_since(Instant::now())) {
-                    Ok(message) => message,
-                    Err(RecvTimeoutError::Timeout) => break timed_out.to_string(),
-                    Err(RecvTimeoutError::Disconnected) => break "app closing".to_string(),
-                }
-            }
-            None => match inbox.recv() {
-                Ok(message) => message,
-                Err(_) => break "app closing".to_string(),
-            },
+        let message = match received {
+            Ok(message) => message,
+            Err(RecvTimeoutError::Timeout) => break timed_out.to_string(),
+            Err(RecvTimeoutError::Disconnected) => break "app closing".to_string(),
         };
         match message {
             Message::Samples(samples) => {
@@ -204,14 +202,8 @@ pub fn send_audio<Stream>(
                 keep_tail,
                 done,
             } => {
-                if recording
-                    .as_ref()
-                    .is_some_and(|r| r.capture_id == capture_id)
-                {
-                    recording
-                        .take()
-                        .expect("the recording")
-                        .end(keep_tail, device);
+                if let Some(stopped) = recording.take_if(|r| r.capture_id == capture_id) {
+                    stopped.end(keep_tail, device);
                     idle_since = Instant::now();
                 }
                 let _ = done.send(());
