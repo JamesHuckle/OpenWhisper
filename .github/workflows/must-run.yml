@@ -7,7 +7,9 @@ permissions:
   contents: read
 jobs:
   prove:
-    runs-on: ubuntu-24.04
+    # Private repositories run on master's own runner: GitHub's machines refuse private jobs while billing is blocked
+    # (since 21 Nov 2026). A public repository never runs on master.
+    runs-on: ${{ github.event.repository.private && 'self-hosted' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
