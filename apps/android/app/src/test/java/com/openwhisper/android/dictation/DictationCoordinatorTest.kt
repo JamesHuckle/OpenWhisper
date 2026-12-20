@@ -68,17 +68,20 @@ class DictationCoordinatorTest {
     }
 
     @Test
-    fun aTranscriptThatIsNotInsertedIsCopiedAndTheNextPressRecordsAgain() {
+    fun aTranscriptThatIsNotInsertedIsCopiedTheUserIsToldWhyAndTheNextPressRecordsAgain() {
+        val reasons = mutableSetOf<String>()
         for (result in EditorCommitResult.entries - EditorCommitResult.Committed) {
             val backend = FakeDictationBackend()
             val editor = FakeEditorSessionPort(commitResult = result)
             val states = mutableListOf<DictationState>()
             val copiedTranscripts = mutableListOf<String>()
+            val notices = mutableListOf<String>()
             val coordinator = DictationCoordinator(
                 { backend },
                 editor,
                 states::add,
                 copiedTranscripts::add,
+                notices::add,
             )
 
             coordinator.onMicPressed()
@@ -99,6 +102,29 @@ class DictationCoordinatorTest {
                 states,
             )
             assertEquals(2, backend.startCount)
+            reasons += notices.single()
+        }
+        // Each refusal has its own reason.
+        assertEquals(3, reasons.size)
+    }
+
+    @Test
+    fun aTranscriptThatIsNeitherInsertedNorCopiedIsAnError() {
+        for (result in EditorCommitResult.entries) {
+            val backend = FakeDictationBackend()
+            val editor = FakeEditorSessionPort(commitResult = result)
+            val coordinator = DictationCoordinator({ backend }, editor, {}, { false })
+
+            coordinator.onMicPressed()
+            coordinator.onMicPressed()
+            backend.listener?.onFinal("lost words")
+
+            val expected = if (result == EditorCommitResult.Committed) {
+                DictationState.Idle
+            } else {
+                DictationState.Failed("The transcript could not be inserted or copied")
+            }
+            assertEquals("$result", expected, coordinator.currentState)
         }
     }
 
@@ -143,7 +169,7 @@ class DictationCoordinatorTest {
         val editor = FakeEditorSessionPort()
         val states = mutableListOf<DictationState>()
         lateinit var coordinator: DictationCoordinator
-        coordinator = DictationCoordinator({ backend }, editor, states::add, { coordinator.cancel() })
+        coordinator = DictationCoordinator({ backend }, editor, states::add, { coordinator.cancel(); true })
 
         coordinator.onMicPressed()
         coordinator.onMicPressed()

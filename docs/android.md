@@ -37,8 +37,10 @@ method editor. If a rich-text app provides a real keyboard `InputConnection`
 but no editable accessibility node, OpenWhisper uses that same connection to
 detect the editor and commit only the dictated text at its current selection.
 Password input types remain suppressed, and focus or surrounding-text changes
-during dictation still cancel insertion. That is not an error: the transcript is
-on the clipboard, and the microphone is ready for the next dictation at once.
+during dictation still cancel insertion. That is not an error: a short notice
+says why, the transcript is on the clipboard, and the microphone is ready for the
+next dictation at once. Only a transcript that could not be copied either is an
+error.
 
 ## Architecture and safety boundaries
 

@@ -1,5 +1,6 @@
 package com.openwhisper.android.dictation
 
+import com.openwhisper.android.editor.EditorCommitResult
 import com.openwhisper.android.editor.EditorSession
 import com.openwhisper.android.editor.EditorSessionPort
 
@@ -19,7 +20,10 @@ class DictationCoordinator(
     private val selectBackend: () -> DictationBackend,
     private val editor: EditorSessionPort,
     private val render: (DictationState) -> Unit,
-    private val onTranscriptReady: (String) -> Unit = {},
+    /** Copies the transcript before it is inserted; false when that failed. */
+    private val onTranscriptReady: (String) -> Boolean = { true },
+    /** Tells the user why a copied transcript was not inserted. */
+    private val onNotInserted: (String) -> Unit = {},
 ) : DictationBackend.Listener {
     private var state: DictationState = DictationState.Idle
     private var session: EditorSession? = null
@@ -49,14 +53,21 @@ class DictationCoordinator(
 
     override fun onFinal(text: String) {
         if (state !is DictationState.Finalizing) return
-        onTranscriptReady(text)
+        val copied = onTranscriptReady(text)
         // The transcript callback may have cancelled the session; then nothing is inserted.
         if (state !is DictationState.Finalizing) return
-        // Text that cannot be inserted (the user moved to another field, say) is no error:
-        // it is already copied, and the microphone is ready for the next dictation.
-        session?.let { editor.commit(it, text) }
+        val notInserted = when (session?.let { editor.commit(it, text) }) {
+            EditorCommitResult.Committed -> null
+            EditorCommitResult.ContentChanged -> "Text changed while recording; transcript was not inserted"
+            EditorCommitResult.Unsupported -> "This field does not support safe text insertion"
+            EditorCommitResult.FocusChanged, null -> "Focused field changed; transcript was not inserted"
+        }
+        if (notInserted != null && !copied) return onError("The transcript could not be inserted or copied")
+        // Text that is copied but not inserted (the user moved to another field, say) is no
+        // error: the user is told why, and the microphone is ready for the next dictation.
         session = null
         transition(DictationState.Idle)
+        notInserted?.let(onNotInserted)
     }
 
     override fun onError(message: String) {
