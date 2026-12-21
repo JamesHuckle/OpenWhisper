@@ -387,6 +387,17 @@ mod tests {
     }
 
     #[test]
+    fn hears_a_sound_straight_after_the_microphones_zeros_at_its_own_level() {
+        // Smoothing starts afresh after a dead block, so a 20 ms sound about 5
+        // times the assumed room is speech from its first block, not faded in.
+        let input = [vec![0.0; 4800], tone(0.0105, 0.02), vec![0.0; 2400]].concat();
+        let output = gained(&input, 512);
+        let part = |samples| rms_db(seconds(samples, 0.2, 0.22));
+        let gain = part(&output) - part(&input);
+        assert!(gain > 15.0, "gain {gain} dB");
+    }
+
+    #[test]
     fn never_clips_loud_speech() {
         for loudness in [0.1, 0.5, 1.0] {
             let output = gained(&speech(loudness, 2.0), 300);
