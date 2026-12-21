@@ -82,13 +82,19 @@ pub struct MicrophoneGain {
     pending: Vec<f32>,
     /// Blocks heard but not yet sent out, oldest first.
     waiting: VecDeque<Block>,
+    /// Blocks the gain stays open for after the last speech.
+    hold: u32,
+    /// Tells this recording's speech from its room noise.
+    noise: RoomNoise,
+}
+
+/// Tells speech from room noise against a running estimate of the room's noise.
+struct RoomNoise {
     /// Smoothed power of the latest blocks.
     smoothed_power: Option<f32>,
     /// Smoothed levels above NOISE_FLOOR_RMS, of up to the last
     /// NOISE_WINDOW_BLOCKS blocks.
     recent_levels: VecDeque<f32>,
-    /// Blocks the gain stays open for after the last speech.
-    hold: u32,
     /// The room noise known before this recording.
     seed_noise: f32,
     /// Blocks heard so far.
@@ -119,21 +125,14 @@ impl MicrophoneGain {
             applied: NOISE_GAIN,
             pending: Vec::with_capacity(BLOCK),
             waiting: VecDeque::new(),
-            smoothed_power: None,
-            recent_levels: VecDeque::with_capacity(NOISE_WINDOW_BLOCKS),
             hold: 0,
-            seed_noise: room_noise.unwrap_or(DEFAULT_ROOM_NOISE),
-            blocks_heard: 0,
-            blocks_live: 0,
-            blocks_measurable: 0,
-            seeded_speech_quietest: f32::MAX,
-            quietest: f32::MAX,
+            noise: RoomNoise::new(room_noise),
         }
     }
 
     /// The room noise this recording measured, once it has heard 1 s.
     pub fn room_noise(&self) -> Option<f32> {
-        (self.blocks_heard >= 100 && self.quietest < f32::MAX).then_some(self.quietest)
+        self.noise.room_noise()
     }
 
     /// The gain speech gets now, in dB.
@@ -164,40 +163,7 @@ impl MicrophoneGain {
     fn hear_block(&mut self, output: &mut Vec<f32>) {
         let samples = std::mem::replace(&mut self.pending, Vec::with_capacity(BLOCK));
         let power = samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32;
-        // Smoothing starts afresh after a dead block, so it does not fade in.
-        let smoothed = match self.smoothed_power {
-            Some(last) if self.blocks_live > 0 => last + LEVEL_SMOOTHING * (power - last),
-            _ => power,
-        };
-        self.smoothed_power = Some(smoothed);
-        let level = smoothed.sqrt();
-        self.blocks_live = if power.sqrt() < NOISE_FLOOR_RMS {
-            0
-        } else {
-            self.blocks_live + 1
-        };
-        let measurable = self.blocks_live > FADE_IN_BLOCKS;
-        self.blocks_heard += 1;
-        self.blocks_measurable += measurable as usize;
-        let seeded =
-            self.recent_levels.len() < SEED_BLOCKS && self.blocks_measurable <= NOISE_WINDOW_BLOCKS;
-        // A room louder than the last one counts from the seed's end with the
-        // quietest level heard meanwhile, not with what is heard at its end,
-        // which may be speech.
-        if !seeded && self.seeded_speech_quietest < f32::MAX {
-            self.measure(self.seeded_speech_quietest);
-            self.seeded_speech_quietest = f32::MAX;
-        }
-        let mut noise = self.recent_levels.iter().copied().fold(f32::MAX, f32::min);
-        if seeded {
-            noise = noise.min(self.seed_noise);
-        }
-        let speech = level > NOISE_FLOOR_RMS && level > noise * SPEECH_OVER_NOISE;
-        if measurable && seeded && speech {
-            self.seeded_speech_quietest = self.seeded_speech_quietest.min(level);
-        } else if measurable {
-            self.measure(level);
-        }
+        let speech = self.noise.hear(power);
         if speech {
             self.hold = HOLD_BLOCKS;
             for earlier in &mut self.waiting {
@@ -217,14 +183,6 @@ impl MicrophoneGain {
             let block = self.waiting.pop_front().expect("a waiting block");
             self.send_block(block, output);
         }
-    }
-
-    fn measure(&mut self, level: f32) {
-        if self.recent_levels.len() == NOISE_WINDOW_BLOCKS {
-            self.recent_levels.pop_front();
-        }
-        self.recent_levels.push_back(level);
-        self.quietest = self.quietest.min(level);
     }
 
     fn send_block(&mut self, block: Block, output: &mut Vec<f32>) {
@@ -257,6 +215,93 @@ impl MicrophoneGain {
             sample * gain
         }));
         self.applied = target;
+    }
+}
+
+impl RoomNoise {
+    fn new(room_noise: Option<f32>) -> Self {
+        Self {
+            smoothed_power: None,
+            recent_levels: VecDeque::with_capacity(NOISE_WINDOW_BLOCKS),
+            seed_noise: room_noise.unwrap_or(DEFAULT_ROOM_NOISE),
+            blocks_heard: 0,
+            blocks_live: 0,
+            blocks_measurable: 0,
+            seeded_speech_quietest: f32::MAX,
+            quietest: f32::MAX,
+        }
+    }
+
+    fn room_noise(&self) -> Option<f32> {
+        (self.blocks_heard >= 100 && self.quietest < f32::MAX).then_some(self.quietest)
+    }
+
+    /// Hears a block of this mean power and says whether it is speech.
+    fn hear(&mut self, power: f32) -> bool {
+        let level = self.smoothed_level(power);
+        let measurable = self.count_block(power);
+        let seeded = self.seeded();
+        let noise = self.noise_estimate(seeded);
+        let speech = level > NOISE_FLOOR_RMS && level > noise * SPEECH_OVER_NOISE;
+        if measurable && seeded && speech {
+            self.seeded_speech_quietest = self.seeded_speech_quietest.min(level);
+        } else if measurable {
+            self.measure(level);
+        }
+        speech
+    }
+
+    /// Runs before `count_block`: it reads `blocks_live` from before this block.
+    fn smoothed_level(&mut self, power: f32) -> f32 {
+        // Smoothing starts afresh after a dead block, so it does not fade in.
+        let smoothed = match self.smoothed_power {
+            Some(last) if self.blocks_live > 0 => last + LEVEL_SMOOTHING * (power - last),
+            _ => power,
+        };
+        self.smoothed_power = Some(smoothed);
+        smoothed.sqrt()
+    }
+
+    /// Counts the block and says whether it could be measured as room noise.
+    fn count_block(&mut self, power: f32) -> bool {
+        self.blocks_live = if power.sqrt() < NOISE_FLOOR_RMS {
+            0
+        } else {
+            self.blocks_live + 1
+        };
+        let measurable = self.blocks_live > FADE_IN_BLOCKS;
+        self.blocks_heard += 1;
+        self.blocks_measurable += measurable as usize;
+        measurable
+    }
+
+    /// Whether the last recording's room noise still caps the estimate.
+    fn seeded(&self) -> bool {
+        self.recent_levels.len() < SEED_BLOCKS && self.blocks_measurable <= NOISE_WINDOW_BLOCKS
+    }
+
+    fn noise_estimate(&mut self, seeded: bool) -> f32 {
+        // A room louder than the last one counts from the seed's end with the
+        // quietest level heard meanwhile, not with what is heard at its end,
+        // which may be speech.
+        if !seeded && self.seeded_speech_quietest < f32::MAX {
+            self.measure(self.seeded_speech_quietest);
+            self.seeded_speech_quietest = f32::MAX;
+        }
+        let noise = self.recent_levels.iter().copied().fold(f32::MAX, f32::min);
+        if seeded {
+            noise.min(self.seed_noise)
+        } else {
+            noise
+        }
+    }
+
+    fn measure(&mut self, level: f32) {
+        if self.recent_levels.len() == NOISE_WINDOW_BLOCKS {
+            self.recent_levels.pop_front();
+        }
+        self.recent_levels.push_back(level);
+        self.quietest = self.quietest.min(level);
     }
 }
 
