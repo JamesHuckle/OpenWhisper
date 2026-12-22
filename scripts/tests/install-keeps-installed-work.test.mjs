@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -55,7 +55,7 @@ function setUp(t) {
       encoding: "utf8",
       env: { ...env, OPENWHISPER_PROCESS: "no-such-openwhisper-process" },
     });
-  return { repo, git, feature, stamp, check, checkWithAppStopped, dictating };
+  return { root, repo, app, git, feature, stamp, check, checkWithAppStopped, dictating };
 }
 
 describe("check-install-keeps-installed-work.sh", () => {
@@ -135,5 +135,30 @@ describe("check-install-keeps-installed-work.sh", () => {
     const result = check("--abandon-installed-work");
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stderr, /may be dropped/);
+  });
+
+  it("refuses a mistyped argument instead of taking it for the installed app", (t) => {
+    const { check } = setUp(t);
+    for (const [argument, reason] of [
+      ["abandon-installed-work", /unknown argument: abandon-installed-work/],
+      ["--abandon", /unknown argument: --abandon/],
+      ["--repo", /--repo needs a checkout/],
+    ]) {
+      const result = check(argument);
+      assert.equal(result.status, 2, argument);
+      assert.match(result.stderr, reason);
+    }
+  });
+
+  it("checks the --repo checkout against an app path relative to the caller's folder", (t) => {
+    const { root, repo, app, git, feature, stamp } = setUp(t);
+    stamp(feature);
+    const check = () =>
+      spawnSync("bash", [join(repositoryRoot, checkScript), "--repo", "repo", relative(root, app)], { cwd: root, encoding: "utf8" });
+    const refused = check();
+    assert.equal(refused.status, 2, refused.stdout);
+    assert.match(refused.stderr, /has work this checkout lacks/);
+    git("merge", "-q", "--no-edit", "feature");
+    assert.equal(check().status, 0);
   });
 });

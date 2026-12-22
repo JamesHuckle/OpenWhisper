@@ -26,7 +26,7 @@
 # Usage: check-install-keeps-installed-work.sh [<installed app>] [--abandon-installed-work] [--before-replacing] [--repo <checkout>]
 #   <installed app> defaults to /Applications/OpenWhisper.app; --repo to this script's own checkout.
 set -euo pipefail
-installed_app="/Applications/OpenWhisper.app"
+installed_app=""
 repo="$(dirname "$0")/.."
 abandon=""
 before_replacing=""
@@ -34,13 +34,22 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --abandon-installed-work) abandon="$1" ;;
     --before-replacing) before_replacing=1 ;;
-    --repo) repo="$2"; shift ;;
+    --repo)
+      [ "$#" -ge 2 ] || { echo "--repo needs a checkout" >&2; exit 2; }
+      repo="$2"
+      shift
+      ;;
     "") ;;
-    -*) echo "unknown argument: $1" >&2; exit 2 ;;
-    *) installed_app="$1" ;;
+    *)
+      # A second path is a mistyped option from install-mac.sh, never the app.
+      if [ -n "$installed_app" ] || [[ "$1" = -* ]]; then echo "unknown argument: $1" >&2; exit 2; fi
+      installed_app="$1"
+      ;;
   esac
   shift
 done
+installed_app="${installed_app:-/Applications/OpenWhisper.app}"
+[[ "$installed_app" = /* ]] || installed_app="$PWD/$installed_app"
 cd "$repo"
 
 app_log="${OPENWHISPER_LOG:-$HOME/Library/Logs/com.openwhisper.app/openwhisper.log}"
