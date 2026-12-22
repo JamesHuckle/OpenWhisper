@@ -240,6 +240,55 @@ class MainActivityViewsTest {
         }
     }
 
+    private fun transcriptText(activity: MainActivity) =
+        requireNotNull(transcriptPanel(activity, "pin-test.wav")).getChildAt(0) as TextView
+
+    private fun transcriptToggle(activity: MainActivity) =
+        (requireNotNull(transcriptPanel(activity, "pin-test.wav")).getChildAt(1) as LinearLayout).getChildAt(0) as Button
+
+    @Test
+    fun anExpandedTranscriptStaysExpandedUntilItIsShort() {
+        val store = OpenWhisperApplication.recordings(context)
+        store.finish(recording.id, "complete", transcript = "Line\n".repeat(20))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitStorage(scenario)
+            scenario.onActivity { transcriptToggle(it).performClick() }
+            listOf({ refresh(scenario) }, { scenario.recreate() }).forEach { rebuild ->
+                rebuild()
+                awaitStorage(scenario)
+                scenario.onActivity { activity ->
+                    assertEquals(Int.MAX_VALUE, transcriptText(activity).maxLines)
+                    assertEquals(activity.getString(R.string.show_less), transcriptToggle(activity).text.toString())
+                    assertEquals(View.VISIBLE, transcriptToggle(activity).visibility)
+                }
+            }
+
+            store.finish(recording.id, "complete", transcript = "Hello phone")
+            refresh(scenario)
+            awaitStorage(scenario)
+            scenario.onActivity { activity ->
+                assertEquals(3, transcriptText(activity).maxLines)
+                assertEquals(View.GONE, transcriptToggle(activity).visibility)
+            }
+        }
+    }
+
+    @Test
+    fun showMoreFollowsTheTranscriptsWidth() {
+        OpenWhisperApplication.recordings(context).finish(recording.id, "complete", transcript = "Hello phone ".repeat(4))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitStorage(scenario)
+            listOf(60 to View.VISIBLE, 2_000 to View.GONE).forEach { (widthDp, visibility) ->
+                scenario.onActivity { activity ->
+                    val panel = requireNotNull(transcriptPanel(activity, "pin-test.wav"))
+                    panel.layoutParams = panel.layoutParams.apply { width = activity.dp(widthDp) }
+                }
+                awaitStorage(scenario)
+                scenario.onActivity { assertEquals(visibility, transcriptToggle(it).visibility) }
+            }
+        }
+    }
+
     /** Resumes the screen again, which lists the recordings afresh. */
     private fun refresh(scenario: ActivityScenario<MainActivity>) {
         scenario.moveToState(Lifecycle.State.STARTED)
@@ -249,7 +298,9 @@ class MainActivityViewsTest {
     @Test
     fun shortTranscriptHidesShowMoreAndBlankTranscriptHidesPanel() {
         val short = import("short.wav")
-        OpenWhisperApplication.recordings(context).finish(short.id, "complete", transcript = "Hello phone")
+        val store = OpenWhisperApplication.recordings(context)
+        store.finish(short.id, "complete", transcript = "Hello phone")
+        store.finish(recording.id, "complete", transcript = " \n ")
         try {
             onMainScreen { activity ->
                 val panel = requireNotNull(transcriptPanel(activity, "short.wav"))

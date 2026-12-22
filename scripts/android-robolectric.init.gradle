@@ -21,6 +21,8 @@ allprojects {
         android.testOptions.unitTests.all {
             // The API-key cases need the Android Keystore, which Robolectric lacks.
             filter.excludeTestsMatching("*MainActivityViewsTest.*Key*")
+            // Real text layout: the default never wraps a line, so Show more could not be tested.
+            systemProperty("robolectric.graphicsMode", "NATIVE")
             // Robolectric downloads its Android framework jar into user.home/.m2.
             systemProperty("robolectric.dependency.repo.url", mavenCentralMirror)
             systemProperty("user.home", System.getenv("OPENWHISPER_ROBOLECTRIC_HOME"))

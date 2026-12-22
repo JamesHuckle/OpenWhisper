@@ -93,9 +93,15 @@ class MainActivity : Activity() {
         settingsRepository = SettingsRepository(this)
         recordingStore = OpenWhisperApplication.recordings(this)
         transcriptions = OpenWhisperApplication.transcriptions(this)
+        savedInstanceState?.getStringArrayList(EXPANDED_TRANSCRIPTS)?.let(expandedTranscriptIds::addAll)
         setContentView(buildContent())
         transcriptions.addListener(transcriptionListener)
         showDictationRecoveryFrom(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putStringArrayList(EXPANDED_TRANSCRIPTS, ArrayList(expandedTranscriptIds))
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -347,11 +353,16 @@ class MainActivity : Activity() {
             styleTranscriptCard(text, bg, toggle, isExpanded())
         }
         styleTranscriptCard(text, bg, toggle, isExpanded())
-        // Offer Show more only when the 3-line preview actually truncates.
-        text.post {
-            val layout = text.layout ?: return@post
-            val clamped = layout.lineCount > 0 && layout.getEllipsisCount(layout.lineCount - 1) > 0
-            toggle.visibility = if (isExpanded() || clamped) View.VISIBLE else View.GONE
+        // Offer the toggle only while the text is longer than its 3-line
+        // preview, which its width decides; text that fits is never expanded.
+        text.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            text.post {
+                val layout = text.layout ?: return@post
+                val fits = layout.lineCount <= COLLAPSED_TRANSCRIPT_LINES &&
+                    layout.getEllipsisCount(layout.lineCount - 1) == 0
+                toggle.visibility = if (fits) View.GONE else View.VISIBLE
+                if (fits && expandedTranscriptIds.remove(recording.id)) styleTranscriptCard(text, bg, toggle, false)
+            }
         }
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -377,7 +388,6 @@ class MainActivity : Activity() {
         bg.setColor(if (expanded) EXPANDED_CARD_BG else CARD_BG)
         bg.setStroke(dp(1), if (expanded) EXPANDED_CARD_BORDER else CARD_BORDER)
         toggle.text = getString(if (expanded) R.string.show_less else R.string.show_more)
-        if (expanded) toggle.visibility = View.VISIBLE
     }
 
     private fun compactButton(
@@ -710,6 +720,7 @@ class MainActivity : Activity() {
         private val EXPANDED_CARD_BG = Color.rgb(240, 250, 245)
         private val EXPANDED_CARD_BORDER = Color.rgb(120, 200, 165)
         private const val COLLAPSED_TRANSCRIPT_LINES = 3
+        private const val EXPANDED_TRANSCRIPTS = "expanded_transcripts"
         private const val REQUEST_AUDIO = 100
         const val REQUEST_IMPORT_AUDIO = 101
     }
