@@ -493,9 +493,10 @@ class MainActivity : Activity() {
             DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_NO_YEAR,
     )
 
-    private fun formatBytes(bytes: Long): String =
-        if (bytes < 1024 * 1024) "${Math.round(bytes / 1024.0).coerceAtLeast(1)} KB"
-        else String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+    private fun formatBytes(bytes: Long): String {
+        val kilobytes = Math.round(bytes / 1024.0).coerceAtLeast(1)
+        return if (kilobytes < 1024) "$kilobytes KB" else String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+    }
 
     private fun statusRow(text: String, paddingTopDp: Int = 0) =
         label(text, HEADING_TEXT, 17f, paddingTopDp, paddingBottomDp = 8)

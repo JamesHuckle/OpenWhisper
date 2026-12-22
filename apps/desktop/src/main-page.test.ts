@@ -276,6 +276,12 @@ describe("recent recording cards", () => {
     );
   });
 
+  it("shows a recording just under 1 MB as 1.0 MB, not 1024 KB", async () => {
+    await openMenuWith([{ ...recordings[0], bytes: 1024 * 1024 - 1 }]);
+
+    expect(cards().querySelector(".recording-row-meta")!.textContent).toContain("| 1.0 MB |");
+  });
+
   it("shows the empty message when there are no recordings", async () => {
     await openMenuWith([]);
 

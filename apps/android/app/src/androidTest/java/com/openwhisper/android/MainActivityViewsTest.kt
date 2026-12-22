@@ -60,8 +60,8 @@ class MainActivityViewsTest {
     @After
     fun deleteRecording() = delete(recording)
 
-    private fun import(name: String): StoredRecording = OpenWhisperApplication.recordings(context)
-        .import(name, "audio/wav", "wav", ByteArray(10).inputStream())
+    private fun import(name: String, bytes: Int = 10): StoredRecording = OpenWhisperApplication.recordings(context)
+        .import(name, "audio/wav", "wav", ByteArray(bytes).inputStream())
 
     private fun delete(saved: StoredRecording) {
         OpenWhisperApplication.recordings(context).file(saved).parentFile?.deleteRecursively()
@@ -180,8 +180,7 @@ class MainActivityViewsTest {
     fun aSavedRecordingRowOpensAndTranscribesIt() = onMainScreen { activity ->
         val row = requireNotNull(recordingRow(activity, "pin-test.wav"))
         val openButton = row.getChildAt(0) as Button
-        val time = activity.formatRecordingTime(recording.createdAtMs)
-        assertEquals(context.getString(R.string.saved_recording_format, "pin-test.wav", time, "1 KB", "saved"), openButton.text.toString())
+        assertEquals(rowText(activity, recording, "1 KB"), openButton.text.toString())
         assertFalse(openButton.isAllCaps)
         assertEquals(Gravity.START or Gravity.CENTER_VERTICAL, openButton.gravity)
         assertEquals(context.getString(R.string.open_raw_recording, "pin-test.wav"), openButton.contentDescription)
@@ -189,6 +188,25 @@ class MainActivityViewsTest {
         assertButton(transcribeButton, R.string.quick_transcribe)
         assertEquals(context.getString(R.string.retranscribe_recording, "pin-test.wav"), transcribeButton.contentDescription)
         assertTrue(transcribeButton.isEnabled)
+    }
+
+    private fun rowText(activity: MainActivity, saved: StoredRecording, size: String) = context.getString(
+        R.string.saved_recording_format, saved.name, activity.formatRecordingTime(saved.createdAtMs), size, "saved",
+    )
+
+    @Test
+    fun recordingSizesRoundToTheNearestUnit() {
+        val sizes = mapOf(import("small.wav", 1_536) to "2 KB", import("large.wav", 1_048_100) to "1.0 MB")
+        try {
+            onMainScreen { activity ->
+                sizes.forEach { (saved, size) ->
+                    val row = requireNotNull(recordingRow(activity, saved.name))
+                    assertEquals(rowText(activity, saved, size), (row.getChildAt(0) as Button).text.toString())
+                }
+            }
+        } finally {
+            sizes.keys.forEach(::delete)
+        }
     }
 
     @Test
