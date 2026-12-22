@@ -214,6 +214,24 @@ class RecordingStoreTest {
     }
 
     @Test
+    fun startingOrFailingARetryKeepsTheSavedTranscript() {
+        withStore { store ->
+            val stored = store.import(
+                name = "saved.wav",
+                mimeType = "audio/wav",
+                extension = "wav",
+                input = ByteArrayInputStream(byteArrayOf(1, 2, 3, 4)),
+            )
+            store.finish(stored.id, "complete", transcript = "Original transcript")
+
+            assertEquals("Original transcript", store.startTranscription(stored.id)?.transcript)
+            assertEquals("Original transcript", store.finish(stored.id, "failed", error = "Network")?.transcript)
+            assertEquals("Original transcript", store.finish(stored.id, "cancelled")?.transcript)
+            assertEquals("Original transcript", store.get(stored.id)?.transcript)
+        }
+    }
+
+    @Test
     fun savedPartsAreKeptForARetryAndRemovedOnceComplete() {
         withStore { store ->
             val stored = store.import(

@@ -232,20 +232,10 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun copyTranscriptToClipboard(transcript: String): Boolean {
-        val copied = runCatching { copyTranscript(transcript) }
+    private fun copyTranscriptToClipboard(transcript: String): Boolean =
+        runCatching { copyTranscript(transcript) }
             .onFailure { error -> Log.e("OpenWhisperService", "Unable to copy completed transcript", error) }
             .isSuccess
-        // Android 13 and newer confirm every copy themselves.
-        if (copied && Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
-            Toast.makeText(
-                this,
-                com.openwhisper.android.R.string.transcript_copied,
-                Toast.LENGTH_SHORT,
-            ).show()
-        }
-        return copied
-    }
 
     private fun openDictationRecovery(message: String) {
         startActivity(

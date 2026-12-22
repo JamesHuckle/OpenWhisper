@@ -7,12 +7,15 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.provider.OpenableColumns
 import android.text.InputType
+import android.text.TextUtils
+import android.text.format.DateUtils
 import android.view.Gravity
 import android.view.View
 import android.view.accessibility.AccessibilityManager
@@ -51,6 +54,7 @@ class MainActivity : Activity() {
     private lateinit var transcriptions: TranscriptionManager
     private lateinit var recordingsContainer: LinearLayout
     private lateinit var importStatus: TextView
+    private val expandedTranscriptIds = mutableSetOf<String>()
     private val updateClient = AndroidUpdateClient()
     private val updateExecutor = namedExecutor("openwhisper-updater")
     private val audioExecutor = namedExecutor("openwhisper-audio-import")
@@ -290,33 +294,116 @@ class MainActivity : Activity() {
             return
         }
         recordings.take(10).forEach { recording ->
-            val openButton = button(
-                getString(
-                    R.string.saved_recording_format,
-                    recording.name,
-                    recording.status,
-                    formatBytes(recording.bytes),
-                ),
-            ) { openRawRecording(recording) }.apply {
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                contentDescription = getString(R.string.open_raw_recording, recording.name)
+            recordingsContainer.addView(recordingRow(recording, runningIds))
+            val transcript = recording.transcript.trim()
+            if (transcript.isNotEmpty()) {
+                val params = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(2); bottomMargin = dp(10) }
+                recordingsContainer.addView(transcriptPanel(recording, transcript), params)
             }
-            val transcribeButton = button(getString(R.string.quick_transcribe)) {
-                retranscribeRecording(recording)
-            }.apply {
-                contentDescription = getString(R.string.retranscribe_recording, recording.name)
-                isEnabled = recording.id !in runningIds
-            }
-            recordingsContainer.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(
-                    openButton,
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
-                )
-                addView(transcribeButton)
-            })
         }
+    }
+
+    private fun recordingRow(recording: StoredRecording, runningIds: Set<String>): LinearLayout {
+        val openButton = button(
+            getString(
+                R.string.saved_recording_format,
+                recording.name,
+                formatRecordingTime(recording.createdAtMs),
+                formatBytes(recording.bytes),
+                recording.status,
+            ),
+        ) { openRawRecording(recording) }.apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            contentDescription = getString(R.string.open_raw_recording, recording.name)
+        }
+        val transcribeButton = button(getString(R.string.quick_transcribe)) {
+            retranscribeRecording(recording)
+        }.apply {
+            contentDescription = getString(R.string.retranscribe_recording, recording.name)
+            isEnabled = recording.id !in runningIds
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(openButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(transcribeButton)
+        }
+    }
+
+    /** Saved transcript card under a recording row, matching the desktop preview. */
+    private fun transcriptPanel(recording: StoredRecording, transcript: String): View {
+        val bg = GradientDrawable().apply { cornerRadius = dp(8).toFloat() }
+        val text = label(transcript, TRANSCRIPT_TEXT, sizeSp = 13f).apply { setLineSpacing(0f, 1.25f) }
+        val toggle = compactButton(getString(R.string.show_more), Color.TRANSPARENT, SECONDARY_TEXT) {}
+        val copy = compactButton(getString(R.string.copy_transcript)) { copyTranscript(transcript) }.apply {
+            contentDescription = getString(R.string.copy_transcript_for, recording.name)
+        }
+        fun isExpanded() = recording.id in expandedTranscriptIds
+        toggle.setOnClickListener {
+            if (!expandedTranscriptIds.add(recording.id)) expandedTranscriptIds.remove(recording.id)
+            styleTranscriptCard(text, bg, toggle, isExpanded())
+        }
+        styleTranscriptCard(text, bg, toggle, isExpanded())
+        // Offer Show more only when the 3-line preview actually truncates.
+        text.post {
+            val layout = text.layout ?: return@post
+            val clamped = layout.lineCount > 0 && layout.getEllipsisCount(layout.lineCount - 1) > 0
+            toggle.visibility = if (isExpanded() || clamped) View.VISIBLE else View.GONE
+        }
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, 0)
+            addView(toggle)
+            addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 0, 1f))
+            addView(copy)
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = bg
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            addView(text)
+            addView(actions)
+        }
+    }
+
+    private fun styleTranscriptCard(text: TextView, bg: GradientDrawable, toggle: Button, expanded: Boolean) {
+        text.maxLines = if (expanded) Int.MAX_VALUE else COLLAPSED_TRANSCRIPT_LINES
+        text.ellipsize = if (expanded) null else TextUtils.TruncateAt.END
+        text.setTextColor(if (expanded) TITLE_TEXT else TRANSCRIPT_TEXT)
+        bg.setColor(if (expanded) EXPANDED_CARD_BG else CARD_BG)
+        bg.setStroke(dp(1), if (expanded) EXPANDED_CARD_BORDER else CARD_BORDER)
+        toggle.text = getString(if (expanded) R.string.show_less else R.string.show_more)
+        if (expanded) toggle.visibility = View.VISIBLE
+    }
+
+    private fun compactButton(
+        text: CharSequence,
+        bgColor: Int? = null,
+        textColor: Int? = null,
+        onClick: () -> Unit,
+    ) = button(text, onClick).apply {
+        textSize = 12f
+        minHeight = 0
+        minimumHeight = 0
+        minWidth = 0
+        minimumWidth = 0
+        setPadding(dp(if (bgColor == null) 12 else 0), dp(6), dp(if (bgColor == null) 12 else 8), dp(6))
+        stateListAnimator = null
+        elevation = 0f
+        if (bgColor != null) {
+            setBackgroundColor(bgColor)
+        } else {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(6).toFloat()
+                setColor(COPY_BUTTON_BG)
+                setStroke(dp(1), CARD_BORDER)
+            }
+        }
+        textColor?.let(::setTextColor)
     }
 
     private fun retranscribeRecording(recording: StoredRecording) {
@@ -399,8 +486,15 @@ class MainActivity : Activity() {
         else -> "audio/webm"
     }
 
+    private fun formatRecordingTime(createdAtMs: Long): String = DateUtils.formatDateTime(
+        this,
+        createdAtMs,
+        DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or
+            DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_NO_YEAR,
+    )
+
     private fun formatBytes(bytes: Long): String =
-        if (bytes < 1024 * 1024) "${(bytes / 1024).coerceAtLeast(1)} KB"
+        if (bytes < 1024 * 1024) "${Math.round(bytes / 1024.0).coerceAtLeast(1)} KB"
         else String.format("%.1f MB", bytes / (1024.0 * 1024.0))
 
     private fun statusRow(text: String, paddingTopDp: Int = 0) =
@@ -608,6 +702,13 @@ class MainActivity : Activity() {
         private val TITLE_TEXT = Color.rgb(24, 24, 32)
         private val HEADING_TEXT = Color.rgb(35, 35, 45)
         private val SECONDARY_TEXT = Color.rgb(82, 82, 96)
+        private val TRANSCRIPT_TEXT = Color.rgb(52, 52, 66)
+        private val CARD_BG = Color.rgb(255, 255, 255)
+        private val CARD_BORDER = Color.rgb(218, 220, 228)
+        private val COPY_BUTTON_BG = Color.rgb(242, 244, 247)
+        private val EXPANDED_CARD_BG = Color.rgb(240, 250, 245)
+        private val EXPANDED_CARD_BORDER = Color.rgb(120, 200, 165)
+        private const val COLLAPSED_TRANSCRIPT_LINES = 3
         private const val REQUEST_AUDIO = 100
         const val REQUEST_IMPORT_AUDIO = 101
     }

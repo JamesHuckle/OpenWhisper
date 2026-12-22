@@ -18,13 +18,16 @@
     <string name="transcribe_audio_file">Transcribe an audio file</string>
     <string name="saving_audio">Saving a local copy before transcription…</string>
     <string name="no_saved_recordings">No saved recordings yet. OpenWhisper keeps the latest 10.</string>
-    <string name="saved_recording_format">%1$s\n%2$s | %3$s | tap to view raw audio</string>
+    <string name="saved_recording_format">%1$s\n%2$s | %3$s | %4$s | tap to view raw audio</string>
     <string name="open_raw_recording">Open raw recording: %1$s</string>
     <string name="quick_transcribe">Transcribe</string>
     <string name="retranscribe_recording">Transcribe %1$s again</string>
     <string name="transcribing_recording">Transcribing %1$s…</string>
     <string name="transcription_complete">Transcription complete</string>
     <string name="copy_transcript">Copy transcript</string>
+    <string name="copy_transcript_for">Copy transcript for %1$s</string>
+    <string name="show_more">Show more</string>
+    <string name="show_less">Show less</string>
     <string name="view_raw_audio">View raw audio</string>
     <string name="transcription_failed">Transcription failed</string>
     <string name="transcription_failed_saved">%1$s\n\nThe original audio was saved locally. Use “View raw audio” to open it.</string>

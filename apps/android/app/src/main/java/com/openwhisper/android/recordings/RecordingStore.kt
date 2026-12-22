@@ -205,7 +205,7 @@ class RecordingStore private constructor(
     fun finish(
         id: String,
         status: String,
-        transcript: String = "",
+        transcript: String? = null,
         error: String = "",
         microphoneRecovery: String? = null,
     ): StoredRecording? = synchronized(lock) {
@@ -216,14 +216,14 @@ class RecordingStore private constructor(
     private fun saveStatus(
         current: StoredRecording,
         status: String,
-        transcript: String = "",
+        transcript: String? = null,
         error: String = "",
         microphoneRecovery: String? = null,
     ): StoredRecording {
         val finished = current.copy(
             status = status,
             bytes = file(current).length(),
-            transcript = transcript,
+            transcript = transcript ?: current.transcript,
             error = error,
             microphoneRecovery = microphoneRecovery ?: current.microphoneRecovery,
         )

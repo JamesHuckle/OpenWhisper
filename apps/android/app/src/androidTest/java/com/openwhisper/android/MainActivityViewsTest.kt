@@ -2,8 +2,10 @@ package com.openwhisper.android
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.text.format.DateUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -76,8 +78,23 @@ class MainActivityViewsTest {
     private fun recordingRow(activity: MainActivity, name: String): LinearLayout? {
         val rows = contentViews(activity)[15] as LinearLayout
         return (0 until rows.childCount).map(rows::getChildAt).filterIsInstance<LinearLayout>()
-            .singleOrNull { (it.getChildAt(0) as Button).text.startsWith("$name\n") }
+            .singleOrNull { (it.getChildAt(0) as? Button)?.text?.startsWith("$name\n") == true }
     }
+
+    /** The transcript panel directly below [name]'s row, or null when it has none. */
+    private fun transcriptPanel(activity: MainActivity, name: String): LinearLayout? {
+        val rows = contentViews(activity)[15] as LinearLayout
+        val row = recordingRow(activity, name) ?: return null
+        val next = rows.getChildAt(rows.indexOfChild(row) + 1) as? LinearLayout ?: return null
+        return next.takeIf { it.getChildAt(0) !is Button }
+    }
+
+    private fun formatRecordingTime(createdAtMs: Long): String = DateUtils.formatDateTime(
+        context,
+        createdAtMs,
+        DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or
+            DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_NO_YEAR,
+    )
 
     /** Waits until the screen has shown everything it asked its storage thread for. */
     private fun awaitStorage(scenario: ActivityScenario<MainActivity>) {
@@ -157,10 +174,7 @@ class MainActivityViewsTest {
 
                 val row = requireNotNull(recordingRow(activity, "pin-test.wav"))
                 val openButton = row.getChildAt(0) as Button
-                assertEquals(
-                    activity.getString(R.string.saved_recording_format, "pin-test.wav", "saved", "1 KB"),
-                    openButton.text.toString(),
-                )
+                assertEquals(activity.getString(R.string.saved_recording_format, "pin-test.wav", formatRecordingTime(recording.createdAtMs), "1 KB", "saved"), openButton.text.toString())
                 assertFalse(openButton.isAllCaps)
                 assertEquals(Gravity.START or Gravity.CENTER_VERTICAL, openButton.gravity)
                 assertEquals(activity.getString(R.string.open_raw_recording, "pin-test.wav"), openButton.contentDescription)
@@ -172,6 +186,61 @@ class MainActivityViewsTest {
                 )
                 assertTrue(transcribeButton.isEnabled)
             }
+        }
+    }
+
+    @Test
+    fun completedRecordingShowsTranscriptWithCopyAndShowMoreToggle() {
+        val longText = (1..20).joinToString("\n") { "Line $it of the saved transcript from OpenWhisper." }
+        OpenWhisperApplication.recordings(context).finish(recording.id, "complete", transcript = longText)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitStorage(scenario)
+            scenario.onActivity { activity ->
+                val panel = requireNotNull(transcriptPanel(activity, "pin-test.wav"))
+                val text = panel.getChildAt(0) as TextView
+                val actions = panel.getChildAt(1) as LinearLayout
+                val toggle = actions.getChildAt(0) as Button
+                val copy = actions.getChildAt(2) as Button
+
+                assertEquals(longText, text.text.toString())
+                assertEquals(3, text.maxLines)
+                assertEquals(View.VISIBLE, toggle.visibility)
+                assertEquals(activity.getString(R.string.show_more), toggle.text.toString())
+                assertEquals(activity.getString(R.string.copy_transcript), copy.text.toString())
+                assertEquals(activity.getString(R.string.copy_transcript_for, "pin-test.wav"), copy.contentDescription)
+
+                copy.performClick()
+                val clip = activity.getSystemService(ClipboardManager::class.java).primaryClip
+                assertEquals(longText, clip?.getItemAt(0)?.text?.toString())
+
+                toggle.performClick()
+                assertEquals(Int.MAX_VALUE, text.maxLines)
+                assertEquals(activity.getString(R.string.show_less), toggle.text.toString())
+                toggle.performClick()
+                assertEquals(3, text.maxLines)
+                assertEquals(activity.getString(R.string.show_more), toggle.text.toString())
+            }
+        }
+    }
+
+    @Test
+    fun shortTranscriptHidesShowMoreAndBlankTranscriptHidesPanel() {
+        val short = import("short.wav")
+        OpenWhisperApplication.recordings(context).finish(short.id, "complete", transcript = "Hello phone")
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                awaitStorage(scenario)
+                scenario.onActivity { activity ->
+                    val panel = requireNotNull(transcriptPanel(activity, "short.wav"))
+                    val actions = panel.getChildAt(1) as LinearLayout
+                    assertEquals("Hello phone", (panel.getChildAt(0) as TextView).text.toString())
+                    assertEquals(View.GONE, actions.getChildAt(0).visibility)
+                    assertEquals(View.VISIBLE, actions.getChildAt(2).visibility)
+                    assertNull(transcriptPanel(activity, "pin-test.wav"))
+                }
+            }
+        } finally {
+            delete(short)
         }
     }
 
