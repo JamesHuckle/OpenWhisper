@@ -486,7 +486,7 @@ class MainActivity : Activity() {
         else -> "audio/webm"
     }
 
-    private fun formatRecordingTime(createdAtMs: Long): String = DateUtils.formatDateTime(
+    internal fun formatRecordingTime(createdAtMs: Long): String = DateUtils.formatDateTime(
         this,
         createdAtMs,
         DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or

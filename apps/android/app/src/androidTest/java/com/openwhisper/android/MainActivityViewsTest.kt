@@ -5,7 +5,6 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.text.format.DateUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -89,13 +88,6 @@ class MainActivityViewsTest {
         return next.takeIf { it.getChildAt(0) !is Button }
     }
 
-    private fun formatRecordingTime(createdAtMs: Long): String = DateUtils.formatDateTime(
-        context,
-        createdAtMs,
-        DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or
-            DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_NO_YEAR,
-    )
-
     /** Waits until the screen has shown everything it asked its storage thread for. */
     private fun awaitStorage(scenario: ActivityScenario<MainActivity>) {
         lateinit var activity: MainActivity
@@ -104,123 +96,136 @@ class MainActivityViewsTest {
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
     }
 
-    @Test
-    fun mainScreenKeepsItsLabelsButtonsAndRecordingRows() {
+    /** Runs [check] on a newly opened screen that has shown what it saved. */
+    private fun onMainScreen(check: (MainActivity) -> Unit) {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitStorage(scenario)
-            scenario.onActivity { activity ->
-                val views = contentViews(activity)
-                val defaultSize = TextView(activity).textSize
-                fun sp(value: Float) =
-                    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, activity.resources.displayMetrics)
-                val title = Color.rgb(24, 24, 32)
-                val heading = Color.rgb(35, 35, 45)
-                val secondary = Color.rgb(82, 82, 96)
-
-                fun assertLabel(index: Int, text: String?, size: Float, color: Int, top: Int, bottom: Int) {
-                    val label = views[index] as TextView
-                    assertFalse(label is Button || label is EditText)
-                    if (text != null) assertEquals(text, label.text.toString())
-                    assertEquals(size, label.textSize, 0.01f)
-                    assertEquals(color, label.currentTextColor)
-                    assertEquals(listOf(0, activity.dp(top), 0, activity.dp(bottom)),
-                        listOf(label.paddingLeft, label.paddingTop, label.paddingRight, label.paddingBottom))
-                }
-                fun assertStatusRow(index: Int, labelRes: Int, stateRes: Int, top: Int) =
-                    assertLabel(index, status(labelRes, stateRes), sp(17f), heading, top, 8)
-                val accessibilityEnabled = activity.getSystemService(AccessibilityManager::class.java)
-                    .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-                    .any { it.resolveInfo.serviceInfo.name == OpenWhisperAccessibilityService::class.java.name }
-                val microphoneGranted =
-                    activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                fun assertButton(button: Button, textRes: Int) {
-                    assertEquals(activity.getString(textRes), button.text.toString())
-                    assertFalse(button.isAllCaps)
-                }
-
-                assertEquals(17, views.size)
-                assertLabel(0, activity.getString(R.string.app_name), sp(30f), title, 0, 0)
-                assertLabel(1, activity.getString(R.string.main_tagline), sp(16f), secondary, 8, 24)
-                assertStatusRow(
-                    2,
-                    R.string.accessibility_service_label,
-                    if (accessibilityEnabled) R.string.enabled else R.string.not_enabled,
-                    0,
-                )
-                assertButton(views[3] as Button, R.string.enable_accessibility)
-                assertStatusRow(
-                    4,
-                    R.string.microphone_permission_label,
-                    if (microphoneGranted) R.string.granted else R.string.not_granted,
-                    22,
-                )
-                assertButton(views[5] as Button, R.string.grant_microphone)
-                assertStatusRow(6, R.string.api_key_label, R.string.not_saved, 22)
-                assertTrue(views[7] is EditText)
-                val keyButtons = views[8] as LinearLayout
-                assertEquals(Gravity.END, keyButtons.gravity and Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK)
-                assertButton(keyButtons.getChildAt(0) as Button, R.string.clear)
-                assertButton(keyButtons.getChildAt(1) as Button, R.string.save_securely)
-                assertEquals(activity.getString(R.string.demo_mode), (views[9] as Switch).text.toString())
-                assertLabel(10, activity.getString(R.string.demo_mode_explanation), defaultSize, secondary, 0, 0)
-                val demoButton = views[11] as Button
-                assertButton(demoButton, R.string.open_demo)
-                assertEquals(listOf(0, activity.dp(20), 0, 0),
-                    listOf(demoButton.paddingLeft, demoButton.paddingTop, demoButton.paddingRight, demoButton.paddingBottom))
-                assertLabel(12, activity.getString(R.string.audio_and_recovery), sp(19f), heading, 26, 8)
-                assertButton(views[13] as Button, R.string.transcribe_audio_file)
-                assertLabel(14, "", defaultSize, secondary, 7, 7)
-                assertButton(views[16] as Button, R.string.check_for_updates)
-
-                val row = requireNotNull(recordingRow(activity, "pin-test.wav"))
-                val openButton = row.getChildAt(0) as Button
-                assertEquals(activity.getString(R.string.saved_recording_format, "pin-test.wav", formatRecordingTime(recording.createdAtMs), "1 KB", "saved"), openButton.text.toString())
-                assertFalse(openButton.isAllCaps)
-                assertEquals(Gravity.START or Gravity.CENTER_VERTICAL, openButton.gravity)
-                assertEquals(activity.getString(R.string.open_raw_recording, "pin-test.wav"), openButton.contentDescription)
-                val transcribeButton = row.getChildAt(1) as Button
-                assertButton(transcribeButton, R.string.quick_transcribe)
-                assertEquals(
-                    activity.getString(R.string.retranscribe_recording, "pin-test.wav"),
-                    transcribeButton.contentDescription,
-                )
-                assertTrue(transcribeButton.isEnabled)
-            }
+            scenario.onActivity(check)
         }
+    }
+
+    private fun sp(value: Float) =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, context.resources.displayMetrics)
+
+    private fun assertLabel(label: View, text: String, size: Float, color: Int) {
+        assertFalse(label is Button || label is EditText)
+        assertEquals(text, (label as TextView).text.toString())
+        assertEquals(size, label.textSize, 0.01f)
+        assertEquals(color, label.currentTextColor)
+    }
+
+    private fun assertPadding(view: View, topDp: Int, bottomDp: Int) = assertEquals(
+        listOf(0, context.dp(topDp), 0, context.dp(bottomDp)),
+        listOf(view.paddingLeft, view.paddingTop, view.paddingRight, view.paddingBottom),
+    )
+
+    private fun assertButton(button: View, textRes: Int) {
+        assertEquals(context.getString(textRes), (button as Button).text.toString())
+        assertFalse(button.isAllCaps)
+    }
+
+    @Test
+    fun mainScreenKeepsItsLabels() = onMainScreen { activity ->
+        val views = contentViews(activity)
+        val defaultSize = TextView(activity).textSize
+        assertLabel(views[0], context.getString(R.string.app_name), sp(30f), Color.rgb(24, 24, 32))
+        assertPadding(views[0], 0, 0)
+        assertLabel(views[1], context.getString(R.string.main_tagline), sp(16f), SECONDARY)
+        assertPadding(views[1], 8, 24)
+        assertLabel(views[10], context.getString(R.string.demo_mode_explanation), defaultSize, SECONDARY)
+        assertPadding(views[10], 0, 0)
+        assertLabel(views[12], context.getString(R.string.audio_and_recovery), sp(19f), HEADING)
+        assertPadding(views[12], 26, 8)
+        assertLabel(views[14], "", defaultSize, SECONDARY)
+        assertPadding(views[14], 7, 7)
+    }
+
+    @Test
+    fun mainScreenKeepsItsStatusRows() = onMainScreen { activity ->
+        val views = contentViews(activity)
+        val accessibilityEnabled = activity.getSystemService(AccessibilityManager::class.java)
+            .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            .any { it.resolveInfo.serviceInfo.name == OpenWhisperAccessibilityService::class.java.name }
+        val accessibility = if (accessibilityEnabled) R.string.enabled else R.string.not_enabled
+        assertLabel(views[2], status(R.string.accessibility_service_label, accessibility), sp(17f), HEADING)
+        assertPadding(views[2], 0, 8)
+        val microphoneGranted =
+            activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val microphone = if (microphoneGranted) R.string.granted else R.string.not_granted
+        assertLabel(views[4], status(R.string.microphone_permission_label, microphone), sp(17f), HEADING)
+        assertPadding(views[4], 22, 8)
+        assertLabel(views[6], status(R.string.api_key_label, R.string.not_saved), sp(17f), HEADING)
+        assertPadding(views[6], 22, 8)
+    }
+
+    @Test
+    fun mainScreenKeepsItsButtons() = onMainScreen { activity ->
+        val views = contentViews(activity)
+        assertEquals(17, views.size)
+        assertButton(views[3], R.string.enable_accessibility)
+        assertButton(views[5], R.string.grant_microphone)
+        assertTrue(views[7] is EditText)
+        val keyButtons = views[8] as LinearLayout
+        assertEquals(Gravity.END, keyButtons.gravity and Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK)
+        assertButton(clearButton(activity), R.string.clear)
+        assertButton(saveButton(activity), R.string.save_securely)
+        assertEquals(context.getString(R.string.demo_mode), (views[9] as Switch).text.toString())
+        assertButton(views[11], R.string.open_demo)
+        assertPadding(views[11], 20, 0)
+        assertButton(views[13], R.string.transcribe_audio_file)
+        assertButton(views[16], R.string.check_for_updates)
+    }
+
+    @Test
+    fun aSavedRecordingRowOpensAndTranscribesIt() = onMainScreen { activity ->
+        val row = requireNotNull(recordingRow(activity, "pin-test.wav"))
+        val openButton = row.getChildAt(0) as Button
+        val time = activity.formatRecordingTime(recording.createdAtMs)
+        assertEquals(context.getString(R.string.saved_recording_format, "pin-test.wav", time, "1 KB", "saved"), openButton.text.toString())
+        assertFalse(openButton.isAllCaps)
+        assertEquals(Gravity.START or Gravity.CENTER_VERTICAL, openButton.gravity)
+        assertEquals(context.getString(R.string.open_raw_recording, "pin-test.wav"), openButton.contentDescription)
+        val transcribeButton = row.getChildAt(1)
+        assertButton(transcribeButton, R.string.quick_transcribe)
+        assertEquals(context.getString(R.string.retranscribe_recording, "pin-test.wav"), transcribeButton.contentDescription)
+        assertTrue(transcribeButton.isEnabled)
     }
 
     @Test
     fun completedRecordingShowsTranscriptWithCopyAndShowMoreToggle() {
         val longText = (1..20).joinToString("\n") { "Line $it of the saved transcript from OpenWhisper." }
         OpenWhisperApplication.recordings(context).finish(recording.id, "complete", transcript = longText)
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            awaitStorage(scenario)
-            scenario.onActivity { activity ->
-                val panel = requireNotNull(transcriptPanel(activity, "pin-test.wav"))
-                val text = panel.getChildAt(0) as TextView
-                val actions = panel.getChildAt(1) as LinearLayout
-                val toggle = actions.getChildAt(0) as Button
-                val copy = actions.getChildAt(2) as Button
+        onMainScreen { activity ->
+            val panel = requireNotNull(transcriptPanel(activity, "pin-test.wav"))
+            val text = panel.getChildAt(0) as TextView
+            val actions = panel.getChildAt(1) as LinearLayout
+            val toggle = actions.getChildAt(0) as Button
+            val copy = actions.getChildAt(2) as Button
 
-                assertEquals(longText, text.text.toString())
-                assertEquals(3, text.maxLines)
-                assertEquals(View.VISIBLE, toggle.visibility)
-                assertEquals(activity.getString(R.string.show_more), toggle.text.toString())
-                assertEquals(activity.getString(R.string.copy_transcript), copy.text.toString())
-                assertEquals(activity.getString(R.string.copy_transcript_for, "pin-test.wav"), copy.contentDescription)
+            assertEquals(longText, text.text.toString())
+            assertEquals(3, text.maxLines)
+            assertEquals(View.VISIBLE, toggle.visibility)
+            assertEquals(activity.getString(R.string.show_more), toggle.text.toString())
+            assertEquals(activity.getString(R.string.copy_transcript), copy.text.toString())
+            assertEquals(activity.getString(R.string.copy_transcript_for, "pin-test.wav"), copy.contentDescription)
 
-                copy.performClick()
-                val clip = activity.getSystemService(ClipboardManager::class.java).primaryClip
-                assertEquals(longText, clip?.getItemAt(0)?.text?.toString())
+            copy.performClick()
+            val clip = activity.getSystemService(ClipboardManager::class.java).primaryClip
+            assertEquals(longText, clip?.getItemAt(0)?.text?.toString())
 
-                toggle.performClick()
-                assertEquals(Int.MAX_VALUE, text.maxLines)
-                assertEquals(activity.getString(R.string.show_less), toggle.text.toString())
-                toggle.performClick()
-                assertEquals(3, text.maxLines)
-                assertEquals(activity.getString(R.string.show_more), toggle.text.toString())
-            }
+            toggle.performClick()
+            assertEquals(Int.MAX_VALUE, text.maxLines)
+            assertEquals(activity.getString(R.string.show_less), toggle.text.toString())
+            toggle.performClick()
+            assertEquals(3, text.maxLines)
+            assertEquals(activity.getString(R.string.show_more), toggle.text.toString())
         }
+    }
+
+    /** Resumes the screen again, which lists the recordings afresh. */
+    private fun refresh(scenario: ActivityScenario<MainActivity>) {
+        scenario.moveToState(Lifecycle.State.STARTED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
     }
 
     @Test
@@ -228,16 +233,13 @@ class MainActivityViewsTest {
         val short = import("short.wav")
         OpenWhisperApplication.recordings(context).finish(short.id, "complete", transcript = "Hello phone")
         try {
-            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                awaitStorage(scenario)
-                scenario.onActivity { activity ->
-                    val panel = requireNotNull(transcriptPanel(activity, "short.wav"))
-                    val actions = panel.getChildAt(1) as LinearLayout
-                    assertEquals("Hello phone", (panel.getChildAt(0) as TextView).text.toString())
-                    assertEquals(View.GONE, actions.getChildAt(0).visibility)
-                    assertEquals(View.VISIBLE, actions.getChildAt(2).visibility)
-                    assertNull(transcriptPanel(activity, "pin-test.wav"))
-                }
+            onMainScreen { activity ->
+                val panel = requireNotNull(transcriptPanel(activity, "short.wav"))
+                val actions = panel.getChildAt(1) as LinearLayout
+                assertEquals("Hello phone", (panel.getChildAt(0) as TextView).text.toString())
+                assertEquals(View.GONE, actions.getChildAt(0).visibility)
+                assertEquals(View.VISIBLE, actions.getChildAt(2).visibility)
+                assertNull(transcriptPanel(activity, "pin-test.wav"))
             }
         } finally {
             delete(short)
@@ -257,8 +259,7 @@ class MainActivityViewsTest {
             }
             val newer = import("newer.wav")
             try {
-                scenario.moveToState(Lifecycle.State.STARTED)
-                scenario.moveToState(Lifecycle.State.RESUMED)
+                refresh(scenario)
                 scenario.onActivity { activity ->
                     val row = requireNotNull(recordingRow(activity, "pin-test.wav"))
                     (row.getChildAt(1) as Button).performClick()
@@ -330,10 +331,7 @@ class MainActivityViewsTest {
     @Test
     fun aSavedKeyShowsInItsFieldAndStatus() {
         SecureApiKeyStore(context).save(SAVED_KEY)
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            awaitStorage(scenario)
-            scenario.onActivity { assertKeyShown(it, SAVED_KEY, R.string.saved_securely) }
-        }
+        onMainScreen { assertKeyShown(it, SAVED_KEY, R.string.saved_securely) }
     }
 
     @Test
@@ -373,8 +371,7 @@ class MainActivityViewsTest {
             awaitStorage(scenario)
         }
         scenario.use {
-            scenario.moveToState(Lifecycle.State.STARTED)
-            scenario.moveToState(Lifecycle.State.RESUMED)
+            refresh(scenario)
             awaitStorage(scenario)
             scenario.onActivity { assertKeyShown(it, SAVED_KEY, R.string.saved_securely) }
         }
@@ -478,5 +475,7 @@ class MainActivityViewsTest {
 
     private companion object {
         const val SAVED_KEY = "sk-saved"
+        val HEADING = Color.rgb(35, 35, 45)
+        val SECONDARY = Color.rgb(82, 82, 96)
     }
 }
