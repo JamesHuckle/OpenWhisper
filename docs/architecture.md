@@ -79,7 +79,9 @@ WhisperFlow is split into two runtime layers, in one process:
    file opened meanwhile; audio captured before the file opens is held,
    then saved first. The recording file commands run off the main thread.
    A microphone unplugged while recording ends the recording, says so and
-   transcribes what was heard.
+   transcribes what was heard. On macOS, reloading the window ends the old
+   page's capture, even one still opening, and the "Keep microphone ready"
+   setting then decides when the microphone closes.
 2. The shell starts a session (`worker_start_session`) with the settings
    saved at that moment. A Live session opens its Realtime websocket at
    once. If it cannot, the shell opens a Standard session instead and

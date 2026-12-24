@@ -783,11 +783,16 @@ fn start_log(app: &AppHandle) {
 
 /// A reloaded page can no longer finish the sessions and recordings it
 /// started, so off the main thread its sessions are stopped, closing their
-/// Live connections, and its files are closed, complete, and marked failed.
+/// Live connections, its files are closed, complete, and marked failed, and
+/// its macOS microphone capture ends.
 fn stop_reloaded_page(webview: &tauri::Webview) {
     let state = webview.state::<Arc<AppState>>().inner().clone();
     let page = state.page_loads.fetch_add(1, Ordering::SeqCst) + 1;
     let root = recordings_root(webview.app_handle());
+    // On its own, so neither a slow disk nor a microphone still opening holds up the other.
+    tauri::async_runtime::spawn_blocking(move || {
+        native_microphone::end_reloaded_page_capture(page)
+    });
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(sessions) = state.transcription.get() {
             sessions.stop_left_open(page);

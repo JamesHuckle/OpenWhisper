@@ -17,6 +17,8 @@
 //! The page's side is apps/desktop/src/native-microphone-capture.ts.
 
 use serde::Serialize;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use tauri::ipc::{Channel, InvokeResponseBody};
 
 #[derive(Serialize, Clone)]
@@ -34,16 +36,21 @@ pub struct NativeMicrophoneStarted {
 /// or reuses it if it is still open, and streams its audio to `on_audio` as
 /// 24 kHz PCM16 chunks. An empty message follows the last chunk once the
 /// capture stops. A capture already running is stopped first, without its
-/// tail.
+/// tail. A page that reloads before the microphone's turn comes gets none.
 #[tauri::command]
 pub async fn native_microphone_start(
+    state: tauri::State<'_, Arc<crate::AppState>>,
     capture_id: u32,
     microphone: String,
     on_audio: Channel<InvokeResponseBody>,
 ) -> Result<NativeMicrophoneStarted, String> {
-    tauri::async_runtime::spawn_blocking(move || platform::start(capture_id, &microphone, on_audio))
-        .await
-        .map_err(|error| error.to_string())?
+    let page_loads = state.page_loads.clone();
+    let page = page_loads.load(Ordering::SeqCst);
+    tauri::async_runtime::spawn_blocking(move || {
+        platform::start(capture_id, page, &page_loads, &microphone, on_audio)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Stops capture `capture_id` if it still runs. With `keep_tail` the samples
@@ -54,6 +61,13 @@ pub async fn native_microphone_stop(capture_id: u32, keep_tail: bool) -> Result<
     tauri::async_runtime::spawn_blocking(move || platform::stop(capture_id, keep_tail))
         .await
         .map_err(|error| error.to_string())?
+}
+
+/// Ends the capture a page before the window's page load `page` left running,
+/// without its tail; the microphone then closes as after any dictation. Waits
+/// for a microphone still opening, so never call it on the main thread.
+pub fn end_reloaded_page_capture(page: u64) {
+    platform::end_reloaded_page_capture(page);
 }
 
 /// Sets how long the microphone stays open after a dictation; an open one
@@ -76,6 +90,7 @@ mod platform {
     use openwhisper_core::log_line;
     use openwhisper_core::microphone_thread::{self, Message};
     use openwhisper_core::settings::MicrophoneReady;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
     use std::sync::Mutex;
     use std::time::Duration;
@@ -97,15 +112,21 @@ mod platform {
 
     pub fn start(
         capture_id: u32,
+        page: u64,
+        page_loads: &AtomicU64,
         microphone: &str,
         on_audio: Channel<InvokeResponseBody>,
     ) -> Result<NativeMicrophoneStarted, String> {
         let mut open = OPEN.lock().unwrap();
+        // Read under the lock: a reload counted later ends this capture once it holds the lock.
+        if page_loads.load(Ordering::SeqCst) != page {
+            return Err("The page that asked for the microphone has reloaded".into());
+        }
         let reusable = open
             .as_ref()
             .filter(|open| still_the_microphone(open, microphone));
         if let Some(reused) = reusable {
-            let started = queue_start(&reused.messages, capture_id, on_audio.clone());
+            let started = queue_start(&reused.messages, capture_id, page, on_audio.clone());
             if began(started) {
                 log_line!(
                     "microphone",
@@ -120,7 +141,7 @@ mod platform {
         }
         let (messages, inbox) = mpsc::channel();
         // First in the queue, before any sound.
-        let first_start = queue_start(&messages, capture_id, on_audio);
+        let first_start = queue_start(&messages, capture_id, page, on_audio);
         let opened = open_on_its_thread(microphone, messages, inbox)?;
         let started = opened.started.clone();
         if !began(first_start) {
@@ -166,11 +187,13 @@ mod platform {
     fn queue_start(
         messages: &Sender<Message>,
         capture_id: u32,
+        page: u64,
         on_audio: Channel<InvokeResponseBody>,
     ) -> Receiver<()> {
         let (started, heard) = mpsc::channel();
         let _ = messages.send(Message::Start {
             capture_id,
+            page,
             sink: Box::new(move |chunk| {
                 let _ = on_audio.send(InvokeResponseBody::Raw(chunk));
             }),
@@ -208,6 +231,12 @@ mod platform {
             )),
             // Disconnected: its thread has ended, sending the end message as it did.
             _ => Ok(()),
+        }
+    }
+
+    pub fn end_reloaded_page_capture(page: u64) {
+        if let Some(open) = OPEN.lock().unwrap().as_ref() {
+            let _ = open.messages.send(Message::PageReloaded { page });
         }
     }
 
@@ -554,12 +583,15 @@ mod platform {
 #[cfg(not(all(target_os = "macos", feature = "native-microphone")))]
 mod platform {
     use super::NativeMicrophoneStarted;
+    use std::sync::atomic::AtomicU64;
     use tauri::ipc::{Channel, InvokeResponseBody};
 
     const MAC_ONLY: &str = "The native microphone is only used on macOS";
 
     pub fn start(
         _: u32,
+        _: u64,
+        _: &AtomicU64,
         _: &str,
         _: Channel<InvokeResponseBody>,
     ) -> Result<NativeMicrophoneStarted, String> {
@@ -569,6 +601,8 @@ mod platform {
     pub fn stop(_: u32, _: bool) -> Result<(), String> {
         Ok(())
     }
+
+    pub fn end_reloaded_page_capture(_: u64) {}
 
     pub fn set_microphone_ready(_: openwhisper_core::settings::MicrophoneReady) {}
 

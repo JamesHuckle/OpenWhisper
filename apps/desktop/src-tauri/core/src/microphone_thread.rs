@@ -40,6 +40,8 @@ pub enum Message {
     /// without its tail; `started` hears back once it does.
     Start {
         capture_id: u32,
+        /// The window's page load that asked for it.
+        page: u64,
         sink: AudioSink,
         started: Sender<()>,
     },
@@ -48,6 +50,9 @@ pub enum Message {
         keep_tail: bool,
         done: Sender<()>,
     },
+    /// The window's page load `page` began: a capture an earlier page
+    /// started ends without its tail.
+    PageReloaded { page: u64 },
     /// The "microphone ready" setting changed.
     ReadyChanged,
     /// Another microphone is opened instead; a capture running ends
@@ -71,6 +76,7 @@ pub fn set_ready(ready: MicrophoneReady) {
 /// 24 kHz PCM16 chunks and sent to its sink.
 struct Recording {
     capture_id: u32,
+    page: u64,
     sink: AudioSink,
     resampler: Resampler,
     gain: MicrophoneGain,
@@ -176,6 +182,7 @@ pub fn send_audio<Stream>(
             }
             Message::Start {
                 capture_id,
+                page,
                 sink,
                 started,
             } => {
@@ -189,6 +196,7 @@ pub fn send_audio<Stream>(
                 }
                 recording = Some(Recording {
                     capture_id,
+                    page,
                     sink,
                     resampler: Resampler::new(sample_rate),
                     gain: MicrophoneGain::new(ROOM_NOISE.lock().unwrap().get(device).copied()),
@@ -207,6 +215,12 @@ pub fn send_audio<Stream>(
                     idle_since = Instant::now();
                 }
                 let _ = done.send(());
+            }
+            Message::PageReloaded { page } => {
+                if let Some(left_open) = recording.take_if(|r| r.page < page) {
+                    left_open.end(false, device);
+                    idle_since = Instant::now();
+                }
             }
             // The loop works out the new closing time.
             Message::ReadyChanged => {}
@@ -233,7 +247,8 @@ mod tests {
     use crate::pcm_resampler::PCM_CHUNK_FRAMES;
     use std::sync::mpsc;
 
-    /// Queues capture `capture_id`'s start: gives what its sink gets and the start's answer.
+    /// Queues capture `capture_id`'s start, from the page load of that number:
+    /// gives what its sink gets and the start's answer.
     fn start(messages: &Sender<Message>, capture_id: u32) -> (Receiver<Vec<u8>>, Receiver<()>) {
         let (chunks, received) = mpsc::channel();
         let (started, heard) = mpsc::channel();
@@ -243,6 +258,7 @@ mod tests {
         messages
             .send(Message::Start {
                 capture_id,
+                page: capture_id.into(),
                 sink,
                 started,
             })
@@ -390,9 +406,22 @@ mod tests {
         );
         assert!(began.elapsed() < READY_FOR);
 
-        // Always, until the setting changes.
+        // A reload ends the old page's recording, so the setting closes the microphone.
+        let (messages, inbox) = mpsc::channel();
+        let (chunks, _started) = start(&messages, 1);
+        sound(&messages);
+        messages.send(Message::PageReloaded { page: 2 }).unwrap();
+        assert_eq!(
+            send_audio((), 48_000, "test microphone", inbox),
+            "ready time over"
+        );
+        assert!(without_tail(recorded(chunks).unwrap()));
+
+        // Always, until the setting changes, after a reload too.
         set_ready(MicrophoneReady::Always);
         let (messages, inbox) = mpsc::channel();
+        let (_chunks, _started) = start(&messages, 1);
+        messages.send(Message::PageReloaded { page: 2 }).unwrap();
         let thread = open(inbox);
         std::thread::sleep(READY_FOR * 2);
         assert!(!thread.is_finished());
@@ -401,6 +430,16 @@ mod tests {
         std::thread::sleep(READY_FOR);
         assert!(thread.is_finished() && thread.join().unwrap().0 == "ready time over");
         set_ready(MicrophoneReady::TwoMinutes);
+    }
+
+    #[test]
+    fn a_late_reload_message_leaves_the_new_pages_recording_running() {
+        let (messages, inbox) = mpsc::channel();
+        let (chunks, _started) = start(&messages, 2);
+        messages.send(Message::PageReloaded { page: 2 }).unwrap();
+        sound(&messages);
+        run(messages, inbox);
+        assert!(recorded(chunks).unwrap().abs_diff(24_000) < 100);
     }
 
     #[test]
