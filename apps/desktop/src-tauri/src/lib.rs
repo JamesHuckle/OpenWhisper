@@ -26,7 +26,7 @@ use overlay_geometry::OverlayRevealIntent;
 use paste_target::WriteOutcome;
 use recordings::{
     append_audio, begin_recording, begin_transcription, close_left_open, finish_recording,
-    import_recording, list_menu_recordings, read_recording_metadata, recording_parts_path,
+    import_recording, list_recording_metadata, read_recording_metadata, recording_parts_path,
     recover_interrupted, stop_live_audio, take_live_audio, wait_until_saved, ActiveRecording,
     RecordingMetadata,
 };
@@ -242,7 +242,7 @@ fn recording_finish(
 #[tauri::command(async)]
 fn recording_list(app_handle: AppHandle) -> Result<Vec<RecordingMetadata>, String> {
     let root = recordings_root(&app_handle)?;
-    list_menu_recordings(&root).map_err(|e| e.to_string())
+    list_recording_metadata(&root).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

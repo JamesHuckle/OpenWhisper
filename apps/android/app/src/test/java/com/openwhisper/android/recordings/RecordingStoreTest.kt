@@ -20,9 +20,9 @@ import org.junit.Test
 
 class RecordingStoreTest {
     @Test
-    fun keepsLatestTenImportsAndEveryRawFileIsReadable() {
+    fun keepsLatestImportsAndEveryRawFileIsReadable() {
         withStore { store ->
-            repeat(12) { index ->
+            repeat(RecordingStore.RETAIN_COUNT + 2) { index ->
                 store.import(
                     name = "clip-$index.mp3",
                     mimeType = "audio/mpeg",

@@ -99,7 +99,7 @@ class TranscriptionManagerTest {
         assertEquals("complete", store.get(oldest.id)?.status)
         assertEquals("The oldest memo", store.get(oldest.id)?.transcript)
 
-        // Released once saved: the next cleanup keeps only the newest ten.
+        // Released once saved: the next cleanup keeps only the newest [RecordingStore.RETAIN_COUNT].
         Thread.sleep(2)
         screen.import("after.mp3", "audio/mpeg", "mp3", ByteArrayInputStream(byteArrayOf(7, 8)))
         assertEquals(null, store.get(oldest.id))

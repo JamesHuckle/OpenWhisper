@@ -262,18 +262,31 @@ describe("recent recording cards", () => {
   });
 
   it("draws every recording the app returns, in its order, with its full transcript", async () => {
-    // The app returns only the newest four (recording_list).
-    const newestFour = [4, 3, 2, 1].map((index) => ({
+    const newest = Array.from({ length: 30 }, (_, index) => 30 - index).map((index) => ({
       ...recordings[0],
       id: `rec-${index}`,
       name: `Note ${index}`,
       transcript: `The whole transcript of note ${index}, every word.`,
     }));
-    await openMenuWith(newestFour);
+    await openMenuWith(newest);
 
     expect([...cards().querySelectorAll(".recording-transcript-text")].map((text) => text.textContent)).toEqual(
-      newestFour.map((recording) => recording.transcript),
+      newest.map((recording) => recording.transcript),
     );
+  });
+
+  it("keeps the list scrolled where it was when the cards are redrawn", async () => {
+    await openMenuWith(recordings);
+    cards().scrollTop = 120;
+    // Emptying the list resets its scroll in a browser; jsdom does not lay out, so do it here.
+    const replaceChildren = vi.spyOn(cards(), "replaceChildren").mockImplementation(function (this: Element) {
+      this.innerHTML = "";
+      this.scrollTop = 0;
+    });
+    await openMenuWith(recordings);
+    replaceChildren.mockRestore();
+
+    expect(cards().scrollTop).toBe(120);
   });
 
   it("shows a recording just under 1 MB as 1.0 MB, not 1024 KB", async () => {

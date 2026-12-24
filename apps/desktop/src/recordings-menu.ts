@@ -100,6 +100,7 @@ export function createRecordingsMenu(deps: RecordingsMenuDeps) {
       ]),
     );
     const focused = recentRecordings.contains(document.activeElement) ? document.activeElement! : null;
+    const scrollTop = recentRecordings.scrollTop;
     recentRecordings.replaceChildren();
     for (const recording of recordings) {
       const transcript = recording.transcript.trim();
@@ -168,6 +169,7 @@ export function createRecordingsMenu(deps: RecordingsMenuDeps) {
         (card.querySelector<HTMLElement>(`.${focused.classList[0]}`) ?? cardPart(".recording-row")).focus();
       }
     }
+    recentRecordings.scrollTop = scrollTop;
     if (recordings.length === 0) {
       const empty = document.createElement("div");
       empty.className = "recordings-empty";

@@ -329,7 +329,7 @@ class RecordingStore private constructor(
     }
 
     companion object {
-        const val RETAIN_COUNT = 10
+        const val RETAIN_COUNT = 30
         private const val RECORDING = "recording"
         private const val TRANSCRIBING = "transcribing"
         private const val MICROPHONE = "microphone"

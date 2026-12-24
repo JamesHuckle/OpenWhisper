@@ -24,6 +24,7 @@ import androidx.test.runner.lifecycle.ActivityLifecycleCallback
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import com.openwhisper.android.accessibility.OpenWhisperAccessibilityService
+import com.openwhisper.android.recordings.RecordingStore
 import com.openwhisper.android.recordings.StoredRecording
 import com.openwhisper.android.settings.SecureApiKeyStore
 import java.security.Security
@@ -75,14 +76,14 @@ class MainActivityViewsTest {
 
     /** The open and transcribe buttons of [name]'s row, or null when it has none. */
     private fun recordingRow(activity: MainActivity, name: String): LinearLayout? {
-        val rows = contentViews(activity)[15] as LinearLayout
+        val rows = contentViews(activity)[16] as LinearLayout
         return (0 until rows.childCount).map(rows::getChildAt).filterIsInstance<LinearLayout>()
             .singleOrNull { (it.getChildAt(0) as? Button)?.text?.startsWith("$name\n") == true }
     }
 
     /** The transcript panel directly below [name]'s row, or null when it has none. */
     private fun transcriptPanel(activity: MainActivity, name: String): LinearLayout? {
-        val rows = contentViews(activity)[15] as LinearLayout
+        val rows = contentViews(activity)[16] as LinearLayout
         val row = recordingRow(activity, name) ?: return null
         val next = rows.getChildAt(rows.indexOfChild(row) + 1) as? LinearLayout ?: return null
         return next.takeIf { it.getChildAt(0) !is Button }
@@ -134,10 +135,10 @@ class MainActivityViewsTest {
         assertPadding(views[1], 8, 24)
         assertLabel(views[10], context.getString(R.string.demo_mode_explanation), defaultSize, SECONDARY)
         assertPadding(views[10], 0, 0)
-        assertLabel(views[12], context.getString(R.string.audio_and_recovery), sp(19f), HEADING)
-        assertPadding(views[12], 26, 8)
-        assertLabel(views[14], "", defaultSize, SECONDARY)
-        assertPadding(views[14], 7, 7)
+        assertLabel(views[13], context.getString(R.string.audio_and_recovery), sp(19f), HEADING)
+        assertPadding(views[13], 26, 8)
+        assertLabel(views[15], "", defaultSize, SECONDARY)
+        assertPadding(views[15], 7, 7)
     }
 
     @Test
@@ -172,8 +173,8 @@ class MainActivityViewsTest {
         assertEquals(context.getString(R.string.demo_mode), (views[9] as Switch).text.toString())
         assertButton(views[11], R.string.open_demo)
         assertPadding(views[11], 20, 0)
-        assertButton(views[13], R.string.transcribe_audio_file)
-        assertButton(views[16], R.string.check_for_updates)
+        assertButton(views[12], R.string.check_for_updates)
+        assertButton(views[14], R.string.transcribe_audio_file)
     }
 
     @Test
@@ -188,6 +189,24 @@ class MainActivityViewsTest {
         assertButton(transcribeButton, R.string.quick_transcribe)
         assertEquals(context.getString(R.string.retranscribe_recording, "pin-test.wav"), transcribeButton.contentDescription)
         assertTrue(transcribeButton.isEnabled)
+    }
+
+    @Test
+    fun everyRecordingKeptIsShownWithItsTranscript() {
+        val names = (2..RecordingStore.RETAIN_COUNT).map { "kept-$it.wav" }
+        val saved = names.map { name ->
+            import(name).also { OpenWhisperApplication.recordings(context).finish(it.id, "complete", transcript = name) }
+        }
+        try {
+            onMainScreen { activity ->
+                names.forEach { name ->
+                    val panel = requireNotNull(transcriptPanel(activity, name))
+                    assertEquals(name, (panel.getChildAt(0) as TextView).text.toString())
+                }
+            }
+        } finally {
+            saved.forEach(::delete)
+        }
     }
 
     private fun rowText(activity: MainActivity, saved: StoredRecording, size: String) = context.getString(

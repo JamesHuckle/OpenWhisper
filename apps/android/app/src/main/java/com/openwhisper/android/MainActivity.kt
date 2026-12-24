@@ -216,6 +216,8 @@ class MainActivity : Activity() {
             startActivity(Intent(this, DemoTargetActivity::class.java))
         }.apply { setPadding(0, dp(20), 0, 0) })
 
+        content.addView(button(getString(R.string.check_for_updates)) { checkForUpdates(showUpToDate = true) })
+
         content.addView(
             label(getString(R.string.audio_and_recovery), HEADING_TEXT, 19f, paddingTopDp = 26, paddingBottomDp = 8),
         )
@@ -227,8 +229,6 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
         content.addView(recordingsContainer)
-
-        content.addView(button(getString(R.string.check_for_updates)) { checkForUpdates(showUpToDate = true) })
 
         return ScrollView(this).apply { addView(content) }
     }
@@ -299,7 +299,7 @@ class MainActivity : Activity() {
             )
             return
         }
-        recordings.take(10).forEach { recording ->
+        recordings.forEach { recording ->
             recordingsContainer.addView(recordingRow(recording, runningIds))
             val transcript = recording.transcript.trim()
             if (transcript.isNotEmpty()) {

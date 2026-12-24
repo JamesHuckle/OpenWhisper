@@ -630,6 +630,9 @@ body {
   display: grid;
   gap: 2px;
   margin: 0 10px 4px;
+  /* Scrolls on its own, so the settings below stay within reach. */
+  max-height: 240px;
+  overflow-y: auto;
 }
 
 .recording-card {

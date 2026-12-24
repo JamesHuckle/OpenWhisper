@@ -30,7 +30,7 @@ WhisperFlow is split into two runtime layers, in one process:
      Android app saves recording details with `AtomicFile`, under the lock of
      its one `RecordingStore`, which `OpenWhisperApplication` creates and the
      app screen, the dictation overlay and transcriptions share. Both apps
-     keep the newest ten recordings, plus any older one still being captured
+     keep the newest 30 recordings, plus any older one still being captured
      or transcribed (Android: `RecordingStore.reserve`; desktop: its saved
      status), which goes at the next cleanup once done. Cleanup runs when an import or a status change is saved,
      never when a capture begins, so the microphone starts without reading

@@ -23,9 +23,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-pub const RECORDING_RETENTION_COUNT: usize = 10;
-/// How many of the newest recordings the desktop menu shows.
-pub const MENU_RECORDING_COUNT: usize = 4;
+/// How many of the newest recordings are kept; the desktop menu lists them all.
+pub const RECORDING_RETENTION_COUNT: usize = 30;
 pub const PARTS_FILE_NAME: &str = "parts.json";
 /// The error of a recording the app stopped during, set by [`recover_interrupted`]
 /// and [`close_left_open`].
@@ -212,14 +211,6 @@ pub fn list_recording_metadata(root: &std::path::Path) -> Result<Vec<RecordingMe
         recordings.push(metadata);
     }
     recordings.sort_by(|left, right| right.created_at_ms.cmp(&left.created_at_ms));
-    Ok(recordings)
-}
-
-/// The newest [`MENU_RECORDING_COUNT`] recordings, newest first: all the menu
-/// shows, so the older ones' transcripts are not sent to the page.
-pub fn list_menu_recordings(root: &std::path::Path) -> Result<Vec<RecordingMetadata>> {
-    let mut recordings = list_recording_metadata(root)?;
-    recordings.truncate(MENU_RECORDING_COUNT);
     Ok(recordings)
 }
 
@@ -538,10 +529,10 @@ mod tests {
     pub static DETAILS_READS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
     #[test]
-    fn recording_store_keeps_ten_readable_wavs() {
+    fn recording_store_keeps_the_newest_readable_wavs() {
         let root = std::env::temp_dir().join(format!("openwhisper-store-test-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
-        for index in 0..12_u128 {
+        for index in 0..RECORDING_RETENTION_COUNT as u128 + 2 {
             let id = format!("recording-{index}");
             let directory = root.join(&id);
             fs::create_dir_all(&directory).unwrap();
@@ -571,7 +562,10 @@ mod tests {
         prune_recordings(&root, RECORDING_RETENTION_COUNT).unwrap();
         let retained = list_recording_metadata(&root).unwrap();
         assert_eq!(retained.len(), RECORDING_RETENTION_COUNT);
-        assert_eq!(retained.first().unwrap().id, "recording-11");
+        assert_eq!(
+            retained.first().unwrap().id,
+            format!("recording-{}", RECORDING_RETENTION_COUNT + 1)
+        );
         assert_eq!(retained.last().unwrap().id, "recording-2");
         for recording in retained {
             let path = root.join(recording.id).join(recording.file_name);
@@ -694,7 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_gets_only_the_newest_recordings_with_their_full_transcripts() {
+    fn recordings_are_listed_newest_first_with_their_full_transcripts() {
         let root = std::env::temp_dir().join(format!("openwhisper-store-test-{}", Uuid::new_v4()));
         // Saved out of order, so the listing must sort them.
         for index in [3_u128, 0, 5, 1, 4, 2] {
@@ -716,23 +710,21 @@ mod tests {
             .unwrap();
         }
 
-        let menu = list_menu_recordings(&root).unwrap();
-        let ids: Vec<&str> = menu.iter().map(|recording| recording.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            ["recording-5", "recording-4", "recording-3", "recording-2"]
-        );
-        for recording in &menu {
-            assert_eq!(
-                recording.transcript,
-                format!(
-                    "The whole transcript of {}, every word.",
-                    recording.id.replace('-', " ")
+        let listed: Vec<(String, String)> = list_recording_metadata(&root)
+            .unwrap()
+            .into_iter()
+            .map(|recording| (recording.id, recording.transcript))
+            .collect();
+        let newest_first: Vec<(String, String)> = (0..6)
+            .rev()
+            .map(|index| {
+                (
+                    format!("recording-{index}"),
+                    format!("The whole transcript of recording {index}, every word."),
                 )
-            );
-        }
-        // Retention and recovery still see every recording.
-        assert_eq!(list_recording_metadata(&root).unwrap().len(), 6);
+            })
+            .collect();
+        assert_eq!(listed, newest_first);
         fs::remove_dir_all(root).unwrap();
     }
 
