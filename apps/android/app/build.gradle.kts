@@ -83,6 +83,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // Compressed in the APK: four processors' proofreading engines make it 25 MB otherwise.
+    packaging.jniLibs.useLegacyPackaging = true
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
