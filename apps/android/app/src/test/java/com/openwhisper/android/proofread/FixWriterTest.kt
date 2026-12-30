@@ -125,6 +125,27 @@ class FixWriterTest {
     }
 
     @Test
+    fun aLetterThatReachesTheCursorJustBeforeTheMistakeIsSelectedStaysBehindTheCursor() {
+        // Emulator, 30 Dec 2026: the cursor went back to "Tomor|r", so the "w" gave "Tomorwr".
+        // With a second letter, that one replaces the selected mistake.
+        for ((overTheMistake, end) in listOf("" to "Tomorr", "o" to "Tomorro")) {
+            val text = "She go home. My dog bark. Tomor"
+            val connection = object : Connection(text) {
+                private var late: String? = "r"
+                override fun select(start: Int, end: Int) {
+                    val first = late?.also { late = null; commitText(it) } != null
+                    super.select(start, end)
+                    if (first && overTheMistake.isNotEmpty()) commitText(overTheMistake)
+                }
+            }
+            write(connection, text, fix(text, "go", "goes"), fix(text, "bark", "barks"))
+            assertEquals("She goes home. My dog barks. $end", connection.text)
+            assertEquals(connection.text.length to connection.text.length, connection.selection)
+        }
+        assertEquals(0, unplaced)
+    }
+
+    @Test
     fun severalFixesAreAllWritten() {
         val text = "I has two apple. He dont know."
         val connection = Connection(text)
