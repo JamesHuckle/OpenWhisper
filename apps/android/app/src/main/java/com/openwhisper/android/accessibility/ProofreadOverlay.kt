@@ -20,18 +20,21 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.openwhisper.android.R
 import com.openwhisper.android.dp
+import com.openwhisper.android.overlay.OverlayKeyGeometry
 import com.openwhisper.android.overlay.ScreenPoint
 import com.openwhisper.android.proofread.Fix
 
 /**
- * The number of mistakes on the microphone key's top edge. Tapping it lists the
- * fixes above the keyboard, each with Accept and Ignore.
+ * The number of mistakes in the top half of the microphone key, so it covers no letter. Tapping it lists the
+ * fixes above the field being typed in, each with Accept and Ignore.
  */
 class ProofreadOverlay(
     private val context: Context,
     private val windowManager: WindowManager,
     private val onAccept: (List<Fix>) -> Unit,
     private val onIgnore: (Fix) -> Unit,
+    /** The top edge of the focused field on the screen. */
+    private val fieldTop: () -> Int?,
 ) {
     private var fixes = emptyList<Fix>()
     private var listOpen = false
@@ -44,8 +47,7 @@ class ProofreadOverlay(
         textSize = 12f
         typeface = Typeface.DEFAULT_BOLD
         setTextColor(Color.WHITE)
-        // The red circle is smaller than the area that takes the tap.
-        background = InsetDrawable(rounded(Color.rgb(199, 53, 77), 11), dp(BADGE_DP - 22) / 2)
+        background = InsetDrawable(rounded(Color.rgb(199, 53, 77), 11), dp(1))
         setOnClickListener { toggleList() }
     })
     private val rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -89,7 +91,7 @@ class ProofreadOverlay(
             context.resources.getQuantityString(R.plurals.mistakes_found, fixes.size, fixes.size)
         badge.show(
             x = (anchor.key.x + (anchor.keyWidth - size) / 2).coerceAtLeast(0),
-            y = anchor.key.y - size / 2,
+            y = anchor.key.y,
             width = size,
             height = size,
         )
@@ -104,11 +106,13 @@ class ProofreadOverlay(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
         )
-        val height = rows.measuredHeight.coerceAtMost((anchor.keyboardTop * MAX_LIST_SHARE).toInt())
+        // Above the field, unless the field is so tall that the list must cover part of it.
+        val bottom = fieldTop()?.takeIf { it in anchor.keyboardTop / 2..anchor.keyboardTop } ?: anchor.keyboardTop
+        val height = rows.measuredHeight.coerceAtMost((bottom * MAX_LIST_SHARE).toInt())
         list.view.background = rounded(colors().background, 14, colors().border)
         list.view.clipToOutline = true
         list.view.elevation = dp(8).toFloat()
-        list.show(margin, anchor.keyboardTop - height - margin, width, height)
+        list.show(margin, bottom - height - margin, width, height)
     }
 
     private fun fillRows() {
@@ -186,7 +190,7 @@ class ProofreadOverlay(
     )
 
     private companion object {
-        const val BADGE_DP = 30
+        const val BADGE_DP = OverlayKeyGeometry.HEIGHT_DP / 2
         const val MAX_LIST_SHARE = 0.45f
         val LIGHT = Colors(Color.WHITE, Color.rgb(25, 25, 32), Color.rgb(96, 96, 108), Color.rgb(78, 79, 207), Color.rgb(216, 217, 226))
         val DARK = Colors(Color.rgb(44, 44, 50), Color.rgb(240, 240, 245), Color.rgb(178, 178, 190), Color.rgb(195, 196, 255), Color.rgb(94, 94, 102))

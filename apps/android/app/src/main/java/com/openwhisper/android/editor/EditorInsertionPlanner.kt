@@ -4,6 +4,8 @@ data class EditorSnapshot(
     val text: String,
     val selectionStart: Int,
     val selectionEnd: Int,
+    /** Where [text] starts in the field's whole text, when only the part around the cursor was read. */
+    val offset: Int = 0,
 ) {
     /** Third-party editors can report a selection that is outside their text. */
     val selectionIsValid: Boolean

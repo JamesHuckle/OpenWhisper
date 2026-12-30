@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
@@ -39,10 +40,9 @@ import com.openwhisper.android.overlay.OverlayDecision
 import com.openwhisper.android.overlay.OverlayKeyGeometry
 import com.openwhisper.android.overlay.OverlayPolicy
 import com.openwhisper.android.overlay.ScreenRect
+import com.openwhisper.android.proofread.FixWriter
 import com.openwhisper.android.proofread.NativeProofreader
 import com.openwhisper.android.proofread.ProofreadController
-import com.openwhisper.android.proofread.Replacement
-import com.openwhisper.android.proofread.cursorAfter
 import com.openwhisper.android.settings.SecureApiKeyStore
 import com.openwhisper.android.settings.SettingsRepository
 import com.openwhisper.android.update.DailyUpdateCheck
@@ -153,6 +153,14 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
             scheduleRefresh(0)
         }.also { inputConnectionEditor = it::currentEditor }
 
+    /** Redraws in the new light or dark colours. */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!::fixesOverlay.isInitialized) return
+        overlay.render(coordinator.currentState)
+        fixesOverlay.show(proofreading.fixes)
+    }
+
     override fun onInterrupt() {
         if (::coordinator.isInitialized) coordinator.cancel()
         if (::overlay.isInitialized) overlay.hide()
@@ -217,6 +225,7 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
     }
 
     private fun placeFixes(context: OverlayContext) {
+        overlay.leaveRoomForCount(proofreading.fixes.isNotEmpty())
         fixesOverlay.place(
             key = overlay.dockedPosition.takeIf { coordinator.currentState is DictationState.Idle },
             keyWidth = overlay.controlWidthPx,
@@ -228,8 +237,15 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
     private fun startProofreading() {
         val keys = SecureApiKeyStore(this, SecureApiKeyStore.GEMINI)
         val proofreader = lazy { NativeProofreader(File(filesDir, "openproof").path) { keys.load() } }
+        val field = { editors.focusedEditor(inputFocus()) }
+        val writer = FixWriter(
+            field = field,
+            connection = { inputConnectionEditor() },
+            onceKeyboardSettles = { handler.postDelayed(it, KEYBOARD_SETTLE_MS) },
+            onUnplaced = { showToast(getString(com.openwhisper.android.R.string.fix_not_placed)) },
+        )
         proofreading = ProofreadController(
-            field = { editors.focusedEditor(inputFocus()) },
+            field = field,
             proofreader = { proofreader.value },
             background = proofreadExecutor,
             callbacks = Executor { handler.post(it) },
@@ -237,25 +253,22 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
                 waitingCheck?.let(handler::removeCallbacks)
                 waitingCheck = Runnable(task).also { handler.postDelayed(it, delayMs) }
             },
-            replace = ::replaceInField,
-            show = { fixesOverlay.show(it) },
-            onError = {
-                Toast.makeText(
-                    this,
-                    getString(com.openwhisper.android.R.string.proofreading_failed, it),
-                    Toast.LENGTH_LONG,
-                ).show()
-            },
+            write = writer::write,
+            show = { fixesOverlay.show(it); scheduleRefresh(0) },
+            onError = { showToast(getString(com.openwhisper.android.R.string.proofreading_failed, it)) },
         )
         fixesOverlay = ProofreadOverlay(
             context = this,
             windowManager = getSystemService(WindowManager::class.java),
             onAccept = proofreading::accept,
             onIgnore = proofreading::ignore,
+            fieldTop = { inputFocus()?.let { node -> Rect().also(node::getBoundsInScreen).top } },
         )
         settings.onChange(settingsListener)
         listenForTypingIfProofreading()
     }
+
+    private fun showToast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
     /** With proofreading off, Android never tells this service about typing. */
     private fun listenForTypingIfProofreading() {
@@ -266,34 +279,6 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
         if (eventTypes == info.eventTypes) return
         info.eventTypes = eventTypes
         serviceInfo = info
-    }
-
-    /**
-     * Replaces only the mistake, through the input connection, so the rest of the
-     * field keeps its formatting. Where there is none (before Android 13) or it
-     * selects something else, the whole text is written instead.
-     */
-    private fun replaceInField(replacement: Replacement) {
-        val field = editors.focusedEditor(inputFocus()) ?: return
-        val before = field.snapshot()
-        val cursor = cursorAfter(before.selectionEnd, replacement)
-        fun writeWhole() {
-            field.setText(before.text.replaceRange(replacement.start, replacement.end, replacement.text))
-            field.setSelection(cursor)
-        }
-        val connection = inputConnectionEditor() ?: return writeWhole()
-        connection.select(replacement.start, replacement.end)
-        // The keyboard must first let go of the word it is still composing, or the
-        // fix would replace that word instead of the selection.
-        handler.postDelayed({
-            val selected = connection.snapshot()?.let { it.text.substring(it.selectionStart, it.selectionEnd) }
-            if (selected == replacement.original) {
-                connection.commitText(replacement.text)
-                connection.select(cursor, cursor)
-            } else if (editors.focusedEditor(inputFocus())?.snapshot()?.text == before.text) {
-                writeWhole()
-            }
-        }, KEYBOARD_SETTLE_MS)
     }
 
     private fun inputFocus(): AccessibilityNodeInfo? =

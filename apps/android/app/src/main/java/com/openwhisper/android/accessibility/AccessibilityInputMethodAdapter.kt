@@ -94,6 +94,7 @@ class OpenWhisperInputMethod(
                 text = surrounding.text.toString(),
                 selectionStart = surrounding.selectionStart,
                 selectionEnd = surrounding.selectionEnd,
+                offset = surrounding.offset.coerceAtLeast(0),
             )
         }
 

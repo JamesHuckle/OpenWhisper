@@ -7,9 +7,9 @@ class NativeProofreader(
     private val home: String,
     private val apiKey: () -> String?,
 ) : Proofreader {
-    override fun check(text: String, packageName: String): Proof {
+    override fun check(text: String, packageName: String, knownOnly: Boolean): Proof {
         val key = apiKey() ?: return Proof(emptyList(), "Add your Gemini API key in OpenWhisper")
-        return run(key, JSONObject().put("text", text).put("package", packageName))
+        return run(key, JSONObject().put("text", text).put("package", packageName).put("known_only", knownOnly))
     }
 
     override fun ignore(id: String) {

@@ -15,8 +15,8 @@ class ProofreadController(
     private val callbacks: Executor,
     /** Runs the task after the delay, replacing the one already waiting. */
     private val afterPause: (delayMs: Long, task: () -> Unit) -> Unit,
-    /** Makes the replacement in the focused field. */
-    private val replace: (Replacement) -> Unit,
+    /** Writes the fixes, found in the given text, into the focused field. */
+    private val write: (String, List<Fix>) -> Unit,
     private val show: (List<Fix>) -> Unit,
     private val onError: (String) -> Unit,
 ) {
@@ -36,21 +36,18 @@ class ProofreadController(
     /** Focus or a window moved: drops the fixes the focused field does not have. */
     fun onFieldMayHaveChanged() {
         if (fixes.isEmpty()) return
-        val text = safeText()
-        update(fixes.filter { text != null && it.standsIn(text) })
+        // With no field in focus (the screen is off, or a menu is open) nothing shows; they may be back.
+        val text = safeText() ?: return
+        update(fixes.filter { it.standsIn(text) })
     }
 
     fun accept(accepted: List<Fix>) {
-        val text = safeText()
-        val replacement = text?.let { joinFixes(it, accepted) }
-        if (replacement == null) {
-            onFieldMayHaveChanged()
-            return
-        }
+        val text = safeText() ?: return
+        if (!accepted.all { it.standsIn(text) }) return onFieldMayHaveChanged()
         // The other fixes come back at their new places from the check this edit starts.
         generation += 1
         update(emptyList())
-        replace(replacement)
+        write(text, accepted)
     }
 
     fun ignore(fix: Fix) {
@@ -69,19 +66,26 @@ class ProofreadController(
         if (text.isNullOrBlank()) return update(emptyList())
         val asked = generation
         background.execute {
-            // A newer edit has its own check coming.
-            if (asked != generation) return@execute
-            val proof = runCatching { proofreader().check(text, packageName) }
-                .getOrElse { Proof(emptyList(), it.message ?: it.javaClass.simpleName) }
-            callbacks.execute {
-                if (asked == generation) {
-                    update(proof.fixes)
-                    // Once for each problem, not after every sentence.
-                    if (proof.error != null && proof.error != lastError) onError(proof.error)
-                    lastError = proof.error
-                }
-            }
+            // One slow answer must not hold back the mistakes already known.
+            val known = answer(asked, text, packageName, knownOnly = true) ?: return@execute
+            callbacks.execute { if (asked == generation && known.fixes.isNotEmpty()) update(known.fixes) }
+            val proof = answer(asked, text, packageName, knownOnly = false) ?: return@execute
+            callbacks.execute { if (asked == generation) finish(proof) }
         }
+    }
+
+    /** Null once a newer edit, which has its own check coming, makes this one useless. */
+    private fun answer(asked: Int, text: String, packageName: String, knownOnly: Boolean): Proof? {
+        if (asked != generation) return null
+        return runCatching { proofreader().check(text, packageName, knownOnly) }
+            .getOrElse { Proof(emptyList(), it.message ?: it.javaClass.simpleName) }
+    }
+
+    private fun finish(proof: Proof) {
+        update(proof.fixes)
+        // Once for each problem, not after every sentence.
+        if (proof.error != null && proof.error != lastError) onError(proof.error)
+        lastError = proof.error
     }
 
     private fun safeText(): String? =

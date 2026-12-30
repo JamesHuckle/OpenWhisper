@@ -51,9 +51,9 @@ fn desktop_app(package: &str) -> &str {
     }
 }
 
-/// Word fixes for the finished sentences in `text`. Offsets are UTF-16, like Kotlin's.
-fn check(home: &str, key: &str, text: &str, package: &str) -> Value {
-    let engine = engine(home, key);
+/// Word fixes for the finished sentences in `text`; with `known_only`, just those already in the
+/// cache. Offsets are UTF-16, like Kotlin's.
+fn check(engine: &Engine, text: &str, package: &str, known_only: bool) -> Value {
     let app = desktop_app(package);
     if engine.config().profile_for(app, "").is_some_and(|p| p.disabled) {
         return json!({ "fixes": [], "error": null });
@@ -63,6 +63,7 @@ fn check(home: &str, key: &str, text: &str, package: &str) -> Value {
         app: app.into(),
         only_complete: true,
         clarity: false,
+        model_budget: known_only.then_some(0),
         ..Default::default()
     });
     let fixes: Vec<Value> = result
@@ -83,9 +84,10 @@ fn check(home: &str, key: &str, text: &str, package: &str) -> Value {
 fn run(request: &str) -> Value {
     let request: Value = serde_json::from_str(request).unwrap_or_default();
     let field = |name: &str| request[name].as_str().unwrap_or_default();
+    let engine = engine(field("home"), field("key"));
     match request["ignore"].as_str() {
-        Some(id) => json!({ "fixes": [], "error": engine(field("home"), field("key")).ignore(id).err() }),
-        None => check(field("home"), field("key"), field("text"), field("package")),
+        Some(id) => json!({ "fixes": [], "error": engine.ignore(id).err() }),
+        None => check(&engine, field("text"), field("package"), request["known_only"] == true),
     }
 }
 
@@ -110,13 +112,13 @@ mod tests {
     fn password_managers_and_terminals_are_never_checked() {
         for package in ["com.x8bit.bitwarden", "com.onepassword.android", "com.termux"] {
             // A check would fail for want of a real key, and say so.
-            assert_eq!(check(&home("off"), "no-key", "She go to work. ", package), json!({ "fixes": [], "error": null }));
+            assert_eq!(check(&engine(&home("off"), "no-key"), "She go to work. ", package, false), json!({ "fixes": [], "error": null }));
         }
     }
 
     #[test]
     fn an_unfinished_sentence_is_not_sent() {
-        assert_eq!(check(&home("open"), "no-key", "She go to", "com.example"), json!({ "fixes": [], "error": null }));
+        assert_eq!(check(&engine(&home("open"), "no-key"), "She go to", "com.example", false), json!({ "fixes": [], "error": null }));
     }
 
     /// Spends a fraction of a cent: `GEMINI_API_KEY=... cargo test -- --ignored`.
@@ -126,7 +128,10 @@ mod tests {
         let key = std::env::var("GEMINI_API_KEY").unwrap();
         let home = home("live");
         let text = "🙂 She go to work every day.";
-        let result = check(&home, &key, text, "com.example");
+        let engine = engine(&home, &key);
+        assert_eq!(check(&engine, text, "com.example", true)["fixes"], json!([]), "nothing is known yet");
+        let result = check(&engine, text, "com.example", false);
+        assert_eq!(check(&engine, text, "com.example", true), result, "now it is known");
         println!("{result}\n{}", std::fs::read_to_string(format!("{home}/usage.csv")).unwrap());
         let fix = &result["fixes"][0];
         let units: Vec<u16> = text.encode_utf16().collect();

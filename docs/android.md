@@ -54,11 +54,14 @@ Gemini API key; the key field shows only while the switch is on.
 - **What is sent:** 0.9 seconds after typing stops, each finished sentence goes to
   Gemini, with the same prompt, guards and cache as OpenProof on the desktop. The
   estimated spend is kept in `files/openproof/usage.csv`.
-- **What shows:** the number of mistakes on the microphone key's top edge. Tapping it
-  lists the fixes above the keyboard with Accept, Ignore and Accept all.
-- **How a fix is written:** `replaceInField` selects just the mistake through the
-  input connection (Android 13 and newer) so the rest keeps its formatting. It waits
-  150 ms first, for the keyboard to finish the word it is composing.
+- **What shows:** the number of mistakes in the top half of the microphone key. Tapping
+  it lists the fixes above the field, with Accept, Ignore and Accept all. Mistakes in
+  sentences already checked show at once, without waiting for Gemini on new ones.
+- **How a fix is written:** `FixWriter` finds the mistake again in the input
+  connection's own text (web pages count characters differently there), selects just
+  it, waits 150 ms for the keyboard to finish the word it is composing, and replaces
+  it, so everything else keeps its formatting. If it cannot place a fix it says so and
+  leaves the text alone. Before Android 13 the whole text is written instead.
 - **Limit:** editors that expose no text through accessibility, only an input
   connection, are not checked.
 

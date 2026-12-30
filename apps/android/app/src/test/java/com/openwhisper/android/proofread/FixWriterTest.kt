@@ -1,0 +1,93 @@
+package com.openwhisper.android.proofread
+
+import com.openwhisper.android.editor.EditorAvailability
+import com.openwhisper.android.editor.EditorSnapshot
+import com.openwhisper.android.editor.InputConnectionEditor
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class FixWriterTest {
+    /** A field as its input connection sees it. Its text begins [offset] characters into the whole. */
+    private class Connection(var text: String, private val offset: Int = 0) : InputConnectionEditor {
+        var selection = text.length to text.length
+        var ignoresSelecting = false
+        override val stableId = "connection"
+        override val availability = EditorAvailability()
+        override fun surroundingText() = EditorSnapshot(text, selection.first, selection.second, offset)
+        override fun select(start: Int, end: Int) {
+            if (!ignoresSelecting) selection = start - offset to end - offset
+        }
+        override fun commitText(text: String): Boolean {
+            this.text = this.text.replaceRange(selection.first, selection.second, text)
+            selection = (selection.first + text.length).let { it to it }
+            return true
+        }
+    }
+
+    private var unplaced = 0
+
+    private fun write(connection: Connection, accessibilityText: String, vararg fixes: Fix) =
+        FixWriter({ throw AssertionError("the whole text is never written") }, { connection }, { it() }, { unplaced += 1 })
+            .write(accessibilityText, fixes.toList())
+
+    private fun fix(text: String, original: String, replacement: String, from: Int = 0): Fix {
+        val start = text.indexOf(original, from)
+        return Fix(original, start, start + original.length, original, replacement, "Grammar")
+    }
+
+    @Test
+    fun aWebPagesEmptyLineAndBulletDoNotShiftTheFixOrTheCursor() {
+        // Chrome's accessibility text has no empty line, and marks the list item.
+        val accessibility = "Bold words.\n• Last line. The dogs is asleep. Yest"
+        val connection = Connection("Bold words.\n\nLast line. The dogs is asleep. Yest")
+        write(connection, accessibility, fix(accessibility, "is", "are"))
+        assertEquals("Bold words.\n\nLast line. The dogs are asleep. Yest", connection.text)
+        assertEquals("typing goes on where it was", connection.text.length to connection.text.length, connection.selection)
+        assertEquals(0, unplaced)
+    }
+
+    @Test
+    fun theSameWordEarlierInTheTextIsLeftAlone() {
+        val text = "It is fine. The dogs is asleep. This is it."
+        val connection = Connection(text)
+        write(connection, text, fix(text, "is", "are", from = 15))
+        assertEquals("It is fine. The dogs are asleep. This is it.", connection.text)
+    }
+
+    @Test
+    fun severalFixesAreAllWritten() {
+        val text = "I has two apple. He dont know."
+        val connection = Connection(text)
+        write(connection, text, fix(text, "has", "have"), fix(text, "apple", "apples"), fix(text, "dont", "doesn't"))
+        assertEquals("I have two apples. He doesn't know.", connection.text)
+        assertEquals(connection.text.length, connection.selection.second)
+    }
+
+    @Test
+    fun aLongFieldIsSelectedByItsPlaceInTheWhole() {
+        val text = "She go to work."
+        val connection = Connection(text, offset = 9_000)
+        write(connection, text, fix(text, "go", "goes"))
+        assertEquals("She goes to work.", connection.text)
+    }
+
+    @Test
+    fun aFixThatCannotBePlacedChangesNothing() {
+        val text = "She go to work."
+        val stubborn = Connection(text).apply { ignoresSelecting = true }
+        write(stubborn, text, fix(text, "go", "goes"))
+        val different = Connection("She will go to work and go home.")
+        write(different, text, fix(text, "go", "goes"))
+        assertEquals(text, stubborn.text)
+        assertEquals("She will go to work and go home.", different.text)
+        assertEquals(2, unplaced)
+    }
+
+    @Test
+    fun aPlaceMustAlsoMatchWhatFollows() {
+        val text = "She go to work."
+        assertEquals(4, sameOccurrence(fix(text, "go", "goes"), text, "She go\u00A0to work."))
+        assertNull(sameOccurrence(fix(text, "go", "goes"), text, "She go home now."))
+    }
+}

@@ -5,7 +5,6 @@ import com.openwhisper.android.editor.EditorAvailability
 import com.openwhisper.android.editor.EditorSnapshot
 import java.util.concurrent.Executor
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -23,22 +22,29 @@ class ProofreadControllerTest {
     private val ignored = mutableListOf<String>()
     private val errors = mutableListOf<String>()
     private var shown = emptyList<Fix>()
+    private val everShown = mutableListOf<List<Fix>>()
+    private val writer = FixWriter({ field }, { null }, { it() }, { errors += "unplaced" })
     private var answer = Proof(listOf(GO))
+    private var known = Proof(emptyList())
     private var waiting: (() -> Unit)? = null
     private val backgroundWork = ArrayDeque<Runnable>()
     private val controller = ProofreadController(
         field = { field },
         proofreader = {
             object : Proofreader {
-                override fun check(text: String, packageName: String) = answer.also { checked += text }
+                override fun check(text: String, packageName: String, knownOnly: Boolean): Proof {
+                    if (knownOnly) return known
+                    checked += text
+                    return answer
+                }
                 override fun ignore(id: String) { ignored += id }
             }
         },
         background = Executor { backgroundWork += it },
         callbacks = Executor { it.run() },
         afterPause = { _, task -> waiting = task },
-        replace = { r -> field.text = field.text.replaceRange(r.start, r.end, r.text) },
-        show = { shown = it },
+        write = { text, fixes -> writer.write(text, fixes) },
+        show = { shown = it; everShown += it },
         onError = { errors += it },
     )
 
@@ -119,15 +125,22 @@ class ProofreadControllerTest {
     }
 
     @Test
-    fun severalFixesBecomeOneReplacementThatKeepsTheTextBetween() {
-        val text = "🙂 She go too work."
-        val too = Fix("too", 10, 13, "too", "to", "Spelling")
-        val go = GO.copy(start = 7, end = 9)
-        val joined = joinFixes(text, listOf(too, go))
-        assertEquals(Replacement(7, 13, "go too", "goes to"), joined)
-        assertEquals(text.length + 1, cursorAfter(text.length, joined!!))
-        assertEquals(3, cursorAfter(3, joined))
-        assertNull(joinFixes("Different text here", listOf(go)))
+    fun mistakesAlreadyKnownShowBeforeTheSlowAnswer() {
+        val slow = GO.copy(id = "slow")
+        known = Proof(listOf(GO))
+        answer = Proof(listOf(GO, slow))
+        typeAndPause()
+        finishChecks()
+        assertEquals(listOf(listOf(GO), listOf(GO, slow)), everShown)
+    }
+
+    @Test
+    fun theFixesWaitWhileNoFieldHasFocus() {
+        typeAndPause()
+        finishChecks()
+        field.availability = EditorAvailability(isPassword = true)
+        controller.onFieldMayHaveChanged()
+        assertEquals(listOf(GO), shown)
     }
 
     @Test

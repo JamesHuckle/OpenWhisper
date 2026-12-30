@@ -35,6 +35,11 @@ class DictationControlView(context: Context) : View(context) {
 
     private var mode = Mode.ICON
     private var icon: Drawable? = null
+    var iconInLowerHalf = false
+        set(value) {
+            if (field != value) invalidate()
+            field = value
+        }
     private var contentColor = 0
     private var amplitude = 0f
     private var phase = 0f
@@ -145,7 +150,7 @@ class DictationControlView(context: Context) : View(context) {
         val drawable = icon ?: return
         val size = context.dp(OverlayKeyGeometry.ICON_SIZE_DP)
         val left = (width - size) / 2
-        val top = (height - size) / 2
+        val top = if (iconInLowerHalf) (height * 3 / 2 - size) / 2 else (height - size) / 2
         drawable.setBounds(left, top, left + size, top + size)
         drawable.setTint(contentColor)
         drawable.draw(canvas)

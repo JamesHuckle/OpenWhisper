@@ -186,6 +186,11 @@ class DictationOverlayWindow(
         }
     }
 
+    /** Moves the microphone into the key's lower half while the number of mistakes fills the upper one. */
+    fun leaveRoomForCount(shown: Boolean) {
+        control.iconInLowerHalf = shown
+    }
+
     /** Push a live microphone level (0..1) into the equalizer while listening. */
     fun onAmplitude(level: Float) {
         control.onAmplitude(level)

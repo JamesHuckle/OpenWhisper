@@ -18,6 +18,7 @@
     <string name="gemini_key_label">Gemini API key</string>
     <string name="gemini_key_hint">From aistudio.google.com/apikey</string>
     <string name="proofreading_failed">Spelling check: %1$s</string>
+    <string name="fix_not_placed">Couldn’t place this fix, so your text was left as it was.</string>
     <string name="accept_fix">Accept</string>
     <string name="accept_all">Accept all</string>
     <string name="ignore_fix">Ignore</string>
@@ -57,7 +58,7 @@
     <string name="api_key_save_failed_message">Android’s secure storage didn’t respond. Try again. Any key saved before is unchanged.</string>
     <string name="demo_title">OpenWhisper end-to-end test</string>
     <string name="demo_instructions">Tap the first field. The microphone should appear beside the A key. The password field must never show it.</string>
-    <string name="demo_initial_text">Hello </string>
+    <string name="demo_initial_text">"Hello "</string>
     <string name="safe_dictation_field">Safe dictation field</string>
     <string name="password_field_hint">Password field (overlay forbidden)</string>
     <string name="password_field">Password field</string>
