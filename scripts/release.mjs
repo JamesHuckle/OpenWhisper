@@ -88,7 +88,7 @@ export function androidVersionCode(version) {
 
 // Paths that end up inside the Windows installer, the macOS app or the Android APK.
 const desktopPaths = ["apps/desktop/", "scripts/build-windows-installer.ps1", "scripts/build-macos-release.sh"];
-const androidPaths = ["apps/android/", "scripts/build-android-release.ps1"];
+const androidPaths = ["apps/android/", "scripts/build-android-release.ps1", "scripts/build-android-proofreader.sh"];
 
 // Files under those paths that never reach users.
 const nonAppPatterns = [

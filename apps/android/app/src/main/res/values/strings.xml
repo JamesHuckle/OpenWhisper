@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">OpenWhisper</string>
-    <string name="accessibility_description">Shows a user-controlled dictation microphone near the active keyboard and inserts only the transcript you request into the field that was focused when recording began.</string>
+    <string name="accessibility_description">Shows a user-controlled dictation microphone near the active keyboard and inserts only the transcript you request into the field that was focused when recording began. If you turn on spelling and grammar checks, it also reads what you type, except in password fields, and sends each finished sentence to Google Gemini.</string>
     <string name="main_tagline">Dictate into any safe text field while keeping your current keyboard.</string>
     <string name="accessibility_service_label">Accessibility service</string>
     <string name="enable_accessibility">Enable accessibility overlay</string>
@@ -13,6 +13,20 @@
     <string name="save_securely">Save securely</string>
     <string name="demo_mode">Deterministic demo transcription</string>
     <string name="demo_mode_explanation">Demo mode uses no microphone, network, or API key. Turn it off to use live OpenAI transcription.</string>
+    <string name="proofreading">Check spelling and grammar (OpenProof)</string>
+    <string name="proofreading_explanation">When you pause, each finished sentence goes to Google Gemini. The number of mistakes shows on the microphone key: tap it to accept the fixes. Password fields and password managers are never read. Google charges your Gemini key for each check.</string>
+    <string name="gemini_key_label">Gemini API key</string>
+    <string name="gemini_key_hint">From aistudio.google.com/apikey</string>
+    <string name="proofreading_failed">Spelling check: %1$s</string>
+    <string name="accept_fix">Accept</string>
+    <string name="accept_all">Accept all</string>
+    <string name="ignore_fix">Ignore</string>
+    <string name="close_fixes">Close</string>
+    <string name="remove_word">(remove)</string>
+    <plurals name="mistakes_found">
+        <item quantity="one">%1$d mistake</item>
+        <item quantity="other">%1$d mistakes</item>
+    </plurals>
     <string name="open_demo">Open end-to-end test screen</string>
     <string name="audio_and_recovery">Audio files and recovery</string>
     <string name="transcribe_audio_file">Transcribe an audio file</string>

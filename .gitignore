@@ -34,3 +34,7 @@ binaries/
 
 # Tauri build output (written by apps/desktop/src-tauri/build.rs)
 apps/desktop/src-tauri/gen/schemas/
+
+# The proofreading engine, built by scripts/build-android-proofreader.sh
+apps/android/proofreader/target/
+apps/android/app/src/main/jniLibs/

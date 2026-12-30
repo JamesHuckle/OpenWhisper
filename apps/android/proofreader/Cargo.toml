@@ -1,0 +1,23 @@
+# OpenProof's checking engine for the Android app: a thin JNI bridge, built by
+# scripts/build-android-proofreader.sh.
+[package]
+name = "openwhisper-proofreader"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.21.1"
+openproof-core = { git = "https://github.com/JamesHuckle/OpenProof", rev = "8f8b7fb398aae81870811d0352c3ccfa38fde90b" }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+[workspace]

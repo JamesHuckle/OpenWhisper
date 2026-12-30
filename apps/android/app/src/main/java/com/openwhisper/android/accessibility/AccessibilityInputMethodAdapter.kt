@@ -101,5 +101,7 @@ class OpenWhisperInputMethod(
             connection.commitText(text, 1, null)
             return true
         }
+
+        override fun select(start: Int, end: Int) = connection.setSelection(start, end)
     }
 }

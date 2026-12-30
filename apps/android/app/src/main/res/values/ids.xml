@@ -4,5 +4,7 @@
     <item name="demo_input_connection_only" type="id" />
     <item name="demo_input_connection_password" type="id" />
     <item name="demo_password" type="id" />
+    <item name="overlay_fix_count" type="id" />
+    <item name="overlay_fix_list" type="id" />
     <item name="overlay_microphone" type="id" />
 </resources>

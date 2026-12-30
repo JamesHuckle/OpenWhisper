@@ -427,4 +427,6 @@ private class FakeInputConnectionEditor(
         committedText = text
         return true
     }
+
+    override fun select(start: Int, end: Int) = throw AssertionError("dictation never moves the selection")
 }

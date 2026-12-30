@@ -135,5 +135,6 @@ class FocusedFieldLookupTest {
             throw AssertionError("The overlay must not copy the field's text")
 
         override fun commitText(text: String): Boolean = throw AssertionError("unexpected write")
+        override fun select(start: Int, end: Int) = throw AssertionError("unexpected selection")
     }
 }

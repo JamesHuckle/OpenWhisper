@@ -40,6 +40,9 @@ interface InputConnectionEditor : DictationField {
     fun surroundingText(): EditorSnapshot?
     fun commitText(text: String): Boolean
 
+    /** Selects the characters from [start] until [end] of the field's whole text. */
+    fun select(start: Int, end: Int)
+
     /** Null when the selection is outside the text: commitText could not place the insertion. */
     override fun snapshot(): EditorSnapshot? = surroundingText()?.takeIf { it.selectionIsValid }
 

@@ -109,6 +109,14 @@ if ($packageLine -notmatch "name='com\.openwhisper\.android'") {
 if ($packageLine -notmatch " versionCode='$versionCode' versionName='$([regex]::Escape($version))'") {
   throw "Unexpected Android version: $packageLine"
 }
+# Without the proofreading engine for every processor the APK would not install
+# on some phones, or its spelling checks would fail.
+$nativeCode = ($badging | Where-Object { $_ -match "^(alt-)?native-code:" }) -join " "
+foreach ($abi in "arm64-v8a", "armeabi-v7a", "x86_64", "x86") {
+  if ($nativeCode -notmatch "'$abi'") {
+    throw "The APK lacks the proofreading engine for $abi. Run scripts/build-android-proofreader.sh first. Found: $nativeCode"
+  }
+}
 if ($badging -contains "application-debuggable") {
   throw "Public APK must not be debuggable."
 }

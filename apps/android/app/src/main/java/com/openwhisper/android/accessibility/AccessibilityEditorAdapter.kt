@@ -75,7 +75,8 @@ private class AccessibilityEditableNode(
         )
 
     override fun snapshot() = EditorSnapshot(
-        text = node.text?.toString().orEmpty(),
+        // An empty field reports its hint as its text.
+        text = if (node.isShowingHintText) "" else node.text?.toString().orEmpty(),
         selectionStart = node.textSelectionStart,
         selectionEnd = node.textSelectionEnd,
     )

@@ -13,7 +13,8 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class SecureApiKeyStore(context: Context) {
+/** One API key, encrypted by Android's Keystore; [entry] names which one. */
+class SecureApiKeyStore(context: Context, private val entry: String = OPENAI) {
     private val preferences = context.applicationContext.getSharedPreferences(PREFERENCES, 0)
 
     fun save(apiKey: String) {
@@ -30,7 +31,7 @@ class SecureApiKeyStore(context: Context) {
             Base64.encodeToString(cipher.iv, Base64.NO_WRAP),
             Base64.encodeToString(encrypted, Base64.NO_WRAP),
         ).joinToString(":")
-        synchronized(preferences) { preferences.edit().putString(API_KEY, encoded).apply() }
+        synchronized(preferences) { preferences.edit().putString(entry, encoded).apply() }
     }
 
     /**
@@ -40,7 +41,7 @@ class SecureApiKeyStore(context: Context) {
      * [ApiKeyUnreadableException], so a later read can still succeed.
      */
     fun load(): String? {
-        val encoded = preferences.getString(API_KEY, null) ?: return null
+        val encoded = preferences.getString(entry, null) ?: return null
         val parts = encoded.split(":", limit = 3)
         val iv: ByteArray
         val encrypted: ByteArray
@@ -70,13 +71,13 @@ class SecureApiKeyStore(context: Context) {
         // A key saved since [encoded] was read stays. Android shares one
         // preferences object between all stores, so this locks out their saves.
         synchronized(preferences) {
-            if (preferences.getString(API_KEY, null) == encoded) clear()
+            if (preferences.getString(entry, null) == encoded) clear()
         }
         return null
     }
 
     fun clear() {
-        preferences.edit().remove(API_KEY).apply()
+        preferences.edit().remove(entry).apply()
     }
 
     private fun getOrCreateKey(): SecretKey {
@@ -96,16 +97,17 @@ class SecureApiKeyStore(context: Context) {
         return generator.generateKey()
     }
 
-    private companion object {
-        const val PREFERENCES = "openwhisper_secrets"
-        const val API_KEY = "api_key_encrypted"
-        const val VERSION = "v1"
-        const val KEYSTORE = "AndroidKeyStore"
-        const val KEY_ALIAS = "openwhisper_api_key_v1"
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
-        const val GCM_IV_BYTES = 12
-        const val GCM_TAG_BITS = 128
-        const val LOG_TAG = "OpenWhisperSecrets"
+    companion object {
+        const val OPENAI = "api_key_encrypted"
+        const val GEMINI = "gemini_api_key_encrypted"
+        private const val PREFERENCES = "openwhisper_secrets"
+        private const val VERSION = "v1"
+        private const val KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "openwhisper_api_key_v1"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_IV_BYTES = 12
+        private const val GCM_TAG_BITS = 128
+        private const val LOG_TAG = "OpenWhisperSecrets"
     }
 }
 
@@ -123,4 +125,4 @@ internal fun canNeverBeDecrypted(error: Throwable): Boolean =
 
 /** The saved API key exists but could not be decrypted just now; it was kept. */
 class ApiKeyUnreadableException(cause: Throwable) :
-    Exception("The saved OpenAI API key could not be read just now. Try again.", cause)
+    Exception("The saved API key could not be read just now. Try again.", cause)

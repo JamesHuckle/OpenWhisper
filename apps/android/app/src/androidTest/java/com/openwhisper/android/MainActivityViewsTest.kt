@@ -76,14 +76,14 @@ class MainActivityViewsTest {
 
     /** The open and transcribe buttons of [name]'s row, or null when it has none. */
     private fun recordingRow(activity: MainActivity, name: String): LinearLayout? {
-        val rows = contentViews(activity)[16] as LinearLayout
+        val rows = contentViews(activity)[19] as LinearLayout
         return (0 until rows.childCount).map(rows::getChildAt).filterIsInstance<LinearLayout>()
             .singleOrNull { (it.getChildAt(0) as? Button)?.text?.startsWith("$name\n") == true }
     }
 
     /** The transcript panel directly below [name]'s row, or null when it has none. */
     private fun transcriptPanel(activity: MainActivity, name: String): LinearLayout? {
-        val rows = contentViews(activity)[16] as LinearLayout
+        val rows = contentViews(activity)[19] as LinearLayout
         val row = recordingRow(activity, name) ?: return null
         val next = rows.getChildAt(rows.indexOfChild(row) + 1) as? LinearLayout ?: return null
         return next.takeIf { it.getChildAt(0) !is Button }
@@ -135,10 +135,10 @@ class MainActivityViewsTest {
         assertPadding(views[1], 8, 24)
         assertLabel(views[10], context.getString(R.string.demo_mode_explanation), defaultSize, SECONDARY)
         assertPadding(views[10], 0, 0)
-        assertLabel(views[13], context.getString(R.string.audio_and_recovery), sp(19f), HEADING)
-        assertPadding(views[13], 26, 8)
-        assertLabel(views[15], "", defaultSize, SECONDARY)
-        assertPadding(views[15], 7, 7)
+        assertLabel(views[16], context.getString(R.string.audio_and_recovery), sp(19f), HEADING)
+        assertPadding(views[16], 26, 8)
+        assertLabel(views[18], "", defaultSize, SECONDARY)
+        assertPadding(views[18], 7, 7)
     }
 
     @Test
@@ -162,7 +162,7 @@ class MainActivityViewsTest {
     @Test
     fun mainScreenKeepsItsButtons() = onMainScreen { activity ->
         val views = contentViews(activity)
-        assertEquals(17, views.size)
+        assertEquals(20, views.size)
         assertButton(views[3], R.string.enable_accessibility)
         assertButton(views[5], R.string.grant_microphone)
         assertTrue(views[7] is EditText)
@@ -171,10 +171,17 @@ class MainActivityViewsTest {
         assertButton(clearButton(activity), R.string.clear)
         assertButton(saveButton(activity), R.string.save_securely)
         assertEquals(context.getString(R.string.demo_mode), (views[9] as Switch).text.toString())
-        assertButton(views[11], R.string.open_demo)
-        assertPadding(views[11], 20, 0)
-        assertButton(views[12], R.string.check_for_updates)
-        assertButton(views[14], R.string.transcribe_audio_file)
+        val proofreading = views[11] as Switch
+        assertEquals(context.getString(R.string.proofreading), proofreading.text.toString())
+        assertFalse("it sends what is typed, so it starts off", proofreading.isChecked)
+        assertEquals(View.GONE, views[13].visibility)
+        proofreading.isChecked = true
+        assertEquals("its key shows only while it is on", View.VISIBLE, views[13].visibility)
+        proofreading.isChecked = false
+        assertButton(views[14], R.string.open_demo)
+        assertPadding(views[14], 20, 0)
+        assertButton(views[15], R.string.check_for_updates)
+        assertButton(views[17], R.string.transcribe_audio_file)
     }
 
     @Test

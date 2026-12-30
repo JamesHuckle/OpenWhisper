@@ -7,6 +7,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Rect
@@ -38,9 +39,15 @@ import com.openwhisper.android.overlay.OverlayDecision
 import com.openwhisper.android.overlay.OverlayKeyGeometry
 import com.openwhisper.android.overlay.OverlayPolicy
 import com.openwhisper.android.overlay.ScreenRect
+import com.openwhisper.android.proofread.NativeProofreader
+import com.openwhisper.android.proofread.ProofreadController
+import com.openwhisper.android.proofread.Replacement
+import com.openwhisper.android.proofread.cursorAfter
+import com.openwhisper.android.settings.SecureApiKeyStore
 import com.openwhisper.android.settings.SettingsRepository
 import com.openwhisper.android.update.DailyUpdateCheck
 import com.openwhisper.android.update.UpdateNotifier
+import java.io.File
 import java.util.concurrent.Executor
 
 class OpenWhisperAccessibilityService : AccessibilityService() {
@@ -53,11 +60,18 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
     private lateinit var coordinator: DictationCoordinator
     private lateinit var overlay: DictationOverlayWindow
     private var refreshQueued = false
+    private val proofreadExecutor = namedExecutor("openwhisper-proofread")
+    private lateinit var editors: AccessibilityEditorProvider
+    private lateinit var proofreading: ProofreadController
+    private lateinit var fixesOverlay: ProofreadOverlay
+    private var waitingCheck: Runnable? = null
+    private val settingsListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> listenForTypingIfProofreading() }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         settings = SettingsRepository(this)
-        val editorProvider = AccessibilityEditorProvider(
+        editors = AccessibilityEditorProvider(
             windowRoots = {
                 windows
                     .asSequence()
@@ -68,11 +82,11 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
         focusedFields = FocusedFieldLookup(
             focusedNode = ::inputFocus,
             focusKey = ::focusKey,
-            editorFor = editorProvider::focusedEditor,
+            editorFor = editors::focusedEditor,
             inputConnectionEditor = { inputConnectionEditor() },
         )
         val editorController = EditorSessionController(
-            accessibility = { editorProvider.focusedEditor(inputFocus()) },
+            accessibility = { editors.focusedEditor(inputFocus()) },
             inputConnection = { inputConnectionEditor() },
         )
         val recordingStore = OpenWhisperApplication.recordings(this)
@@ -113,17 +127,23 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
             onTranscriptReady = ::copyTranscriptToClipboard,
             onNotInserted = { Toast.makeText(this, it, Toast.LENGTH_LONG).show() },
         )
+        startProofreading()
         createNotificationChannel()
-        UpdateNotifier.checkIfDue(this)
-        handler.postDelayed(updateCheck, DailyUpdateCheck.CHECK_INTERVAL_MS)
+        updateCheck.run()
         scheduleRefresh(100)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // The service listens only for focus and window changes (not typing), and
-        // each one may have moved focus to another field.
+        if (event?.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) return onTyped(event)
+        // Each focus or window change may have moved focus to another field.
         if (::focusedFields.isInitialized) focusedFields.forget()
         scheduleRefresh(80)
+    }
+
+    /** Heard only while proofreading is on. */
+    private fun onTyped(event: AccessibilityEvent) {
+        if (!::proofreading.isInitialized || event.isPassword) return
+        proofreading.onTyped(event.packageName?.toString().orEmpty())
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -142,7 +162,10 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         if (::coordinator.isInitialized) coordinator.cancel()
         if (::overlay.isInitialized) overlay.hide()
+        if (::fixesOverlay.isInitialized) fixesOverlay.hide()
+        if (::settings.isInitialized) settings.removeOnChange(settingsListener)
         backgroundExecutor.shutdownNow()
+        proofreadExecutor.shutdownNow()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
@@ -189,6 +212,88 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
                 if (!overlay.showFloating(context.movementBounds)) scheduleRefresh(250)
             }
         }
+        proofreading.onFieldMayHaveChanged()
+        placeFixes(context)
+    }
+
+    private fun placeFixes(context: OverlayContext) {
+        fixesOverlay.place(
+            key = overlay.dockedPosition.takeIf { coordinator.currentState is DictationState.Idle },
+            keyWidth = overlay.controlWidthPx,
+            keyboardTop = context.keyboardBounds?.top ?: 0,
+            displayWidth = context.displayBounds.right,
+        )
+    }
+
+    private fun startProofreading() {
+        val keys = SecureApiKeyStore(this, SecureApiKeyStore.GEMINI)
+        val proofreader = lazy { NativeProofreader(File(filesDir, "openproof").path) { keys.load() } }
+        proofreading = ProofreadController(
+            field = { editors.focusedEditor(inputFocus()) },
+            proofreader = { proofreader.value },
+            background = proofreadExecutor,
+            callbacks = Executor { handler.post(it) },
+            afterPause = { delayMs, task ->
+                waitingCheck?.let(handler::removeCallbacks)
+                waitingCheck = Runnable(task).also { handler.postDelayed(it, delayMs) }
+            },
+            replace = ::replaceInField,
+            show = { fixesOverlay.show(it) },
+            onError = {
+                Toast.makeText(
+                    this,
+                    getString(com.openwhisper.android.R.string.proofreading_failed, it),
+                    Toast.LENGTH_LONG,
+                ).show()
+            },
+        )
+        fixesOverlay = ProofreadOverlay(
+            context = this,
+            windowManager = getSystemService(WindowManager::class.java),
+            onAccept = proofreading::accept,
+            onIgnore = proofreading::ignore,
+        )
+        settings.onChange(settingsListener)
+        listenForTypingIfProofreading()
+    }
+
+    /** With proofreading off, Android never tells this service about typing. */
+    private fun listenForTypingIfProofreading() {
+        val info = serviceInfo ?: return
+        val typing = AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
+        val eventTypes = if (settings.proofreading) info.eventTypes or typing else info.eventTypes and typing.inv()
+        if (!settings.proofreading) proofreading.stop()
+        if (eventTypes == info.eventTypes) return
+        info.eventTypes = eventTypes
+        serviceInfo = info
+    }
+
+    /**
+     * Replaces only the mistake, through the input connection, so the rest of the
+     * field keeps its formatting. Where there is none (before Android 13) or it
+     * selects something else, the whole text is written instead.
+     */
+    private fun replaceInField(replacement: Replacement) {
+        val field = editors.focusedEditor(inputFocus()) ?: return
+        val before = field.snapshot()
+        val cursor = cursorAfter(before.selectionEnd, replacement)
+        fun writeWhole() {
+            field.setText(before.text.replaceRange(replacement.start, replacement.end, replacement.text))
+            field.setSelection(cursor)
+        }
+        val connection = inputConnectionEditor() ?: return writeWhole()
+        connection.select(replacement.start, replacement.end)
+        // The keyboard must first let go of the word it is still composing, or the
+        // fix would replace that word instead of the selection.
+        handler.postDelayed({
+            val selected = connection.snapshot()?.let { it.text.substring(it.selectionStart, it.selectionEnd) }
+            if (selected == replacement.original) {
+                connection.commitText(replacement.text)
+                connection.select(cursor, cursor)
+            } else if (editors.focusedEditor(inputFocus())?.snapshot()?.text == before.text) {
+                writeWhole()
+            }
+        }, KEYBOARD_SETTLE_MS)
     }
 
     private fun inputFocus(): AccessibilityNodeInfo? =
@@ -283,5 +388,6 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
     private companion object {
         const val NOTIFICATION_CHANNEL = "openwhisper_dictation"
         const val NOTIFICATION_ID = 7001
+        const val KEYBOARD_SETTLE_MS = 150L
     }
 }

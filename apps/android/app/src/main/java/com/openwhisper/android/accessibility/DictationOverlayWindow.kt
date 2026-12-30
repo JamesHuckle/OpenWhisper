@@ -45,6 +45,9 @@ class DictationOverlayWindow(
     private var floatingPosition: NormalizedOverlayPosition? = null
     val isFloating: Boolean
         get() = floating
+    /** Where the key sits beside the keyboard, or null while it is hidden or floating. */
+    val dockedPosition: ScreenPoint?
+        get() = laidOutPosition.takeIf { attached && !floating }
     private var touchDown = false
     private var dragActive = false
     private var gestureCancelled = false

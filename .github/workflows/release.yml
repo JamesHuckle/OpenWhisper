@@ -103,6 +103,9 @@ jobs:
       - name: Android unit tests
         working-directory: apps/android
         run: sh ./gradlew --no-daemon testDebugUnitTest
+      - name: Proofreading engine tests
+        working-directory: apps/android/proofreader
+        run: cargo test --locked
       - name: Main screen tests under Robolectric
         run: JAVA_HOME="$JAVA_HOME_21_X64" scripts/test-android-linux.sh --robolectric '*MainActivityViewsTest*'
 
@@ -182,8 +185,28 @@ jobs:
             artifacts/macos-release/OpenWhisper_${{ needs.plan.outputs.version }}_aarch64.app.tar.gz
             artifacts/macos-release/OpenWhisper_${{ needs.plan.outputs.version }}_aarch64.app.tar.gz.sig
 
-  build-android:
+  # The proofreading engine, built on Linux, whose runners have Android's NDK.
+  build-android-proofreader:
     needs: [plan, test-web, test-desktop, test-android]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      needs.plan.outputs.release == 'true' && needs.plan.outputs.reuse != 'android'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/android/proofreader
+      - run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" scripts/build-android-proofreader.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-proofreader
+          if-no-files-found: error
+          path: apps/android/app/src/main/jniLibs
+
+  build-android:
+    needs: [plan, build-android-proofreader]
     if: >-
       github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
       needs.plan.outputs.release == 'true' && needs.plan.outputs.reuse != 'android'
@@ -222,6 +245,10 @@ jobs:
           $keystore = Join-Path $env:RUNNER_TEMP "openwhisper-release.jks"
           [IO.File]::WriteAllBytes($keystore, [Convert]::FromBase64String($env:KEYSTORE_BASE64))
           "OPENWHISPER_ANDROID_KEYSTORE=$keystore" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-proofreader
+          path: apps/android/app/src/main/jniLibs
       - name: Build, sign and check the Android APK
         shell: pwsh
         env:
@@ -262,6 +289,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
+          pattern: "*-release"
           merge-multiple: true
       - name: Publish ${{ needs.plan.outputs.tag }} through a checked draft
         env:

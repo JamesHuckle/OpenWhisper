@@ -43,12 +43,8 @@ import java.io.File
 class MainActivity : Activity() {
     private lateinit var accessibilityStatus: TextView
     private lateinit var microphoneStatus: TextView
-    private lateinit var keyStatus: TextView
-    private lateinit var apiKeyField: EditText
-    // True until the field has shown the saved key, or Save or Clear has
-    // replaced it. Save must not delete that key as an empty one; Clear does.
-    private var fieldLacksSavedKey = true
-    private lateinit var secretStore: SecureApiKeyStore
+    private lateinit var openAiKey: ApiKeySection
+    private lateinit var geminiKey: ApiKeySection
     private lateinit var settingsRepository: SettingsRepository
     private lateinit var recordingStore: RecordingStore
     private lateinit var transcriptions: TranscriptionManager
@@ -89,7 +85,10 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        secretStore = SecureApiKeyStore(this)
+        openAiKey = ApiKeySection(R.string.api_key_label, R.string.api_key_hint, SecureApiKeyStore(this))
+        geminiKey = ApiKeySection(
+            R.string.gemini_key_label, R.string.gemini_key_hint, SecureApiKeyStore(this, SecureApiKeyStore.GEMINI),
+        )
         settingsRepository = SettingsRepository(this)
         recordingStore = OpenWhisperApplication.recordings(this)
         transcriptions = OpenWhisperApplication.transcriptions(this)
@@ -166,42 +165,7 @@ class MainActivity : Activity() {
         content.addView(microphoneStatus)
         content.addView(button(getString(R.string.grant_microphone)) { requestAudioPermissions() })
 
-        keyStatus = statusRow(getString(R.string.api_key_label), paddingTopDp = 22)
-        content.addView(keyStatus)
-        // Its text is set by refreshStatus.
-        apiKeyField = EditText(this).apply {
-            hint = getString(R.string.api_key_hint)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-            contentDescription = getString(R.string.api_key_label)
-        }
-        content.addView(apiKeyField)
-        content.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            addView(button(getString(R.string.clear)) {
-                secretStore.clear()
-                fieldLacksSavedKey = false
-                apiKeyField.text.clear()
-                refreshStatus()
-            })
-            addView(button(getString(R.string.save_securely)) {
-                if (fieldLacksSavedKey && apiKeyField.text.isBlank()) {
-                    refreshStatus()
-                    return@button
-                }
-                runCatching { secretStore.save(apiKeyField.text.toString()) }
-                    .onSuccess {
-                        fieldLacksSavedKey = false
-                        apiKeyField.setText(apiKeyField.text.toString().trim())
-                        apiKeyField.setSelection(apiKeyField.text.length)
-                    }
-                    .onFailure {
-                        showMessage(R.string.api_key_save_failed_title, getString(R.string.api_key_save_failed_message))
-                    }
-                refreshStatus()
-            })
-        })
+        openAiKey.addTo(content)
 
         content.addView(Switch(this).apply {
             text = getString(R.string.demo_mode)
@@ -211,6 +175,8 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, checked -> settingsRepository.demoMode = checked }
         })
         content.addView(label(getString(R.string.demo_mode_explanation)))
+
+        addProofreading(content)
 
         content.addView(button(getString(R.string.open_demo)) {
             startActivity(Intent(this, DemoTargetActivity::class.java))
@@ -554,16 +520,90 @@ class MainActivity : Activity() {
                 R.string.not_granted
             },
         )
-        onStorageThread({ runCatching { secretStore.load() } }) { loaded ->
+        openAiKey.refresh()
+        geminiKey.refresh()
+    }
+
+    /** The spelling and grammar switch; its Gemini key shows only while it is on. */
+    private fun addProofreading(content: LinearLayout) {
+        val keyRows = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = visibleWhen(settingsRepository.proofreading)
+        }
+        geminiKey.addTo(keyRows)
+        content.addView(Switch(this).apply {
+            text = getString(R.string.proofreading)
+            textSize = 16f
+            isChecked = settingsRepository.proofreading
+            setPadding(0, dp(22), 0, dp(10))
+            setOnCheckedChangeListener { _, checked ->
+                settingsRepository.proofreading = checked
+                keyRows.visibility = visibleWhen(checked)
+            }
+        })
+        content.addView(label(getString(R.string.proofreading_explanation)))
+        content.addView(keyRows)
+    }
+
+    private fun visibleWhen(on: Boolean) = if (on) View.VISIBLE else View.GONE
+
+    /** An API key's status, its field, and the Clear and Save buttons. */
+    private inner class ApiKeySection(private val name: Int, private val hint: Int, private val store: SecureApiKeyStore) {
+        private val status = statusRow(getString(name), paddingTopDp = 22)
+
+        // Its text is set by refresh.
+        private val field = EditText(this@MainActivity).apply {
+            hint = getString(this@ApiKeySection.hint)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            contentDescription = getString(name)
+        }
+
+        // True until the field has shown the saved key, or Save or Clear has
+        // replaced it. Save must not delete that key as an empty one; Clear does.
+        private var fieldLacksSavedKey = true
+
+        fun addTo(content: LinearLayout) {
+            content.addView(status)
+            content.addView(field)
+            content.addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                addView(button(getString(R.string.clear)) {
+                    store.clear()
+                    fieldLacksSavedKey = false
+                    field.text.clear()
+                    refresh()
+                })
+                addView(button(getString(R.string.save_securely)) { save() })
+            })
+        }
+
+        private fun save() {
+            if (!fieldLacksSavedKey || field.text.isNotBlank()) {
+                runCatching { store.save(field.text.toString()) }
+                    .onSuccess {
+                        fieldLacksSavedKey = false
+                        field.setText(field.text.toString().trim())
+                        field.setSelection(field.text.length)
+                    }
+                    .onFailure {
+                        showMessage(R.string.api_key_save_failed_title, getString(R.string.api_key_save_failed_message))
+                    }
+            }
+            refresh()
+        }
+
+        fun refresh() = onStorageThread({ runCatching { store.load() } }) { loaded ->
             val state = when {
                 loaded.isFailure -> R.string.saved_but_unreadable
                 loaded.getOrNull() == null -> R.string.not_saved
                 else -> R.string.saved_securely
             }
-            keyStatus.text = statusText(R.string.api_key_label, state)
+            status.text = statusText(name, state)
             // Never over or under what the user is entering.
-            if (fieldLacksSavedKey && loaded.isSuccess && apiKeyField.text.isEmpty() && !apiKeyField.isFocused) {
-                apiKeyField.setText(loaded.getOrNull().orEmpty())
+            if (fieldLacksSavedKey && loaded.isSuccess && field.text.isEmpty() && !field.isFocused) {
+                field.setText(loaded.getOrNull().orEmpty())
                 fieldLacksSavedKey = false
             }
         }
