@@ -59,9 +59,10 @@ Gemini API key; the key field shows only while the switch is on.
   sentences already checked show at once, without waiting for Gemini on new ones.
 - **How a fix is written:** `FixWriter` finds the mistake again in the input
   connection's own text (web pages count characters differently there), selects just
-  it, waits 150 ms for the keyboard to finish the word it is composing, and replaces
-  it, so everything else keeps its formatting. If it cannot place a fix it says so and
-  leaves the text alone. Before Android 13 the whole text is written instead.
+  it, waits 150 ms for the keyboard to finish the word it is composing (50 ms for each
+  further fix), and replaces it, so everything else keeps its formatting. Touches are
+  blocked meanwhile: a letter typed then would replace the selected word. If it cannot
+  place a fix it stops there and says so. Before Android 13 the whole text is written instead.
 - **Limit:** editors that expose no text through accessibility, only an input
   connection, are not checked.
 

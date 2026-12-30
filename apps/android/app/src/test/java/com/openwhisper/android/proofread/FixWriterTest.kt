@@ -3,8 +3,11 @@ package com.openwhisper.android.proofread
 import com.openwhisper.android.editor.EditorAvailability
 import com.openwhisper.android.editor.EditorSnapshot
 import com.openwhisper.android.editor.InputConnectionEditor
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FixWriterTest {
@@ -26,10 +29,22 @@ class FixWriterTest {
     }
 
     private var unplaced = 0
+    private var typingBlocked = false
+
+    @After
+    fun typingWorksAgain() = assertFalse(typingBlocked)
 
     private fun write(connection: Connection, accessibilityText: String, vararg fixes: Fix) =
-        FixWriter({ throw AssertionError("the whole text is never written") }, { connection }, { it() }, { unplaced += 1 })
-            .write(accessibilityText, fixes.toList())
+        FixWriter(
+            field = { throw AssertionError("the whole text is never written") },
+            connection = { connection },
+            afterDelay = { _, task ->
+                assertTrue("a letter typed while a mistake is selected would replace it", typingBlocked)
+                task()
+            },
+            blockTyping = { typingBlocked = it },
+            onUnplaced = { unplaced += 1 },
+        ).write(accessibilityText, fixes.toList())
 
     private fun fix(text: String, original: String, replacement: String, from: Int = 0): Fix {
         val start = text.indexOf(original, from)

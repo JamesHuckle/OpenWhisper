@@ -183,7 +183,8 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
         refreshQueued = true
         handler.postDelayed({
             refreshQueued = false
-            refreshOverlay()
+            // The window that blocks touches hides the keyboard from Android's window list.
+            if (!fixesOverlay.blocksTouches) refreshOverlay()
         }, delayMs)
     }
 
@@ -241,7 +242,11 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
         val writer = FixWriter(
             field = field,
             connection = { inputConnectionEditor() },
-            onceKeyboardSettles = { handler.postDelayed(it, KEYBOARD_SETTLE_MS) },
+            afterDelay = { delayMs, task -> handler.postDelayed(task, delayMs) },
+            blockTyping = { blocked ->
+                fixesOverlay.blockTouches(blocked)
+                scheduleRefresh(0)
+            },
             onUnplaced = { showToast(getString(com.openwhisper.android.R.string.fix_not_placed)) },
         )
         proofreading = ProofreadController(
@@ -373,6 +378,5 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
     private companion object {
         const val NOTIFICATION_CHANNEL = "openwhisper_dictation"
         const val NOTIFICATION_ID = 7001
-        const val KEYBOARD_SETTLE_MS = 150L
     }
 }

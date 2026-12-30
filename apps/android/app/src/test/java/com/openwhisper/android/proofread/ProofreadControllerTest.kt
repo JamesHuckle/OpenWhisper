@@ -23,7 +23,7 @@ class ProofreadControllerTest {
     private val errors = mutableListOf<String>()
     private var shown = emptyList<Fix>()
     private val everShown = mutableListOf<List<Fix>>()
-    private val writer = FixWriter({ field }, { null }, { it() }, { errors += "unplaced" })
+    private val writer = FixWriter({ field }, { null }, { _, task -> task() }, {}, { errors += "unplaced" })
     private var answer = Proof(listOf(GO))
     private var known = Proof(emptyList())
     private var waiting: (() -> Unit)? = null

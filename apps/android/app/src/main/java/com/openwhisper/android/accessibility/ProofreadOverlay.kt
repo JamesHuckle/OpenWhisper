@@ -56,6 +56,17 @@ class ProofreadOverlay(
         addView(rows)
     })
 
+    private val touchBlocker = OverlayWindow(windowManager, View(context))
+    var blocksTouches = false
+        private set
+
+    /** Swallows every touch on the screen while [blocked]. */
+    fun blockTouches(blocked: Boolean) {
+        blocksTouches = blocked
+        val whole = WindowManager.LayoutParams.MATCH_PARENT
+        if (blocked) touchBlocker.show(0, 0, whole, whole) else touchBlocker.hide()
+    }
+
     fun show(fixes: List<Fix>) {
         this.fixes = fixes
         if (fixes.isEmpty()) listOpen = false
@@ -71,7 +82,10 @@ class ProofreadOverlay(
         draw()
     }
 
-    fun hide() = place(null, 0, 0, 0)
+    fun hide() {
+        blockTouches(false)
+        place(null, 0, 0, 0)
+    }
 
     private fun toggleList() {
         listOpen = !listOpen

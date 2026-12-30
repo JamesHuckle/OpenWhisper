@@ -18,7 +18,7 @@
     <string name="gemini_key_label">Gemini API key</string>
     <string name="gemini_key_hint">From aistudio.google.com/apikey</string>
     <string name="proofreading_failed">Spelling check: %1$s</string>
-    <string name="fix_not_placed">Couldn’t place this fix, so your text was left as it was.</string>
+    <string name="fix_not_placed">Couldn’t make every fix. Please check your text.</string>
     <string name="accept_fix">Accept</string>
     <string name="accept_all">Accept all</string>
     <string name="ignore_fix">Ignore</string>

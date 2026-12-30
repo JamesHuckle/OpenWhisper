@@ -15,34 +15,50 @@ class FixWriter(
     private val field: () -> EditableNode?,
     /** Null before Android 13, where the whole text is written instead. */
     private val connection: () -> InputConnectionEditor?,
-    /** Runs the task once the keyboard has let go of the word it is composing. */
-    private val onceKeyboardSettles: (() -> Unit) -> Unit,
-    /** A fix could not be placed; the text was left alone. */
+    private val afterDelay: (delayMs: Long, task: () -> Unit) -> Unit,
+    /** True while mistakes are being selected and replaced: a letter typed then would replace one instead. */
+    private val blockTyping: (Boolean) -> Unit,
+    /** A fix could not be placed, so it and those before it were not written. */
     private val onUnplaced: () -> Unit,
 ) {
     /** [fixes] were found in [text], the field's accessibility text. */
     fun write(text: String, fixes: List<Fix>) {
         val lastFirst = fixes.sortedByDescending(Fix::start)
-        if (connection() == null) writeWhole(text, lastFirst) else writeNext(text, lastFirst)
+        val before = connection()?.snapshot()
+        when {
+            connection() == null -> writeWhole(text, lastFirst)
+            before == null -> onUnplaced()
+            else -> {
+                blockTyping(true)
+                writeNext(text, lastFirst, before.offset + before.selectionEnd, KEYBOARD_SETTLE_MS)
+            }
+        }
     }
 
-    /** From the last fix to the first, so the ones still to write keep their places in [text]. */
-    private fun writeNext(text: String, lastFirst: List<Fix>) {
-        val fix = lastFirst.firstOrNull() ?: return
+    /**
+     * From the last fix to the first, so the ones still to write keep their places
+     * in [text]. Ends with the cursor back at [cursor], counted in the whole field.
+     */
+    private fun writeNext(text: String, lastFirst: List<Fix>, cursor: Int, settleMs: Long) {
         val editor = connection()
-        val before = editor?.snapshot()
-        val start = before?.let { sameOccurrence(fix, text, it.text) }
-        if (before == null || start == null) return onUnplaced()
-        val end = start + fix.original.length
-        editor.select(before.offset + start, before.offset + end)
-        onceKeyboardSettles {
-            val placed = editor.snapshot()?.selectedText() == fix.original
-            if (placed) editor.commitText(fix.replacement)
-            val cursor = before.selectionEnd
-            val restored = if (placed) cursorAfter(cursor, start, fix) else cursor
-            editor.select(before.offset + restored, before.offset + restored)
-            if (placed) writeNext(text.replaceRange(fix.start, fix.end, fix.replacement), lastFirst.drop(1)) else onUnplaced()
+        val fix = lastFirst.firstOrNull() ?: return finish(editor, cursor, placed = true)
+        val seen = editor?.snapshot()
+        val found = seen?.let { sameOccurrence(fix, text, it.text) }
+        if (seen == null || found == null) return finish(editor, cursor, placed = false)
+        val start = seen.offset + found
+        editor.select(start, start + fix.original.length)
+        afterDelay(settleMs) {
+            if (editor.snapshot()?.selectedText() != fix.original) return@afterDelay finish(editor, cursor, placed = false)
+            editor.commitText(fix.replacement)
+            val fixed = text.replaceRange(fix.start, fix.end, fix.replacement)
+            writeNext(fixed, lastFirst.drop(1), cursorAfter(cursor, start, fix), NEXT_FIX_MS)
         }
+    }
+
+    private fun finish(editor: InputConnectionEditor?, cursor: Int, placed: Boolean) {
+        editor?.select(cursor, cursor)
+        blockTyping(false)
+        if (!placed) onUnplaced()
     }
 
     private fun writeWhole(text: String, lastFirst: List<Fix>) {
@@ -51,6 +67,14 @@ class FixWriter(
         if (before.text != text) return
         field.setText(lastFirst.fold(text) { fixed, fix -> fixed.replaceRange(fix.start, fix.end, fix.replacement) })
         field.setSelection(lastFirst.fold(before.selectionEnd) { cursor, fix -> cursorAfter(cursor, fix.start, fix) })
+    }
+
+    private companion object {
+        /** The keyboard must let go of the word it is composing, or a fix would replace that word. */
+        const val KEYBOARD_SETTLE_MS = 150L
+
+        /** By the next fix it is composing nothing. */
+        const val NEXT_FIX_MS = 50L
     }
 }
 
