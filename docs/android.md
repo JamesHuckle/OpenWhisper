@@ -42,6 +42,32 @@ says why, the transcript is on the clipboard, and the microphone is ready for th
 next dictation at once. Only a transcript that could not be copied either is an
 error.
 
+## Spelling and grammar checks (OpenProof)
+
+Off until the user turns on **Check spelling and grammar (OpenProof)** and saves a
+Gemini API key; the key field shows only while the switch is on.
+
+- **What is read:** while the switch is off, Android does not tell the service about
+  typing at all: `TYPE_VIEW_TEXT_CHANGED` joins the service's event types only when it
+  is on. Password and sensitive fields are never read, and password managers and
+  terminals are never checked.
+- **What is sent:** 0.9 seconds after typing stops, each finished sentence goes to
+  Gemini, with the same prompt, guards and cache as OpenProof on the desktop. The
+  estimated spend is kept in `files/openproof/usage.csv`.
+- **What shows:** the number of mistakes on the microphone key's top edge. Tapping it
+  lists the fixes above the keyboard with Accept, Ignore and Accept all.
+- **How a fix is written:** `replaceInField` selects just the mistake through the
+  input connection (Android 13 and newer) so the rest keeps its formatting. It waits
+  150 ms first, for the keyboard to finish the word it is composing.
+- **Limit:** editors that expose no text through accessibility, only an input
+  connection, are not checked.
+
+The engine is OpenProof's own Rust crate `openproof-core`, at the commit pinned in
+`apps/android/proofreader/Cargo.toml`. `scripts/build-android-proofreader.sh` builds it
+into `app/src/main/jniLibs` (not in Git); a build without it runs, and says so when a
+check is tried. To take a newer engine, change `rev` there and run `cargo update -p
+openproof-core`.
+
 ## Architecture and safety boundaries
 
 - `OpenWhisperAccessibilityService` observes focus and IME windows, owns the
