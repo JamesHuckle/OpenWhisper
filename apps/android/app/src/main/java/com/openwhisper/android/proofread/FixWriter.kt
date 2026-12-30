@@ -40,26 +40,49 @@ class FixWriter(
 
     /**
      * From the last fix to the first, so the ones still to write keep their places
-     * in [text]. Ends with the cursor back at [cursor], counted in the whole field.
+     * in [text]. Ends with the cursor back at [cursor], counted in the whole field,
+     * after the letters in [typed], which arrived while a mistake was selected.
      */
-    private fun writeNext(text: String, lastFirst: List<Fix>, cursor: Int, settleMs: Long) {
+    private fun writeNext(text: String, lastFirst: List<Fix>, cursor: Int, settleMs: Long, typed: String = "") {
         val editor = connection()
-        val fix = lastFirst.firstOrNull() ?: return finish(editor, cursor, placed = true)
+        val fix = lastFirst.firstOrNull() ?: return finish(editor, cursor, typed, placed = true)
         val seen = editor?.snapshot()
         val found = seen?.let { sameOccurrence(fix, text, it.text) }
-        if (seen == null || found == null) return finish(editor, cursor, placed = false)
+        if (seen == null || found == null) return finish(editor, cursor, typed, placed = false)
         val start = seen.offset + found
         editor.select(start, start + fix.original.length)
         afterDelay(settleMs) {
-            if (editor.snapshot()?.selectedText() != fix.original) return@afterDelay finish(editor, cursor, placed = false)
-            editor.commitText(fix.replacement)
+            val late = replaceSelected(editor, Place(seen, found, fix))
+                ?: return@afterDelay finish(editor, cursor, typed, placed = false)
             val fixed = text.replaceRange(fix.start, fix.end, fix.replacement)
-            writeNext(fixed, lastFirst.drop(1), cursorAfter(cursor, start, fix), NEXT_FIX_MS)
+            writeNext(fixed, lastFirst.drop(1), cursorAfter(cursor, start, fix), NEXT_FIX_MS, typed + late)
         }
     }
 
-    private fun finish(editor: InputConnectionEditor?, cursor: Int, placed: Boolean) {
+    /**
+     * Writes the fix over its selected mistake. A slow phone can deliver a letter
+     * typed before the block into the selection, so the text is read back and the
+     * letters found there are returned. Null when the fix could not be written.
+     */
+    private fun replaceSelected(editor: InputConnectionEditor, place: Place): String? {
+        val now = editor.snapshot() ?: return null
+        val replaced = if (now.selectedText() == place.fix.original) "" else place.typedOver(now) ?: return null
+        if (replaced.isNotEmpty() && !select(editor, place, replaced)) return null
+        editor.commitText(place.fix.replacement)
+        val written = editor.snapshot()?.let(place::inside).orEmpty()
+        val beside = lettersBeside(place.fix.replacement, written)
+        if (beside.isNotEmpty() && select(editor, place, written)) editor.commitText(place.fix.replacement)
+        return replaced + beside
+    }
+
+    private fun select(editor: InputConnectionEditor, place: Place, inside: String): Boolean {
+        editor.select(place.start, place.start + inside.length)
+        return editor.snapshot()?.selectedText() == inside
+    }
+
+    private fun finish(editor: InputConnectionEditor?, cursor: Int, typed: String, placed: Boolean) {
         editor?.select(cursor, cursor)
+        if (typed.isNotEmpty()) editor?.commitText(typed)
         blockTyping(false)
         if (!placed) onUnplaced()
     }
@@ -82,6 +105,35 @@ class FixWriter(
         /** By the next fix it is composing nothing. */
         const val NEXT_FIX_MS = 50L
     }
+}
+
+/** Where [fix] goes: [found] characters into [seen], read before its mistake was selected. */
+private class Place(seen: EditorSnapshot, found: Int, val fix: Fix) {
+    /** Counted in the whole field. */
+    val start = seen.offset + found
+    private val before = seen.text.substring(0, found).takeLast(CONTEXT)
+    private val after = seen.text.substring(found + fix.original.length).take(CONTEXT)
+
+    /** What now stands where the mistake was, or null when the text around it has changed. */
+    fun inside(now: EditorSnapshot): String? {
+        val from = start - now.offset
+        if (from !in 0..now.text.length || !now.text.substring(0, from).endsWith(before)) return null
+        val to = if (after.isEmpty()) now.text.length else now.text.indexOf(after, from)
+        return if (to < 0) null else now.text.substring(from, to)
+    }
+
+    /** The letters that replaced the selected mistake; the cursor stands right after them. */
+    fun typedOver(now: EditorSnapshot): String? = inside(now)?.takeIf {
+        it.isNotEmpty() && it != fix.original &&
+            now.selectionStart == now.selectionEnd && now.offset + now.selectionEnd == start + it.length
+    }
+}
+
+/** The letters typed just before or after [replacement] in [written]. */
+private fun lettersBeside(replacement: String, written: String): String = when {
+    written.endsWith(replacement) -> written.removeSuffix(replacement)
+    written.startsWith(replacement) -> written.removePrefix(replacement)
+    else -> ""
 }
 
 private fun EditorSnapshot.selectedText() =

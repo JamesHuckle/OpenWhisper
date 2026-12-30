@@ -260,7 +260,10 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
             },
             write = writer::write,
             show = { fixesOverlay.show(it); scheduleRefresh(0) },
-            onError = { showToast(getString(com.openwhisper.android.R.string.proofreading_failed, it)) },
+            onError = {
+                Log.w("OpenWhisperProofread", "The check failed: $it")
+                showToast(getString(com.openwhisper.android.R.string.proofreading_failed, it))
+            },
         )
         fixesOverlay = ProofreadOverlay(
             context = this,

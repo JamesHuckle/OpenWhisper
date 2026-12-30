@@ -12,7 +12,7 @@ import org.junit.Test
 
 class FixWriterTest {
     /** A field as its input connection sees it. Its text begins [offset] characters into the whole. */
-    private class Connection(var text: String, private val offset: Int = 0) : InputConnectionEditor {
+    private open class Connection(var text: String, private val offset: Int = 0) : InputConnectionEditor {
         var selection = text.length to text.length
         var ignoresSelecting = false
         override val stableId = "connection"
@@ -20,6 +20,18 @@ class FixWriterTest {
         override fun surroundingText() = EditorSnapshot(text, selection.first, selection.second, offset)
         override fun select(start: Int, end: Int) {
             if (!ignoresSelecting) selection = start - offset to end - offset
+        }
+        /** Letters a slow phone delivers on the nth reading (from 1) after the mistake is selected. */
+        var lateLetters: Pair<Int, String>? = null
+        private var readings = 0
+        override fun snapshot(): EditorSnapshot {
+            val (reading, letters) = lateLetters ?: return surroundingText()
+            if (selection.first != selection.second || readings > 0) readings += 1
+            if (readings == reading) {
+                lateLetters = null
+                commitText(letters)
+            }
+            return surroundingText()
         }
         override fun commitText(text: String): Boolean {
             this.text = this.text.replaceRange(selection.first, selection.second, text)
@@ -81,6 +93,35 @@ class FixWriterTest {
         write(connection, text, fix(text, "go", "goes"))
         assertEquals("She goes home. Tomor", connection.text)
         assertEquals(connection.text.length, connection.selection.second)
+    }
+
+    @Test
+    fun aLetterDeliveredLateOverASelectedMistakeGoesBackToTheCursor() {
+        // 1: before the app reads the selection. 2: after the fix is written.
+        for (reading in 1..2) {
+            val text = "She go home. My dog bark. Tomor"
+            val connection = Connection(text)
+            connection.lateLetters = reading to "r"
+            write(connection, text, fix(text, "go", "goes"), fix(text, "bark", "barks"))
+            assertEquals("She goes home. My dog barks. Tomorr", connection.text)
+            assertEquals(connection.text.length, connection.selection.second)
+        }
+        assertEquals(0, unplaced)
+    }
+
+    @Test
+    fun aLetterBetweenTheCheckAndTheWriteGoesBackToTheCursor() {
+        // The film of 30 Dec 2026: "bark" was still selected when checked, then came "r", then "barks".
+        val text = "My dog bark. Tomor"
+        val connection = object : Connection(text) {
+            private var late: String? = "r"
+            override fun commitText(text: String): Boolean {
+                late?.let { late = null; super.commitText(it) }
+                return super.commitText(text)
+            }
+        }
+        write(connection, text, fix(text, "bark", "barks"))
+        assertEquals("My dog barks. Tomorr", connection.text)
     }
 
     @Test
