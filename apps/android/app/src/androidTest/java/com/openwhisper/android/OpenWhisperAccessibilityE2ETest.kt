@@ -6,13 +6,17 @@ import android.content.Intent
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.LinearLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.openwhisper.android.demo.DemoTargetActivity
 import com.openwhisper.android.demo.InputConnectionOnlyView
+import com.openwhisper.android.demo.WebBoxActivity
 import com.openwhisper.android.overlay.OverlayKeyGeometry
 import java.io.FileInputStream
 import org.junit.After
@@ -164,12 +168,171 @@ class OpenWhisperAccessibilityE2ETest {
         })
     }
 
+    @Test
+    fun insertsIntoABoxThatMovedWhileRecordingWithTheCursorAfterTheTranscript() {
+        focusEditor(R.id.demo_editor)
+        setEditorText("Alpha omega", cursor = 5)
+
+        dictate { onContent { it.setPadding(it.paddingLeft, it.paddingTop + 60, it.paddingRight, it.paddingBottom) } }
+
+        assertEditorBecomes("Alpha $TRANSCRIPT omega", cursor = "Alpha $TRANSCRIPT".length)
+    }
+
+    @Test
+    fun insertsBesideTextTypedWhileRecording() {
+        focusEditor(R.id.demo_editor)
+        setEditorText("Alpha", cursor = 5)
+
+        dictate {
+            setEditorText("Alpha beta", cursor = 10)
+            // The keyboard still underlines the word being typed.
+            instrumentation.runOnMainSync {
+                activity.findViewById<EditText>(R.id.demo_editor)
+                    .onCreateInputConnection(EditorInfo()).setComposingRegion(6, 10)
+            }
+        }
+
+        assertEditorBecomes("Alpha beta $TRANSCRIPT", cursor = "Alpha beta $TRANSCRIPT".length)
+    }
+
+    @Test
+    fun insertsIntoAnEmptyBoxWithoutItsHint() {
+        focusEditor(R.id.demo_editor)
+        setEditorText("", cursor = 0)
+
+        dictate()
+
+        assertEditorBecomes(TRANSCRIPT, cursor = TRANSCRIPT.length)
+    }
+
+    @Test
+    fun insertsIntoTheBoxTappedLastWhileRecording() {
+        focusEditor(R.id.demo_editor)
+        val before = editorText(R.id.demo_editor)
+
+        dictate { focusEditor(R.id.demo_input_connection_only) }
+
+        assertTrue("The transcript did not follow the last tapped box", eventually(5_000) {
+            editorText(R.id.demo_input_connection_only) == "Existing note $TRANSCRIPT"
+        })
+        assertEquals(before, editorText(R.id.demo_editor))
+    }
+
+    @Test
+    fun insertsIntoTheLastBoxWhenNothingIsFocusedAnyMore() {
+        focusEditor(R.id.demo_editor)
+        setEditorText("Alpha", cursor = 5)
+
+        dictate {
+            onContent { content ->
+                activity.getSystemService(InputMethodManager::class.java)
+                    .hideSoftInputFromWindow(content.windowToken, 0)
+                content.requestFocus()
+            }
+            assertTrue("The keyboard did not close", eventually(5_000) {
+                !shell("dumpsys window").contains("mImeShowing=true")
+            })
+        }
+
+        assertEditorBecomes("Alpha $TRANSCRIPT", cursor = "Alpha $TRANSCRIPT".length)
+    }
+
+    @Test
+    fun neverInsertsIntoAPasswordBoxTappedWhileRecording() {
+        focusEditor(R.id.demo_editor)
+        val before = editorText(R.id.demo_editor)
+
+        dictate { focusEditor(R.id.demo_password) }
+
+        SystemClock.sleep(1_500)
+        assertEquals("", editorText(R.id.demo_password))
+        assertEquals(before, editorText(R.id.demo_editor))
+    }
+
+    @Test
+    fun leavesTheCursorAfterTheTranscriptInAWebTextArea() = assertWebBoxKeepsCursorAfterTranscript(
+        "<textarea id=box>Alpha omega</textarea>",
+        placeCursor = "box.setSelectionRange(5, 5)",
+        text = "box.value",
+        textBeforeCursor = "box.value.slice(0, box.selectionEnd)",
+    )
+
+    @Test
+    fun leavesTheCursorAfterTheTranscriptInAWebRichTextBox() = assertWebBoxKeepsCursorAfterTranscript(
+        "<div id=box contenteditable>Alpha omega</div>",
+        placeCursor = "getSelection().collapse(box.firstChild, 5)",
+        text = "box.textContent",
+        textBeforeCursor = "(() => { const r = getSelection().getRangeAt(0).cloneRange();" +
+            " r.setStart(box, 0); return r.toString() })()",
+    )
+
+    /** The page reports "text|text before the cursor" five times a second once it is tapped. */
+    private fun assertWebBoxKeepsCursorAfterTranscript(
+        box: String,
+        placeCursor: String,
+        text: String,
+        textBeforeCursor: String,
+    ) {
+        val context = instrumentation.targetContext
+        val report = WebBoxActivity.report(context.filesDir).apply { writeText("") }
+        val html = "<meta name=viewport content='width=device-width'>" +
+            "<style>#box { margin-top: 80px; width: 90%; height: 200px; font-size: 20px }</style>$box<script>" +
+            "reporter.report('loaded'); box.onclick = () => { box.onclick = null; $placeCursor;" +
+            "setInterval(() => reporter.report($text + '|' + $textBeforeCursor), 200) }</script>"
+        context.startActivity(
+            Intent(context, WebBoxActivity::class.java)
+                .putExtra(WebBoxActivity.EXTRA_HTML, html)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        assertTrue("The web page did not load", eventually(10_000) { report.readText() == "loaded" })
+        SystemClock.sleep(500)
+        val screen = context.resources.displayMetrics
+        tap(screen.widthPixels / 2, (180 * screen.density).toInt())
+        assertTrue("The web box was not focused", eventually(5_000) { report.readText() == "Alpha omega|Alpha" })
+
+        dictate()
+
+        val expected = "Alpha $TRANSCRIPT omega|Alpha $TRANSCRIPT"
+        eventually(5_000) { report.readText() == expected }
+        assertEquals(expected, report.readText())
+    }
+
+    /** Taps the microphone, runs [whileRecording], then taps it again to finish. */
+    private fun dictate(whileRecording: () -> Unit = {}) {
+        repeat(2) { press ->
+            val overlay = requireNotNull(waitForOverlay()) { "No microphone on screen for press ${press + 1}" }
+            tap(overlay.centerX, overlay.centerY)
+            SystemClock.sleep(300)
+            if (press == 0) whileRecording()
+        }
+    }
+
+    private fun onContent(change: (LinearLayout) -> Unit) = instrumentation.runOnMainSync {
+        change(activity.findViewById<View>(R.id.demo_editor).parent as LinearLayout)
+    }
+
+    private fun setEditorText(text: String, cursor: Int) = instrumentation.runOnMainSync {
+        activity.findViewById<EditText>(R.id.demo_editor).apply {
+            setText(text)
+            setSelection(cursor)
+        }
+    }
+
+    private fun assertEditorBecomes(text: String, cursor: Int) {
+        eventually(5_000) { editorText(R.id.demo_editor) == text }
+        assertEquals(text, editorText(R.id.demo_editor))
+        instrumentation.runOnMainSync {
+            val editor = activity.findViewById<EditText>(R.id.demo_editor)
+            assertEquals(cursor to cursor, editor.selectionStart to editor.selectionEnd)
+        }
+    }
+
     private fun focusEditor(id: Int) {
         instrumentation.waitForIdleSync()
         assertTrue("The target editor did not receive input focus", eventually(5_000) {
             var focused = false
             instrumentation.runOnMainSync {
-                val editor = activity.findViewById<android.view.View>(id)
+                val editor = activity.findViewById<View>(id)
                 editor.requestFocus()
                 if (editor is EditText) editor.setSelection(editor.text.length)
                 focused = activity.currentFocus?.id == id
@@ -186,7 +349,7 @@ class OpenWhisperAccessibilityE2ETest {
     private fun editorText(id: Int): String {
         var text = ""
         instrumentation.runOnMainSync {
-            text = when (val editor = activity.findViewById<android.view.View>(id)) {
+            text = when (val editor = activity.findViewById<View>(id)) {
                 is EditText -> editor.text.toString()
                 is InputConnectionOnlyView -> editor.editorText()
                 else -> ""
@@ -345,6 +508,7 @@ class OpenWhisperAccessibilityE2ETest {
     }
 
     private companion object {
+        const val TRANSCRIPT = "OpenWhisper dictation works perfectly."
         val OVERLAY_FRAME = Regex(
             """Frames:.*?frame=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]""",
         )

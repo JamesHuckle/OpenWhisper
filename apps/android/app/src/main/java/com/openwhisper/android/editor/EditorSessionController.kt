@@ -9,21 +9,22 @@ data class EditorAvailability(
 
 /** A focused field dictation can read and write, through either channel. */
 interface DictationField {
-    val stableId: String
-
     /** The field's password and sensitive flags, read without copying its text. */
     val availability: EditorAvailability
 
     /** The field's text and selection, or null when it cannot be read safely. */
     fun snapshot(): EditorSnapshot?
 
-    /** Writes [plan], made from [captured], into the field. */
+    /** Writes [plan], made from [captured], into the field and leaves the cursor after the new text. */
     fun write(captured: EditorSnapshot, plan: InsertionPlan): Boolean
 }
 
 /** A field found in the accessibility tree: it replaces the whole text, then moves the cursor. */
 interface EditableNode : DictationField {
     override fun snapshot(): EditorSnapshot
+
+    /** Reads the field again; false when it has left the screen or takes no text any more. */
+    fun refresh(): Boolean
     fun setText(text: String): Boolean
     fun setSelection(cursor: Int): Boolean
 
@@ -49,71 +50,54 @@ interface InputConnectionEditor : DictationField {
     }
 }
 
-data class EditorSession(
-    val stableId: String,
-    val snapshot: EditorSnapshot,
-    val channel: EditorSessionChannel,
-)
-
-enum class EditorSessionChannel {
-    Accessibility,
-    InputConnection,
-}
-
 enum class EditorCommitResult {
     Committed,
-    FocusChanged,
-    ContentChanged,
+    NoField,
+    ProtectedField,
     Unsupported,
 }
 
 interface EditorSessionPort {
-    fun begin(): EditorSession?
-    fun commit(session: EditorSession, transcript: String): EditorCommitResult
+    /** Remembers the focused field; false when no field that allows dictation has focus. */
+    fun begin(): Boolean
+    fun commit(transcript: String): EditorCommitResult
 }
 
 /**
- * Captures the focused field when dictation starts and writes the transcript
- * into it when dictation ends. The accessibility editor wins; the input
- * connection is used only when the accessibility tree has no usable editor.
+ * Writes the transcript into the field that has focus when dictation ends, at its cursor
+ * then, wherever dictation started. When nothing has focus any more it goes into the field
+ * dictation started in, while that is still on screen.
+ *
+ * The keyboard's input connection comes first: it types like a keyboard, so every app
+ * leaves the cursor after the new text. Replacing the whole text through the accessibility
+ * tree is for fields without a usable connection (and Android 12 and older).
  */
 class EditorSessionController(
     private val accessibility: () -> EditableNode?,
     private val inputConnection: () -> InputConnectionEditor?,
 ) : EditorSessionPort {
-    override fun begin(): EditorSession? {
-        val accessibilityEditor = accessibility()
-        val channel = if (accessibilityEditor != null) {
-            EditorSessionChannel.Accessibility
-        } else {
-            EditorSessionChannel.InputConnection
-        }
-        val field = accessibilityEditor ?: inputConnection() ?: return null
-        if (!field.availability.allowsDictation) return null
-        val snapshot = field.snapshot() ?: return null
-        return EditorSession(field.stableId, snapshot, channel)
+    private var startField: EditableNode? = null
+
+    override fun begin(): Boolean {
+        val node = accessibility()
+        startField = node
+        // The node answers at once; a connection can wait seconds for a busy app.
+        val fields = listOfNotNull(node, inputConnection())
+        return fields.all { it.availability.allowsDictation } && fields.any { it.snapshot() != null }
     }
 
-    override fun commit(session: EditorSession, transcript: String): EditorCommitResult {
-        val accessibilityEditor = accessibility()
-        val field = when (session.channel) {
-            EditorSessionChannel.Accessibility -> accessibilityEditor
-            // An accessibility editor that appeared since the start takes over the input.
-            EditorSessionChannel.InputConnection ->
-                if (accessibilityEditor == null) inputConnection() else null
-        } ?: return EditorCommitResult.FocusChanged
-        if (field.stableId != session.stableId) return EditorCommitResult.FocusChanged
-        // The field may have become a password or sensitive field since the start.
-        if (!field.availability.allowsDictation) return EditorCommitResult.ContentChanged
-        val current = field.snapshot() ?: return EditorCommitResult.Unsupported
-        if (current != session.snapshot) return EditorCommitResult.ContentChanged
+    override fun commit(transcript: String): EditorCommitResult {
+        val fields = listOfNotNull(inputConnection(), accessibility())
+            .ifEmpty { listOfNotNull(startField?.takeIf { it.refresh() }) }
+        if (fields.isEmpty()) return EditorCommitResult.NoField
+        if (!fields.all { it.availability.allowsDictation }) return EditorCommitResult.ProtectedField
 
-        val plan = planInsertion(session.snapshot, transcript)
-        // A blank transcript has nothing to write.
-        return if (plan == null || field.write(session.snapshot, plan)) {
-            EditorCommitResult.Committed
-        } else {
-            EditorCommitResult.Unsupported
+        val written = fields.any { field ->
+            val current = field.snapshot() ?: return@any false
+            // A blank transcript has nothing to write.
+            val plan = planInsertion(current, transcript) ?: return@any true
+            field.write(current, plan)
         }
+        return if (written) EditorCommitResult.Committed else EditorCommitResult.Unsupported
     }
 }

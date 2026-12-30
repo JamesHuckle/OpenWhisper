@@ -6,5 +6,9 @@
             android:name=".demo.DemoTargetActivity"
             android:exported="true"
             tools:replace="android:exported" />
+        <activity
+            android:name=".demo.WebBoxActivity"
+            android:exported="false"
+            android:process=":web" />
     </application>
 </manifest>

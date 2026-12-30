@@ -2,8 +2,6 @@ package com.openwhisper.android.dictation
 
 import com.openwhisper.android.audio.ActiveRecording
 import com.openwhisper.android.editor.EditorCommitResult
-import com.openwhisper.android.editor.EditorSession
-import com.openwhisper.android.editor.EditorSessionChannel
 import com.openwhisper.android.editor.EditorSessionPort
 import com.openwhisper.android.editor.EditorSnapshot
 import com.openwhisper.android.recordings.RecordingStore
@@ -57,7 +55,7 @@ class DictationCoordinatorTest {
     @Test
     fun doesNotRecordWithoutSafeEditorSession() {
         val backend = FakeDictationBackend()
-        val editor = FakeEditorSessionPort(session = null)
+        val editor = FakeEditorSessionPort(hasField = false)
         val states = mutableListOf<DictationState>()
         val coordinator = DictationCoordinator({ backend }, editor, states::add)
 
@@ -318,19 +316,15 @@ private class FakeDictationBackend(
 }
 
 private class FakeEditorSessionPort(
-    private val session: EditorSession? = EditorSession(
-        "field-1",
-        EditorSnapshot("", 0, 0),
-        EditorSessionChannel.Accessibility,
-    ),
+    private val hasField: Boolean = true,
     private val commitResult: EditorCommitResult = EditorCommitResult.Committed,
 ) : EditorSessionPort {
     var committedText: String? = null
     var commitCount = 0
 
-    override fun begin(): EditorSession? = session
+    override fun begin(): Boolean = hasField
 
-    override fun commit(session: EditorSession, transcript: String): EditorCommitResult {
+    override fun commit(transcript: String): EditorCommitResult {
         commitCount += 1
         committedText = transcript
         return commitResult

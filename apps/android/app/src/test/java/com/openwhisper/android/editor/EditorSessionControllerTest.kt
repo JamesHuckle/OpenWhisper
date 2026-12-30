@@ -1,402 +1,203 @@
 package com.openwhisper.android.editor
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EditorSessionControllerTest {
-    private var accessibilityEditor: FakeEditableNode? = null
-    private var inputConnectionEditor: FakeInputConnectionEditor? = null
-    private var accessibilityLookups = 0
-    private var inputConnectionLookups = 0
+    private var node: FakeEditableNode? = null
+    private var connection: FakeInputConnectionEditor? = null
 
     private val controller = EditorSessionController(
-        accessibility = { accessibilityLookups += 1; accessibilityEditor },
-        inputConnection = { inputConnectionLookups += 1; inputConnectionEditor },
+        accessibility = { node },
+        inputConnection = { connection },
     )
 
-    // Accessibility channel
+    // Which field receives the transcript
 
     @Test
-    fun capturesSafeFocusedEditorAndCommitsAtOriginalSelection() {
-        val node = FakeEditableNode("field-1", EditorSnapshot("Hello world", 5, 5))
-        accessibilityEditor = node
+    fun writesIntoTheFieldFocusedAtTheEndWhereverDictationStarted() {
+        val started = FakeEditableNode(EditorSnapshot("One", 3, 3))
+        node = started
+        assertTrue(controller.begin())
 
-        val session = controller.begin()
-        val result = controller.commit(requireNotNull(session), " brave")
+        val focused = FakeEditableNode(EditorSnapshot("Two", 3, 3))
+        node = focused
+        assertEquals(EditorCommitResult.Committed, controller.commit("words"))
+        assertEquals("Two words", focused.setTextValue)
+        assertNull(started.setTextValue)
 
-        assertEquals(EditorCommitResult.Committed, result)
-        assertEquals("Hello brave world", node.setTextValue)
-        assertEquals(11, node.selectionValue)
+        val typedInto = FakeInputConnectionEditor(EditorSnapshot("Three", 5, 5))
+        node = null
+        connection = typedInto
+        assertEquals(EditorCommitResult.Committed, controller.commit("words"))
+        assertEquals(" words", typedInto.committedText)
     }
 
     @Test
-    fun refusesToLeakTranscriptWhenFocusMovesToAnotherField() {
-        val original = FakeEditableNode("field-1", EditorSnapshot("One", 3, 3))
-        val replacement = FakeEditableNode("field-2", EditorSnapshot("Two", 3, 3))
-        accessibilityEditor = original
-        val session = requireNotNull(controller.begin())
+    fun writesBesideTextTypedWhileRecording() {
+        node = FakeEditableNode(EditorSnapshot("One", 3, 3))
+        assertTrue(controller.begin())
 
-        accessibilityEditor = replacement
-        val result = controller.commit(session, " secret")
-
-        assertEquals(EditorCommitResult.FocusChanged, result)
-        assertNull(original.setTextValue)
-        assertNull(replacement.setTextValue)
+        val typed = FakeEditableNode(EditorSnapshot("One plus typing", 15, 15))
+        node = typed
+        assertEquals(EditorCommitResult.Committed, controller.commit("dictated"))
+        assertEquals("One plus typing dictated", typed.setTextValue)
     }
 
     @Test
-    fun refusesToOverwriteTextEditedWhileDictationWasRunning() {
-        val original = FakeEditableNode("field-1", EditorSnapshot("One", 3, 3))
-        accessibilityEditor = original
-        val session = requireNotNull(controller.begin())
+    fun writesIntoTheStartingFieldWhenNothingIsFocusedAnyMore() {
+        val started = FakeEditableNode(EditorSnapshot("One", 3, 3))
+        node = started
+        assertTrue(controller.begin())
 
-        accessibilityEditor = FakeEditableNode("field-1", EditorSnapshot("One plus typing", 15, 15))
-        val result = controller.commit(session, " dictated")
-
-        assertEquals(EditorCommitResult.ContentChanged, result)
-        assertNull(original.setTextValue)
+        node = null
+        assertEquals(EditorCommitResult.Committed, controller.commit("words"))
+        assertEquals("One words", started.setTextValue)
     }
 
     @Test
-    fun neverStartsSessionForPasswordOrSensitiveField() {
-        accessibilityEditor = FakeEditableNode(
-            "password",
-            EditorSnapshot("", 0, 0),
-            EditorAvailability(isPassword = true),
-        )
-        assertNull(controller.begin())
+    fun reportsNoFieldOnceTheStartingFieldHasLeftTheScreen() {
+        val started = FakeEditableNode(EditorSnapshot("One", 3, 3), onScreen = false)
+        node = started
+        assertTrue(controller.begin())
 
-        accessibilityEditor = FakeEditableNode(
-            "sensitive",
-            EditorSnapshot("", 0, 0),
-            EditorAvailability(isSensitive = true),
-        )
-        assertNull(controller.begin())
+        node = null
+        assertEquals(EditorCommitResult.NoField, controller.commit("words"))
+        assertNull(started.setTextValue)
     }
 
     @Test
-    fun neverCommitsIntoAFieldThatBecamePasswordOrSensitive() {
-        accessibilityEditor = FakeEditableNode("field-1", EditorSnapshot("One", 3, 3))
-        val session = requireNotNull(controller.begin())
+    fun aNewDictationForgetsTheEarlierStartingField() {
+        val earlier = FakeEditableNode(EditorSnapshot("One", 3, 3))
+        node = earlier
+        assertTrue(controller.begin())
 
-        val password = FakeEditableNode(
-            "field-1",
-            EditorSnapshot("One", 3, 3),
-            EditorAvailability(isPassword = true),
-        )
-        accessibilityEditor = password
-        assertEquals(EditorCommitResult.ContentChanged, controller.commit(session, " secret"))
-        assertNull(password.setTextValue)
-
-        val sensitive = FakeEditableNode(
-            "field-1",
-            EditorSnapshot("One", 3, 3),
-            EditorAvailability(isSensitive = true),
-        )
-        accessibilityEditor = sensitive
-        assertEquals(EditorCommitResult.ContentChanged, controller.commit(session, " secret"))
-        assertNull(sensitive.setTextValue)
+        node = null
+        connection = FakeInputConnectionEditor(EditorSnapshot("Two", 3, 3))
+        assertTrue(controller.begin())
+        connection = null
+        assertEquals(EditorCommitResult.NoField, controller.commit("words"))
+        assertNull(earlier.setTextValue)
     }
 
-    @Test
-    fun reportsEditorsThatRejectAccessibilityActions() {
-        accessibilityEditor = FakeEditableNode(
-            "field-1",
-            EditorSnapshot("Hello", 5, 5),
-            acceptSetText = false,
-        )
-
-        val result = controller.commit(requireNotNull(controller.begin()), " world")
-        assertEquals(EditorCommitResult.Unsupported, result)
-    }
-
-    // Input-connection channel
+    // Password and sensitive fields
 
     @Test
-    fun commitsOnlyThePlannedInsertionThroughTheInputConnection() {
-        val editor = FakeInputConnectionEditor(
-            stableId = "onenote-editor",
-            value = EditorSnapshot("Hello world", 5, 5),
-        )
-        inputConnectionEditor = editor
+    fun neverStartsInOrWritesToOrReadsAPasswordOrSensitiveField() {
+        for (flags in listOf(EditorAvailability(isPassword = true), EditorAvailability(isSensitive = true))) {
+            val safeNode = FakeEditableNode(EditorSnapshot("One", 3, 3))
+            val safeConnection = FakeInputConnectionEditor(EditorSnapshot("One", 3, 3))
+            val guardedNode = FakeEditableNode(EditorSnapshot("One", 3, 3), flags)
+            val guardedConnection = FakeInputConnectionEditor(EditorSnapshot("One", 3, 3), flags)
 
-        val result = controller.commit(requireNotNull(controller.begin()), "brave")
+            // One protected answer is enough, whichever channel gives it.
+            for ((shownNode, shownConnection) in listOf(
+                guardedNode to null,
+                null to guardedConnection,
+                guardedNode to safeConnection,
+                safeNode to guardedConnection,
+            )) {
+                node = shownNode
+                connection = shownConnection
+                assertFalse(controller.begin())
 
-        assertEquals(EditorCommitResult.Committed, result)
-        assertEquals(" brave", editor.committedText)
-    }
-
-    @Test
-    fun replacesTheCurrentSelectionThroughTheInputConnection() {
-        val editor = FakeInputConnectionEditor(
-            stableId = "onenote-editor",
-            value = EditorSnapshot("Hello old world", 6, 9),
-        )
-        inputConnectionEditor = editor
-
-        val result = controller.commit(requireNotNull(controller.begin()), "new")
-
-        assertEquals(EditorCommitResult.Committed, result)
-        assertEquals("new", editor.committedText)
-    }
-
-    @Test
-    fun rejectsChangedFocusOrContentBeforeCommit() {
-        inputConnectionEditor = FakeInputConnectionEditor("first", EditorSnapshot("One", 3, 3))
-        val focusSession = requireNotNull(controller.begin())
-        inputConnectionEditor = FakeInputConnectionEditor("second", EditorSnapshot("Two", 3, 3))
-        assertEquals(
-            EditorCommitResult.FocusChanged,
-            controller.commit(focusSession, "secret"),
-        )
-
-        inputConnectionEditor = FakeInputConnectionEditor("same", EditorSnapshot("One", 3, 3))
-        val contentSession = requireNotNull(controller.begin())
-        val changed = FakeInputConnectionEditor("same", EditorSnapshot("One changed", 11, 11))
-        inputConnectionEditor = changed
-        assertEquals(
-            EditorCommitResult.ContentChanged,
-            controller.commit(contentSession, "secret"),
-        )
-        assertNull(changed.committedText)
-    }
-
-    @Test
-    fun neverStartsForPasswordSensitiveOrBrokenEditors() {
-        inputConnectionEditor = FakeInputConnectionEditor(
-            "password",
-            EditorSnapshot("", 0, 0),
-            EditorAvailability(isPassword = true),
-        )
-        assertNull(controller.begin())
-
-        inputConnectionEditor = FakeInputConnectionEditor(
-            "sensitive",
-            EditorSnapshot("", 0, 0),
-            EditorAvailability(isSensitive = true),
-        )
-        assertNull(controller.begin())
-
-        inputConnectionEditor = FakeInputConnectionEditor(
-            "broken",
-            EditorSnapshot("text", -1, -1),
-        )
-        assertNull(controller.begin())
-    }
-
-    @Test
-    fun neverCommitsIntoAnInputConnectionThatBecamePasswordOrSensitive() {
-        inputConnectionEditor = FakeInputConnectionEditor("same", EditorSnapshot("One", 3, 3))
-        val session = requireNotNull(controller.begin())
-
-        val password = FakeInputConnectionEditor(
-            "same",
-            EditorSnapshot("One", 3, 3),
-            EditorAvailability(isPassword = true),
-        )
-        inputConnectionEditor = password
-        assertEquals(EditorCommitResult.ContentChanged, controller.commit(session, "secret"))
-        assertNull(password.committedText)
-
-        val sensitive = FakeInputConnectionEditor(
-            "same",
-            EditorSnapshot("One", 3, 3),
-            EditorAvailability(isSensitive = true),
-        )
-        inputConnectionEditor = sensitive
-        assertEquals(EditorCommitResult.ContentChanged, controller.commit(session, "secret"))
-        assertNull(sensitive.committedText)
-    }
-
-    @Test
-    fun neverReadsTheTextOfAPasswordOrSensitiveField() {
-        listOf(
-            EditorAvailability(isPassword = true),
-            EditorAvailability(isSensitive = true),
-        ).forEach { flags ->
-            val node = FakeEditableNode("same", EditorSnapshot("One", 3, 3), flags)
-            val input = FakeInputConnectionEditor("same", EditorSnapshot("One", 3, 3), flags)
-
-            accessibilityEditor = node
-            assertNull(controller.begin())
-            accessibilityEditor = FakeEditableNode("same", EditorSnapshot("One", 3, 3))
-            val accessibilitySession = requireNotNull(controller.begin())
-            accessibilityEditor = node
-            controller.commit(accessibilitySession, "secret")
-
-            accessibilityEditor = null
-            inputConnectionEditor = input
-            assertNull(controller.begin())
-            inputConnectionEditor = FakeInputConnectionEditor("same", EditorSnapshot("One", 3, 3))
-            val inputSession = requireNotNull(controller.begin())
-            inputConnectionEditor = input
-            controller.commit(inputSession, "secret")
-
-            assertEquals(0, node.textReads)
-            assertEquals(0, input.textReads)
+                node = FakeEditableNode(EditorSnapshot("Start", 5, 5))
+                connection = null
+                assertTrue(controller.begin())
+                node = shownNode
+                connection = shownConnection
+                assertEquals(EditorCommitResult.ProtectedField, controller.commit("secret"))
+            }
+            for (field in listOf(safeNode, guardedNode)) assertNull(field.setTextValue)
+            for (field in listOf(safeConnection, guardedConnection)) assertNull(field.committedText)
+            assertEquals(0, guardedNode.textReads)
+            assertEquals(0, guardedConnection.textReads)
         }
     }
 
     @Test
-    fun readsAvailabilityOnceAtStartAndOnceAtCommit() {
-        val node = FakeEditableNode("node", EditorSnapshot("Hi", 2, 2))
-        accessibilityEditor = node
+    fun neverWritesToAStartingFieldThatBecameAPassword() {
+        val started = FakeEditableNode(EditorSnapshot("One", 3, 3))
+        node = started
+        assertTrue(controller.begin())
 
-        val session = requireNotNull(controller.begin())
-        assertEquals(1, node.availabilityReads)
+        node = null
+        started.availability = EditorAvailability(isPassword = true)
+        assertEquals(EditorCommitResult.ProtectedField, controller.commit("secret"))
+        assertNull(started.setTextValue)
+    }
 
-        assertEquals(EditorCommitResult.Committed, controller.commit(session, "there"))
-        assertEquals(2, node.availabilityReads)
+    // How the transcript is written
+
+    @Test
+    fun typesOnlyTheNewTextThroughTheKeyboardConnectionWhenBothAreAvailable() {
+        val both = FakeEditableNode(EditorSnapshot("Hello old world", 6, 9))
+        val typedInto = FakeInputConnectionEditor(EditorSnapshot("Hello old world", 6, 9))
+        node = both
+        connection = typedInto
+
+        assertTrue(controller.begin())
+        assertEquals(EditorCommitResult.Committed, controller.commit("new"))
+        assertEquals("new", typedInto.committedText)
+        assertNull(both.setTextValue)
     }
 
     @Test
-    fun reportsChangedFocusWhenAnotherFieldIsPassword() {
-        accessibilityEditor = FakeEditableNode("field-1", EditorSnapshot("One", 3, 3))
-        val session = requireNotNull(controller.begin())
+    fun replacesTheTextAndMovesTheCursorAfterTheTranscriptWithoutAUsableConnection() {
+        for (unusable in listOf(null, FakeInputConnectionEditor(null), FakeInputConnectionEditor(EditorSnapshot("Hi", -1, -1)))) {
+            val field = FakeEditableNode(EditorSnapshot("Hello world", 5, 5))
+            node = field
+            connection = unusable
 
-        val password = FakeEditableNode(
-            "field-2",
-            EditorSnapshot("", 0, 0),
-            EditorAvailability(isPassword = true),
-        )
-        accessibilityEditor = password
-        assertEquals(EditorCommitResult.FocusChanged, controller.commit(session, "secret"))
-        assertNull(password.setTextValue)
+            assertTrue(controller.begin())
+            assertEquals(EditorCommitResult.Committed, controller.commit("brave"))
+            assertEquals("Hello brave world", field.setTextValue)
+            assertEquals("Hello brave".length, field.selectionValue)
+            assertNull(unusable?.committedText)
+        }
+    }
+
+    @Test
+    fun reportsFieldsThatCannotBeReadOrWritten() {
+        connection = FakeInputConnectionEditor(EditorSnapshot("text", -1, -1))
+        assertFalse(controller.begin())
+
+        connection = null
+        node = FakeEditableNode(EditorSnapshot("Hello", 5, 5), acceptSetText = false)
+        assertTrue(controller.begin())
+        assertEquals(EditorCommitResult.Unsupported, controller.commit("world"))
     }
 
     @Test
     fun commitsABlankTranscriptWithoutWriting() {
-        val node = FakeEditableNode("node", EditorSnapshot("Hi", 2, 2))
-        accessibilityEditor = node
-        val accessibilitySession = requireNotNull(controller.begin())
-        assertEquals(EditorCommitResult.Committed, controller.commit(accessibilitySession, "  "))
-        assertNull(node.setTextValue)
-        assertNull(node.selectionValue)
-
-        accessibilityEditor = null
-        assertEquals(EditorCommitResult.FocusChanged, controller.commit(accessibilitySession, "  "))
-
-        val input = FakeInputConnectionEditor("input", EditorSnapshot("Hi", 2, 2))
-        inputConnectionEditor = input
-        val inputSession = requireNotNull(controller.begin())
-        assertEquals(EditorCommitResult.Committed, controller.commit(inputSession, ""))
-        assertNull(input.committedText)
-    }
-
-    // Choosing the channel
-
-    @Test
-    fun prefersTheAccessibilityEditorWhenBothAreAvailable() {
-        val node = FakeEditableNode("node", EditorSnapshot("Hi", 2, 2))
-        val input = FakeInputConnectionEditor("input", EditorSnapshot("Hi", 2, 2))
-        accessibilityEditor = node
-        inputConnectionEditor = input
-
-        val session = requireNotNull(controller.begin())
-        assertEquals(EditorSessionChannel.Accessibility, session.channel)
-        assertEquals(EditorCommitResult.Committed, controller.commit(session, "there"))
-        assertEquals("Hi there", node.setTextValue)
-        assertNull(input.committedText)
-    }
-
-    @Test
-    fun usesTheInputConnectionOnlyWithoutAnAccessibilityEditor() {
-        val input = FakeInputConnectionEditor("input", EditorSnapshot("Hi", 2, 2))
-        inputConnectionEditor = input
-
-        val session = requireNotNull(controller.begin())
-        assertEquals(EditorSessionChannel.InputConnection, session.channel)
-        assertEquals(EditorCommitResult.Committed, controller.commit(session, "there"))
-        assertEquals(" there", input.committedText)
-    }
-
-    @Test
-    fun refusesAnInputConnectionCommitOnceAnAccessibilityEditorAppears() {
-        val input = FakeInputConnectionEditor("input", EditorSnapshot("Hi", 2, 2))
-        inputConnectionEditor = input
-        val session = requireNotNull(controller.begin())
-
-        val node = FakeEditableNode("node", EditorSnapshot("Hi", 2, 2))
-        accessibilityEditor = node
-        assertEquals(EditorCommitResult.FocusChanged, controller.commit(session, "there"))
-        assertNull(input.committedText)
-        assertNull(node.setTextValue)
-    }
-
-    @Test
-    fun refusesAnAccessibilitySessionWhenOnlyTheInputConnectionRemains() {
-        val node = FakeEditableNode("node", EditorSnapshot("Hi", 2, 2))
-        val input = FakeInputConnectionEditor("input", EditorSnapshot("Hi", 2, 2))
-        accessibilityEditor = node
-        inputConnectionEditor = input
-        val session = requireNotNull(controller.begin())
-
-        accessibilityEditor = null
-        assertEquals(EditorCommitResult.FocusChanged, controller.commit(session, "there"))
-        assertNull(input.committedText)
-    }
-
-    @Test
-    fun refusesAnInputConnectionWithTheSameIdAsTheCapturedAccessibilityEditor() {
-        val node = FakeEditableNode("same", EditorSnapshot("Hi", 2, 2))
-        val input = FakeInputConnectionEditor("same", EditorSnapshot("Hi", 2, 2))
-        accessibilityEditor = node
-        inputConnectionEditor = input
-        val session = requireNotNull(controller.begin())
-
-        accessibilityEditor = null
-        assertEquals(EditorCommitResult.FocusChanged, controller.commit(session, "there"))
-        assertNull(input.committedText)
-        assertNull(node.setTextValue)
-    }
-
-    @Test
-    fun refusesAnAccessibilityEditorWithTheSameIdAsTheCapturedInputConnection() {
-        val input = FakeInputConnectionEditor("same", EditorSnapshot("Hi", 2, 2))
-        inputConnectionEditor = input
-        val session = requireNotNull(controller.begin())
-
-        val node = FakeEditableNode("same", EditorSnapshot("Hi", 2, 2))
-        accessibilityEditor = node
-        assertEquals(EditorCommitResult.FocusChanged, controller.commit(session, "there"))
-        assertNull(input.committedText)
-        assertNull(node.setTextValue)
-    }
-
-    @Test
-    fun looksUpEachChannelAtMostOnceAtStart() {
-        accessibilityEditor = FakeEditableNode("node", EditorSnapshot("Hi", 2, 2))
-        inputConnectionEditor = FakeInputConnectionEditor("input", EditorSnapshot("Hi", 2, 2))
-        requireNotNull(controller.begin())
-        assertEquals(1, accessibilityLookups)
-        assertEquals(0, inputConnectionLookups)
-
-        accessibilityEditor = null
-        requireNotNull(controller.begin())
-        assertEquals(2, accessibilityLookups)
-        assertEquals(1, inputConnectionLookups)
+        val field = FakeEditableNode(EditorSnapshot("Hi", 2, 2))
+        node = field
+        assertTrue(controller.begin())
+        assertEquals(EditorCommitResult.Committed, controller.commit("  "))
+        assertNull(field.setTextValue)
+        assertNull(field.selectionValue)
     }
 }
 
 private class FakeEditableNode(
-    override val stableId: String,
     private val value: EditorSnapshot,
-    private val flags: EditorAvailability = EditorAvailability(),
+    override var availability: EditorAvailability = EditorAvailability(),
     private val acceptSetText: Boolean = true,
+    private val onScreen: Boolean = true,
 ) : EditableNode {
-    var availabilityReads = 0
     var textReads = 0
     var setTextValue: String? = null
     var selectionValue: Int? = null
-
-    override val availability: EditorAvailability
-        get() = flags.also { availabilityReads += 1 }
 
     override fun snapshot(): EditorSnapshot {
         textReads += 1
         return value
     }
+
+    override fun refresh(): Boolean = onScreen
 
     override fun setText(text: String): Boolean {
         if (!acceptSetText) return false
@@ -411,14 +212,13 @@ private class FakeEditableNode(
 }
 
 private class FakeInputConnectionEditor(
-    override val stableId: String,
-    private val value: EditorSnapshot,
+    private val value: EditorSnapshot?,
     override val availability: EditorAvailability = EditorAvailability(),
 ) : InputConnectionEditor {
     var textReads = 0
     var committedText: String? = null
 
-    override fun surroundingText(): EditorSnapshot {
+    override fun surroundingText(): EditorSnapshot? {
         textReads += 1
         return value
     }

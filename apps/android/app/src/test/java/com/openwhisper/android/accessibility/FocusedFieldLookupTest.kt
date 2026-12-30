@@ -19,13 +19,11 @@ class FocusedFieldLookupTest {
     @Test
     fun overlayDecisionReadsOnlyFlagsNeverTheFieldText() {
         val fields = TestFields(focused = "note")
-        fields.editors["note"] = TextlessEditor("note")
+        fields.editors["note"] = TextlessEditor()
         fields.editors["password"] = TextlessEditor(
-            "password",
             EditorAvailability(isPassword = true),
         )
         fields.editors["sensitive"] = TextlessEditor(
-            "sensitive",
             EditorAvailability(isSensitive = true),
         )
         val lookup = fields.lookup()
@@ -44,7 +42,7 @@ class FocusedFieldLookupTest {
     @Test
     fun refreshWithUnchangedFocusDoesOneLookup() {
         val fields = TestFields(focused = "note")
-        fields.editors["note"] = TextlessEditor("note")
+        fields.editors["note"] = TextlessEditor()
         val lookup = fields.lookup()
 
         repeat(5) { assertEquals(EditorAvailability(), lookup.focusedField()) }
@@ -70,9 +68,8 @@ class FocusedFieldLookupTest {
     @Test
     fun looksAgainWhenFocusMovesOrIsForgotten() {
         val fields = TestFields(focused = "note")
-        fields.editors["note"] = TextlessEditor("note")
+        fields.editors["note"] = TextlessEditor()
         fields.editors["password"] = TextlessEditor(
-            "password",
             EditorAvailability(isPassword = true),
         )
         val lookup = fields.lookup()
@@ -115,11 +112,12 @@ class FocusedFieldLookupTest {
     }
 
     private class TextlessEditor(
-        override val stableId: String,
         override val availability: EditorAvailability = EditorAvailability(),
     ) : EditableNode {
         override fun snapshot(): EditorSnapshot =
             throw AssertionError("The overlay must not copy the field's text")
+
+        override fun refresh(): Boolean = throw AssertionError("unexpected refresh")
 
         override fun setText(text: String): Boolean = throw AssertionError("unexpected write")
 
@@ -129,8 +127,6 @@ class FocusedFieldLookupTest {
     private class TextlessInputConnection(
         override val availability: EditorAvailability,
     ) : InputConnectionEditor {
-        override val stableId: String = "input"
-
         override fun surroundingText(): EditorSnapshot? =
             throw AssertionError("The overlay must not copy the field's text")
 
