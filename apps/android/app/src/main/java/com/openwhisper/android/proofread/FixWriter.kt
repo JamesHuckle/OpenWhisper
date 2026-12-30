@@ -24,12 +24,15 @@ class FixWriter(
     /** [fixes] were found in [text], the field's accessibility text. */
     fun write(text: String, fixes: List<Fix>) {
         val lastFirst = fixes.sortedByDescending(Fix::start)
-        val before = connection()?.snapshot()
-        when {
-            connection() == null -> writeWhole(text, lastFirst)
-            before == null -> onUnplaced()
-            else -> {
-                blockTyping(true)
+        if (connection() == null) return writeWhole(text, lastFirst)
+        blockTyping(true)
+        // A letter typed before the block works lands at the cursor as usual, so the cursor is read after it.
+        afterDelay(BLOCK_WORKS_MS) {
+            val before = connection()?.snapshot()
+            if (before == null) {
+                blockTyping(false)
+                onUnplaced()
+            } else {
                 writeNext(text, lastFirst, before.offset + before.selectionEnd, KEYBOARD_SETTLE_MS)
             }
         }
@@ -70,6 +73,9 @@ class FixWriter(
     }
 
     private companion object {
+        /** Android takes up to about 130 ms to send touches to the new blocking window (emulator, 30 Dec 2026). */
+        const val BLOCK_WORKS_MS = 200L
+
         /** The keyboard must let go of the word it is composing, or a fix would replace that word. */
         const val KEYBOARD_SETTLE_MS = 150L
 

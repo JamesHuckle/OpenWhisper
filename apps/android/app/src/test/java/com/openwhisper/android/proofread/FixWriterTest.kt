@@ -30,6 +30,7 @@ class FixWriterTest {
 
     private var unplaced = 0
     private var typingBlocked = false
+    private var typedBeforeTheBlockWorks: String? = null
 
     @After
     fun typingWorksAgain() = assertFalse(typingBlocked)
@@ -40,6 +41,8 @@ class FixWriterTest {
             connection = { connection },
             afterDelay = { _, task ->
                 assertTrue("a letter typed while a mistake is selected would replace it", typingBlocked)
+                typedBeforeTheBlockWorks?.let(connection::commitText)
+                typedBeforeTheBlockWorks = null
                 task()
             },
             blockTyping = { typingBlocked = it },
@@ -68,6 +71,16 @@ class FixWriterTest {
         val connection = Connection(text)
         write(connection, text, fix(text, "is", "are", from = 15))
         assertEquals("It is fine. The dogs are asleep. This is it.", connection.text)
+    }
+
+    @Test
+    fun aLetterTypedRightAfterAcceptLandsAtTheCursorAndOverwritesNothing() {
+        val text = "She go home. Tomo"
+        val connection = Connection(text)
+        typedBeforeTheBlockWorks = "r"
+        write(connection, text, fix(text, "go", "goes"))
+        assertEquals("She goes home. Tomor", connection.text)
+        assertEquals(connection.text.length, connection.selection.second)
     }
 
     @Test

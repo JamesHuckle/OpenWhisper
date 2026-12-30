@@ -61,7 +61,7 @@ Gemini API key; the key field shows only while the switch is on.
   connection's own text (web pages count characters differently there), selects just
   it, waits 150 ms for the keyboard to finish the word it is composing (50 ms for each
   further fix), and replaces it, so everything else keeps its formatting. Touches are
-  blocked meanwhile: a letter typed then would replace the selected word. If it cannot
+  blocked from 200 ms before the first selection, the time Android needs to start it: a letter typed then would replace the selected word. If it cannot
   place a fix it stops there and says so. Before Android 13 the whole text is written instead.
 - **Limit:** editors that expose no text through accessibility, only an input
   connection, are not checked.
