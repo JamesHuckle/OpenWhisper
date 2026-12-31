@@ -369,15 +369,21 @@ fn restore_pasteboard(pasteboard: &NSPasteboard, saved: &SavedPasteboard) {
 }
 
 /// Sends Cmd+V; false, sending nothing, when either key event cannot be made.
+/// The press carries only Command, even while the user still holds Ctrl. The
+/// release carries nothing: macOS takes the last event's flags as the keys
+/// still held, and a held Command makes the next insert copy instead of paste.
 fn press_command_v() -> bool {
-    let events = [true, false]
-        .map(|down| unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), KEY_V, down) });
+    let events = [(true, FLAG_COMMAND), (false, 0)].map(|(down, flags)| unsafe {
+        let event = CGEventCreateKeyboardEvent(std::ptr::null(), KEY_V, down);
+        if !event.is_null() {
+            CGEventSetFlags(event, flags);
+        }
+        event
+    });
     let made = events.iter().all(|event| !event.is_null());
     for event in events.into_iter().filter(|event| !event.is_null()) {
         unsafe {
             if made {
-                // Only Command, even while the user still holds Ctrl.
-                CGEventSetFlags(event, FLAG_COMMAND);
                 CGEventPost(HID_EVENT_TAP, event);
             }
             CFRelease(event);
