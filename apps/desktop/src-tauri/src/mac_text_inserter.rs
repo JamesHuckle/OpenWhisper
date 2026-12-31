@@ -23,7 +23,7 @@ use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
     NSApplicationActivationOptions, NSPasteboard, NSPasteboardItem, NSPasteboardType,
-    NSPasteboardTypeString, NSPasteboardWriting, NSRunningApplication, NSWorkspace,
+    NSPasteboardTypeString, NSPasteboardWriting, NSRunningApplication,
 };
 use objc2_foundation::{NSArray, NSData, NSString};
 use openwhisper_core::ctrl_space_shortcut::CTRL_SPACE;
@@ -126,6 +126,19 @@ extern "C" {
     fn CFRelease(object: *const c_void);
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct ProcessSerialNumber {
+    high: u32,
+    low: u32,
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn GetFrontProcess(process: *mut ProcessSerialNumber) -> i16;
+    fn GetProcessPID(process: *const ProcessSerialNumber, pid: *mut i32) -> i32;
+}
+
 #[link(name = "Carbon", kind = "framework")]
 extern "C" {
     /// On while a password field (or a terminal's secure entry) has focus.
@@ -145,12 +158,19 @@ static TRACKED_PID: AtomicI32 = AtomicI32::new(0);
 /// The app locked for the current recording.
 static SESSION: Mutex<Option<i32>> = Mutex::new(None);
 
+/// The frontmost app's process id (0: unknown), asked of macOS each time, on
+/// any thread. NSWorkspace's `frontmostApplication` often still names the
+/// previous app seconds after a switch, unless the app also observes
+/// NSWorkspace's activation notification.
 fn frontmost_pid() -> i32 {
-    #[allow(unused_unsafe)]
-    unsafe {
-        NSWorkspace::sharedWorkspace()
-            .frontmostApplication()
-            .map_or(0, |app| app.processIdentifier())
+    let mut process = ProcessSerialNumber::default();
+    let mut pid = 0;
+    let found =
+        unsafe { GetFrontProcess(&mut process) == 0 && GetProcessPID(&process, &mut pid) == 0 };
+    if found {
+        pid
+    } else {
+        0
     }
 }
 
