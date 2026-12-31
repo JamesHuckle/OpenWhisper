@@ -27,65 +27,90 @@ class FixWriter(
         if (connection() == null) return writeWhole(text, lastFirst)
         blockTyping(true)
         // A letter typed before the block works lands at the cursor as usual, so the cursor is read after it.
-        afterDelay(BLOCK_WORKS_MS) { writeNext(text, lastFirst, cursor = null, KEYBOARD_SETTLE_MS) }
+        afterDelay(BLOCK_WORKS_MS) { Writing(text, lastFirst).next(KEYBOARD_SETTLE_MS) }
     }
 
     /**
-     * From the last fix to the first, so the ones still to write keep their places
-     * in [text]. Ends with the cursor back at [cursor], counted in the whole field
-     * (null until the first fix reads it), after the letters in [typed], which arrived while a mistake was selected.
+     * Writes from the last fix to the first, so the ones still to write keep their
+     * places in [text]. A slow phone delivers letters typed before the block at any
+     * moment: each one is taken out of the fix it landed in, and put at the cursor.
      */
-    private fun writeNext(text: String, lastFirst: List<Fix>, cursor: Int?, settleMs: Long, typed: String = "") {
-        val editor = connection()
-        val fix = lastFirst.firstOrNull() ?: return finish(editor, cursor, typed, placed = true)
-        val seen = editor?.snapshot()
-        val found = seen?.let { sameOccurrence(fix, text, it.text) }
-        if (seen == null || found == null) return finish(editor, cursor, typed, placed = false)
-        val start = seen.offset + found
-        val from = cursor ?: (seen.offset + seen.selectionEnd)
-        editor.select(start, start + fix.original.length)
-        afterDelay(settleMs) {
-            val late = replaceSelected(editor, Place(seen, found, fix.original), fix.replacement)
-                ?: return@afterDelay finish(editor, from, typed, placed = false)
-            val arrived = if (cursor == null) lettersAtCursor(editor, seen, found, fix) else 0
-            val fixed = text.replaceRange(fix.start, fix.end, fix.replacement)
-            writeNext(fixed, lastFirst.drop(1), cursorAfter(from, start, fix) + arrived, NEXT_FIX_MS, typed + late)
+    private inner class Writing(private var text: String, private var lastFirst: List<Fix>) {
+        /** Where typing goes on, counted in the whole field. */
+        private var cursor: Int? = null
+
+        /** That place as the first fix left it, until the letters that arrived there are counted. */
+        private var arrivals: Place? = null
+
+        /** The fix written last: a letter can still land beside it until the next one is written. */
+        private var written: Place? = null
+
+        /** Letters taken out of the fixes. */
+        private var late = ""
+
+        fun next(settleMs: Long) {
+            val editor = connection() ?: return finish(null, placed = false)
+            val fix = lastFirst.firstOrNull() ?: return afterDelay(settleMs) {
+                collectLetters(editor)
+                finish(editor, placed = true)
+            }
+            val seen = editor.snapshot()
+            val found = seen?.let { sameOccurrence(fix, text, it.text) }
+            if (seen == null || found == null) return finish(editor, placed = false)
+            cursor = cursor ?: (seen.offset + seen.selectionEnd)
+            editor.select(seen.offset + found, seen.offset + found + fix.original.length)
+            afterDelay(settleMs) { write(editor, fix, seen, found) }
+        }
+
+        private fun write(editor: InputConnectionEditor, fix: Fix, seen: EditorSnapshot, found: Int) {
+            val mistake = Place(seen, found, fix.original)
+            if (collectLetters(editor)) select(editor, mistake, fix.original)
+            late += replaceSelected(editor, mistake, fix.replacement) ?: return finish(editor, placed = false)
+            val fixed = seen.copy(text = seen.text.replaceRange(found, found + fix.original.length, fix.replacement))
+            val moved = cursorAfter(checkNotNull(cursor), mistake.start, fix)
+            if (written == null) arrivals = Place(fixed, moved - seen.offset, original = "")
+            cursor = moved
+            written = Place(fixed, found, fix.replacement)
+            text = text.replaceRange(fix.start, fix.end, fix.replacement)
+            lastFirst = lastFirst.drop(1)
+            next(NEXT_FIX_MS)
+        }
+
+        /** Takes the letters beside the fix written last out of it: true when there were any. */
+        private fun collectLetters(editor: InputConnectionEditor): Boolean {
+            val place = written ?: return false
+            val inside = editor.snapshot()?.let(place::inside).orEmpty()
+            val beside = lettersBeside(place.original, inside)
+            val taken = beside.isNotEmpty() && select(editor, place, inside) && editor.commitText(place.original)
+            if (taken) late += beside
+            arrivals?.let { cursor = it.start + editor.snapshot()?.let(it::inside).orEmpty().length }
+            arrivals = null
+            return taken
+        }
+
+        private fun finish(editor: InputConnectionEditor?, placed: Boolean) {
+            cursor?.let { editor?.select(it, it) }
+            if (late.isNotEmpty()) editor?.commitText(late)
+            blockTyping(false)
+            if (!placed) onUnplaced()
         }
     }
 
     /**
-     * Writes the fix over its selected mistake. A slow phone can deliver a letter
-     * typed before the block into the selection, so the text is read back and the
-     * letters found there are returned. Null when the fix could not be written.
+     * Writes [replacement] over the selected mistake, and returns the letters that had
+     * already replaced it. Null when it could not be written.
      */
-    private fun replaceSelected(editor: InputConnectionEditor, place: Place, replacement: String): String? {
+    private fun replaceSelected(editor: InputConnectionEditor, mistake: Place, replacement: String): String? {
         val now = editor.snapshot() ?: return null
-        val replaced = if (now.selectedText() == place.original) "" else place.typedOver(now) ?: return null
-        if (replaced.isNotEmpty() && !select(editor, place, replaced)) return null
+        val typed = if (now.selectedText() == mistake.original) "" else mistake.typedOver(now) ?: return null
+        if (typed.isNotEmpty() && !select(editor, mistake, typed)) return null
         editor.commitText(replacement)
-        val written = editor.snapshot()?.let(place::inside).orEmpty()
-        val beside = lettersBeside(replacement, written)
-        if (beside.isNotEmpty() && select(editor, place, written)) editor.commitText(replacement)
-        return replaced + beside
-    }
-
-    /** How many letters arrived at the cursor after [seen] was read but before the mistake was selected. */
-    private fun lettersAtCursor(editor: InputConnectionEditor, seen: EditorSnapshot, found: Int, fix: Fix): Int {
-        val fixed = seen.copy(text = seen.text.replaceRange(found, found + fix.original.length, fix.replacement))
-        val cursor = Place(fixed, cursorAfter(seen.selectionEnd, found, fix), original = "")
-        return editor.snapshot()?.let(cursor::inside).orEmpty().length
+        return typed
     }
 
     private fun select(editor: InputConnectionEditor, place: Place, inside: String): Boolean {
         editor.select(place.start, place.start + inside.length)
         return editor.snapshot()?.selectedText() == inside
-    }
-
-    private fun finish(editor: InputConnectionEditor?, cursor: Int?, typed: String, placed: Boolean) {
-        if (cursor != null) editor?.select(cursor, cursor)
-        if (typed.isNotEmpty()) editor?.commitText(typed)
-        blockTyping(false)
-        if (!placed) onUnplaced()
     }
 
     private fun writeWhole(text: String, lastFirst: List<Fix>) {

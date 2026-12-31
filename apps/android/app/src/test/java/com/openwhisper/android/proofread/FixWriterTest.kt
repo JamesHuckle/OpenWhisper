@@ -145,6 +145,23 @@ class FixWriterTest {
     }
 
     @Test
+    fun aLetterThatLandsBesideAFixJustBeforeTheNextOneGoesBackToTheCursor() {
+        // Emulator, 31 Dec 2026: the "r" came 27 ms after "barks" was written and read back.
+        val text = "She go home. My dog bark. Tomor"
+        val connection = object : Connection(text) {
+            private var late: String? = "r"
+            override fun select(start: Int, end: Int) {
+                if (start == text.indexOf("go")) late?.let { late = null; commitText(it) }
+                super.select(start, end)
+            }
+        }
+        write(connection, text, fix(text, "go", "goes"), fix(text, "bark", "barks"))
+        assertEquals("She goes home. My dog barks. Tomorr", connection.text)
+        assertEquals(connection.text.length to connection.text.length, connection.selection)
+        assertEquals(0, unplaced)
+    }
+
+    @Test
     fun severalFixesAreAllWritten() {
         val text = "I has two apple. He dont know."
         val connection = Connection(text)
