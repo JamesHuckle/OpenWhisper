@@ -25,7 +25,8 @@ const signer = (number, digest) => `Signer #${number} certificate SHA-256 digest
 const goodSignature = [v2, signer(1, sha256(certificate))];
 const packageLine = (name, versionName, versionCode = androidVersionCode(version)) =>
   `package: name='${name}' versionCode='${versionCode}' versionName='${versionName}'`;
-const goodManifest = [packageLine("com.openwhisper.android", version), "sdkVersion:'26'"];
+const nativeCode = "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'";
+const goodManifest = [packageLine("com.openwhisper.android", version), "sdkVersion:'26'", nativeCode];
 
 function runBuild(t, { gradleFailures = 0, signature = goodSignature, manifest = goodManifest, failing = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), "build-android-release-"));
@@ -136,6 +137,8 @@ describe("build-android-release.ps1", { skip: noPowerShell }, () => {
     ["another package", { manifest: [packageLine("com.example", version)] }, /Unexpected Android package identity:/],
     ["another version", { manifest: [packageLine("com.openwhisper.android", "0.0.1")] }, /Unexpected Android version:/],
     ["another versionCode", { manifest: [packageLine("com.openwhisper.android", version, 1)] }, /Unexpected Android version:/],
+    ["an APK without the proofreading engine", { manifest: goodManifest.slice(0, -1) }, /The APK lacks the proofreading engine for arm64-v8a\./],
+    ["an APK whose engine misses one processor", { manifest: [...goodManifest.slice(0, -1), nativeCode.replace(" 'x86'", "")] }, /The APK lacks the proofreading engine for x86\./],
     ["a debuggable APK", { manifest: [...goodManifest, "application-debuggable"] }, /Public APK must not be debuggable\./],
   ]) {
     it(`refuses ${name} before copying anything`, (t) => {
