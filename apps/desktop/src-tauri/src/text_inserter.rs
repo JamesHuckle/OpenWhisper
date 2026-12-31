@@ -10,8 +10,9 @@
 //! no key press or click since the last write) and `paste_target` decides what
 //! may be written. Live pieces are typed as Unicode keystrokes, or inserted
 //! directly into a classic edit control. The live draft is deleted only while it
-//! still reads back in front of the cursor. The final text is pasted through the clipboard, which is put back afterwards; the temporary
-//! text is kept out of clipboard history and cloud sync.
+//! still reads back in front of the cursor. The final text is pasted through the
+//! clipboard, which is put back afterwards; the temporary text is kept out of
+//! clipboard history and cloud sync.
 
 use crate::overlay_positioner::{self, to_hwnd};
 use openwhisper_core::ctrl_space_shortcut::CTRL_SPACE;
