@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 import { MARK_VISITOR_PLATFORM_SCRIPT } from "@/lib/visitor-platform";
 
-// Next downloads Inter at build time and serves it from this site, so text
-// shows without waiting on Google's servers and visitors' IPs stay with us.
-const inter = Inter({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
+// Inter's Latin letters in every weight, kept here so the build never waits on
+// Google's servers and visitors' IPs stay with us.
+const inter = localFont({
+  src: "./fonts/inter-latin.woff2",
+  weight: "100 900",
   display: "swap",
   variable: "--font-inter",
 });
