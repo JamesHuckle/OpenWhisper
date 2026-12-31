@@ -246,7 +246,8 @@ with the write rules in `paste_target.rs`:
 6. The final paste saves the clipboard, sets the text marked to stay out of
    clipboard history, cloud sync and clipboard monitors, only then deletes
    the draft, presses Ctrl+V, waits for the target to handle it, then
-   restores the saved clipboard unless something else changed it meanwhile.
+   restores the saved clipboard unless something else was copied meanwhile:
+   our item carries a format of its own, which any other copy removes.
    If Windows refuses the keys, the transcript stays on the clipboard. Bitmaps are restored in their
    DIB form; GDI-handle and private formats are not restored.
 7. The app saves the transcript with its recording before any of this. If copying

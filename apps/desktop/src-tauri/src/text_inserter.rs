@@ -20,7 +20,6 @@ use openwhisper_core::paste_target::{self, Blocked, FinalWrite, Observation, Wri
 use openwhisper_core::sync::lock;
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
@@ -83,6 +82,10 @@ struct PasteSession {
 const PASTE_HANDLED_TIMEOUT_MS: u32 = 1000;
 const PASTE_SETTLE: Duration = Duration::from_millis(300);
 const CLIPBOARD_OPEN_ATTEMPTS: usize = 10;
+/// A clipboard format only our own item carries: it goes when anything else is
+/// copied. The clipboard's number is no use for this, since Windows raises it
+/// again when our item is closed.
+const PASTED_ITEM_FORMAT: &str = "OpenWhisperPastedTranscript";
 /// A key press; Windows has no flag for it, only for the release.
 const KEY_DOWN: KEYBD_EVENT_FLAGS = KEYBD_EVENT_FLAGS(0);
 
@@ -526,7 +529,7 @@ fn paste_with_clipboard(
     keep_text: bool,
     before_paste: impl FnOnce() -> bool,
 ) -> Result<bool, String> {
-    let (saved, ours) = {
+    let saved = {
         let _open = clipboard_win::Clipboard::new_attempts(CLIPBOARD_OPEN_ATTEMPTS)
             .map_err(|e| format!("Could not open the clipboard: {e}"))?;
         let saved = save_clipboard();
@@ -536,9 +539,9 @@ fn paste_with_clipboard(
             "ExcludeClipboardContentFromMonitorProcessing",
             "CanIncludeInClipboardHistory",
             "CanUploadToCloudClipboard",
+            PASTED_ITEM_FORMAT,
         ]);
-        // Read while the clipboard is still open, so it is our item's number.
-        (saved, clipboard_win::raw::seq_num())
+        saved
     };
     if !before_paste() || !paste_shortcut() {
         return Ok(false);
@@ -548,17 +551,18 @@ fn paste_with_clipboard(
         return Ok(false);
     }
     if !keep_text {
-        restore_clipboard_if_unchanged(&saved, ours);
+        restore_clipboard_if_unchanged(&saved);
     }
     Ok(true)
 }
 
-/// Puts `saved` back unless something was copied since item number `ours`.
-fn restore_clipboard_if_unchanged(saved: &[(u32, Vec<u8>)], ours: Option<NonZeroU32>) {
+/// Puts `saved` back unless something was copied since our item.
+fn restore_clipboard_if_unchanged(saved: &[(u32, Vec<u8>)]) {
     if let Ok(_open) = clipboard_win::Clipboard::new_attempts(CLIPBOARD_OPEN_ATTEMPTS) {
         // Checked while the clipboard is open, so no other app can copy
         // between this check and the restore.
-        if clipboard_win::raw::seq_num() == ours {
+        let ours = clipboard_win::register_format(PASTED_ITEM_FORMAT);
+        if ours.is_some_and(|format| clipboard_win::raw::is_format_avail(format.get())) {
             restore_clipboard(saved);
         }
     }
