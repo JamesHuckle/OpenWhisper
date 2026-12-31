@@ -78,7 +78,10 @@ class ProofreadOverlay(
         val next = key?.let { Anchor(it, keyWidth, keyboardTop, displayWidth) }
         if (next == anchor) return
         anchor = next
-        if (next == null) listOpen = false
+        if (next == null) {
+            if (listOpen) Log.i("OpenWhisperProofread", "The list closed: the microphone key is hidden")
+            listOpen = false
+        }
         draw()
     }
 

@@ -70,7 +70,7 @@ private class AccessibilityEditableNode(
 ) : EditableNode {
     override val availability: EditorAvailability
         get() = EditorAvailability(
-            isPassword = node.isPassword,
+            isPassword = node.isPassword || isPasswordInputType(node.inputType),
             isSensitive = Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive,
         )
 

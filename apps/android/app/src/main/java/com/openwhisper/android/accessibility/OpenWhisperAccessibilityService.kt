@@ -238,19 +238,18 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
     private fun startProofreading() {
         val keys = SecureApiKeyStore(this, SecureApiKeyStore.GEMINI)
         val proofreader = lazy { NativeProofreader(File(filesDir, "openproof").path) { keys.load() } }
-        val field = { editors.focusedEditor(inputFocus()) }
         val writer = FixWriter(
-            field = field,
+            field = ::proofreadableField,
             connection = { inputConnectionEditor() },
             afterDelay = { delayMs, task -> handler.postDelayed(task, delayMs) },
             blockTyping = { blocked ->
                 fixesOverlay.blockTouches(blocked)
                 scheduleRefresh(0)
             },
-            onUnplaced = { showToast(getString(com.openwhisper.android.R.string.fix_not_placed)) },
+            onUnplaced = { reportProofreading("A fix could not be placed", getString(com.openwhisper.android.R.string.fix_not_placed)) },
         )
         proofreading = ProofreadController(
-            field = field,
+            field = ::proofreadableField,
             proofreader = { proofreader.value },
             background = proofreadExecutor,
             callbacks = Executor { handler.post(it) },
@@ -260,10 +259,7 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
             },
             write = writer::write,
             show = { fixesOverlay.show(it); scheduleRefresh(0) },
-            onError = {
-                Log.w("OpenWhisperProofread", "The check failed: $it")
-                showToast(getString(com.openwhisper.android.R.string.proofreading_failed, it))
-            },
+            onError = { reportProofreading("The check failed: $it", getString(com.openwhisper.android.R.string.proofreading_failed, it)) },
         )
         fixesOverlay = ProofreadOverlay(
             context = this,
@@ -276,7 +272,14 @@ class OpenWhisperAccessibilityService : AccessibilityService() {
         listenForTypingIfProofreading()
     }
 
-    private fun showToast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    /** The focused field, unless it holds a password. Only the keyboard's connection knows a web page's password once the page shows it. */
+    private fun proofreadableField() =
+        editors.focusedEditor(inputFocus())?.takeIf { inputConnectionEditor()?.availability?.allowsDictation != false }
+
+    private fun reportProofreading(log: String, message: String) {
+        Log.w("OpenWhisperProofread", log)
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
 
     /** With proofreading off, Android never tells this service about typing. */
     private fun listenForTypingIfProofreading() {
