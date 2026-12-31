@@ -229,11 +229,14 @@ with the write rules in `paste_target.rs`:
      last write (low-level keyboard and mouse hooks);
    - Alt and Windows are not held.
 4. Live pieces (`type_to_target`) are typed as `SendInput` Unicode keystrokes,
-   never through the clipboard. Line breaks and tabs are typed as spaces. A
+   never through the clipboard. A classic edit control (Notepad) loses letters
+   sent that fast, so it gets each piece in one `EM_REPLACESEL`. Line breaks and tabs are typed as spaces. A
    held Ctrl is released first. Once a check fails, or Windows refuses a key,
    live typing stops for the rest of the recording.
 5. The final text (`insert_final_text`) replaces the live draft with Backspace
-   only when every check passed and live typing never stopped. Otherwise it
+   (in a classic edit control, by selecting it and pasting over it) only when
+   every check passed, live typing never stopped and the text before the cursor
+   is still the draft, wherever UI Automation can read it. Otherwise it
    is pasted after the draft and nothing is deleted. If the user moved to
    another window (on macOS, another app), the text is pasted there instead
    (`final_target`) and stays on the clipboard, in case no text field has

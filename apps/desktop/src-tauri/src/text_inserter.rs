@@ -8,8 +8,9 @@
 //! to the window the user was in last instead, when they moved. Before every write
 //! the target is checked again (same window and control, not a password field,
 //! no key press or click since the last write) and `paste_target` decides what
-//! may be written. Live pieces are typed as Unicode keystrokes. The final text
-//! is pasted through the clipboard, which is put back afterwards; the temporary
+//! may be written. Live pieces are typed as Unicode keystrokes, or inserted
+//! directly into a classic edit control. The live draft is deleted only while it
+//! still reads back in front of the cursor. The final text is pasted through the clipboard, which is put back afterwards; the temporary
 //! text is kept out of clipboard history and cloud sync.
 
 use crate::overlay_positioner::{self, to_hwnd};
@@ -36,6 +37,7 @@ use windows::Win32::System::Threading::{
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+use windows::Win32::UI::Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
     KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_CONTROL,
@@ -45,11 +47,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
     GetWindowLongW, GetWindowThreadProcessId, IsWindow, SendMessageTimeoutW, SetForegroundWindow,
-    SetWindowsHookExW, WindowFromPoint, ES_PASSWORD, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND,
-    GUITHREADINFO, GWL_STYLE, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG,
-    MSLLHOOKSTRUCT, SMTO_ABORTIFHUNG, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_NULL,
-    WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_XBUTTONDOWN,
+    SetWindowsHookExW, WindowFromPoint, ES_PASSWORD, ES_READONLY, EVENT_OBJECT_FOCUS,
+    EVENT_SYSTEM_FOREGROUND, GUITHREADINFO, GWL_STYLE, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SMTO_ABORTIFHUNG, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+    WM_MOUSEMOVE, WM_NULL, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_XBUTTONDOWN,
 };
 
 static TRACKED_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -237,9 +239,15 @@ fn bring_target_forward(session: &PasteSession) -> bool {
 
 /// Classic Win32 edit controls mark password fields with `ES_PASSWORD`.
 fn is_win32_password_edit(hwnd: isize) -> bool {
-    if hwnd == 0 || unsafe { GetWindowLongW(to_hwnd(hwnd), GWL_STYLE) } & ES_PASSWORD == 0 {
-        return false;
-    }
+    has_style(hwnd, ES_PASSWORD) && is_win32_edit(hwnd)
+}
+
+fn has_style(hwnd: isize, style: i32) -> bool {
+    hwnd != 0 && unsafe { GetWindowLongW(to_hwnd(hwnd), GWL_STYLE) } & style != 0
+}
+
+/// A classic edit control, as in Notepad.
+fn is_win32_edit(hwnd: isize) -> bool {
     let mut buf = [0u16; 64];
     let len = unsafe { GetClassNameW(to_hwnd(hwnd), &mut buf) };
     if len <= 0 {
@@ -296,8 +304,7 @@ pub fn type_live(text: &str) -> WriteOutcome {
         return WriteOutcome::Stopped(blocked);
     }
     let typed = paste_target::typeable_text(text);
-    release_held_ctrl();
-    if !type_unicode(&typed) {
+    if !type_piece(session.hwnd, &typed) {
         // The draft is unknown now, so it is never deleted; the final text is
         // pasted after it.
         session.live_stopped = Some(Blocked::InputRefused);
@@ -327,12 +334,10 @@ pub fn insert_final(text: &str) -> Result<WriteOutcome, String> {
         return copy_instead(text, Blocked::NoTarget);
     };
     let (observation, _) = observe(&session);
-    let decision = paste_target::decide_final(
-        &observation,
-        &session.draft,
-        session.live_stopped.is_none(),
-        text,
-    );
+    let draft_intact = session.live_stopped.is_none() && draft_reads_back(&session.draft);
+    let decide =
+        |seen: &Observation| paste_target::decide_final(seen, &session.draft, draft_intact, text);
+    let decision = decide(&observation);
     match decision {
         FinalWrite::Replace { delete_chars } => {
             // The draft is deleted only once the final text is ready on
@@ -341,17 +346,7 @@ pub fn insert_final(text: &str) -> Result<WriteOutcome, String> {
                 // The user may have moved on while the clipboard was being
                 // prepared; then nothing is deleted and the text stays copied.
                 let (now, _) = observe(&session);
-                let still = paste_target::decide_final(
-                    &now,
-                    &session.draft,
-                    session.live_stopped.is_none(),
-                    text,
-                );
-                if still != decision {
-                    return false;
-                }
-                release_held_ctrl();
-                press_backspace(delete_chars)
+                decide(&now) == decision && remove_draft(&session, delete_chars)
             })?;
             Ok(if pasted {
                 WriteOutcome::Replaced
@@ -372,6 +367,26 @@ pub fn insert_final(text: &str) -> Result<WriteOutcome, String> {
     }
 }
 
+/// False when the text in front of the cursor can be read and is not the draft:
+/// the app lost or changed letters, so deleting the draft's length would delete
+/// the user's own text.
+fn draft_reads_back(draft: &str) -> bool {
+    let plain = |text: &str| text.replace('\u{a0}', " ");
+    draft.is_empty()
+        || uia::text_before_cursor(draft.chars().count())
+            .is_none_or(|before| plain(&before).ends_with(&plain(draft)))
+}
+
+/// A classic edit control gets the draft selected, so the paste replaces it: it
+/// can take a Ctrl+V sent right after many Backspaces as the letter v.
+fn remove_draft(session: &PasteSession, delete_chars: usize) -> bool {
+    release_held_ctrl();
+    match writable_edit(session.hwnd) {
+        Some(edit) => select_before_cursor(edit, session.draft.encode_utf16().count()),
+        None => press_backspace(delete_chars),
+    }
+}
+
 /// Leave the transcript on the clipboard when it cannot be inserted. Text
 /// meant for a password field stays out of clipboard history.
 fn copy_instead(text: &str, blocked: Blocked) -> Result<WriteOutcome, String> {
@@ -385,6 +400,56 @@ fn copy_instead(text: &str, blocked: Blocked) -> Result<WriteOutcome, String> {
     };
     set.text(text).map_err(|e| e.to_string())?;
     Ok(WriteOutcome::Copied(blocked))
+}
+
+// ----- Classic edit controls, which lose letters typed at full speed -----
+
+/// The focused control of `hwnd` when it is a classic edit control. A read-only
+/// one is left to keystrokes, which it ignores: it would obey the messages.
+fn writable_edit(hwnd: isize) -> Option<isize> {
+    let control = focused_control(hwnd);
+    (is_win32_edit(control) && !has_style(control, ES_READONLY)).then_some(control)
+}
+
+/// Returns once the control has handled the message; false when it did not.
+fn send_edit_message(edit: isize, message: u32, w_param: usize, l_param: isize) -> bool {
+    let handled = unsafe {
+        SendMessageTimeoutW(
+            to_hwnd(edit),
+            message,
+            WPARAM(w_param),
+            LPARAM(l_param),
+            SMTO_ABORTIFHUNG,
+            PASTE_HANDLED_TIMEOUT_MS,
+            None,
+        )
+    };
+    handled.0 != 0
+}
+
+fn type_piece(hwnd: isize, text: &str) -> bool {
+    let Some(edit) = writable_edit(hwnd) else {
+        release_held_ctrl();
+        return type_unicode(text);
+    };
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let can_undo = 1;
+    send_edit_message(edit, EM_REPLACESEL, can_undo, wide.as_ptr() as isize)
+}
+
+/// Select the `units` UTF-16 units before the cursor; false with no such text.
+fn select_before_cursor(edit: isize, units: usize) -> bool {
+    let (mut start, mut end) = (0u32, 0u32);
+    let read = send_edit_message(
+        edit,
+        EM_GETSEL,
+        &raw mut start as usize,
+        &raw mut end as isize,
+    );
+    let Some(from) = (end as usize).checked_sub(units) else {
+        return false;
+    };
+    read && start == end && send_edit_message(edit, EM_SETSEL, from, end as isize)
 }
 
 // ----- Keystrokes -----
@@ -744,12 +809,15 @@ fn unicode_key(unit: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 mod uia {
     use openwhisper_core::automation_client::ReusedClient;
     use std::cell::RefCell;
+    use windows::core::Result;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_MULTITHREADED,
     };
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2,
+        CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement,
+        IUIAutomationTextPattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
+        TextUnit_Character, UIA_TextPatternId,
     };
 
     /// A hung target app must not stall dictation.
@@ -803,19 +871,44 @@ mod uia {
         }
     }
 
-    /// `None` when UI Automation cannot tell.
-    pub fn focused_element_is_password() -> Option<bool> {
+    /// What `read` finds in the focused element; `None` when it cannot tell.
+    fn focused_element<T>(read: impl Fn(&IUIAutomationElement) -> Result<T>) -> Option<T> {
         CONTEXT
             .try_with(|context| {
-                context.borrow_mut().automation.query(|automation| unsafe {
-                    let element = automation.GetFocusedElement().map_err(|e| e.code().0)?;
-                    element
-                        .CurrentIsPassword()
-                        .map(|value| value.as_bool())
+                context.borrow_mut().automation.query(|automation| {
+                    unsafe { automation.GetFocusedElement() }
+                        .and_then(|element| read(&element))
                         .map_err(|e| e.code().0)
                 })
             })
             .ok()
             .flatten()
+    }
+
+    pub fn focused_element_is_password() -> Option<bool> {
+        focused_element(|element| {
+            unsafe { element.CurrentIsPassword() }.map(|value| value.as_bool())
+        })
+    }
+
+    /// The `count` characters before the cursor, or a few more where the app
+    /// counts several as one.
+    pub fn text_before_cursor(count: usize) -> Option<String> {
+        focused_element(|element| unsafe {
+            let pattern: IUIAutomationTextPattern =
+                element.GetCurrentPatternAs(UIA_TextPatternId)?;
+            let range = pattern.GetSelection()?.GetElement(0)?;
+            range.MoveEndpointByRange(
+                TextPatternRangeEndpoint_Start,
+                &range.Clone()?,
+                TextPatternRangeEndpoint_End,
+            )?;
+            range.MoveEndpointByUnit(
+                TextPatternRangeEndpoint_Start,
+                TextUnit_Character,
+                -(count as i32),
+            )?;
+            Ok(range.GetText(-1)?.to_string())
+        })
     }
 }
