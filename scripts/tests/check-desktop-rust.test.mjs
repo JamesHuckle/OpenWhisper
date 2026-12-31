@@ -30,7 +30,7 @@ function setUp(t, { failWhen = "no such argument", targets = ["x86_64-pc-windows
   const log = join(root, "rust-log");
   const tools = {
     rustc: `echo "${sysroot}"`,
-    cargo: `env > "${call}.env"\npwd > "${call}.pwd"\necho "$@" >> "${call}.args"\ncase "$*" in *"${failWhen}"*) exit 101 ;; esac`,
+    cargo: `[ "$1" = --version ] && exit 0\nenv > "${call}.env"\npwd > "${call}.pwd"\necho "$@" >> "${call}.args"\ncase "$*" in *"${failWhen}"*) exit 101 ;; esac`,
     rustup: `echo "rustup $*" >> "${log}"\n[ "$1 $2" = "target add" ] && mkdir -p "${sysroot}/lib/rustlib/$3"`,
     curl: `echo 'echo "install $*" >> "${log}"; mkdir -p "$CARGO_HOME/bin"; cp "${bin}/rust-tools"/* "$CARGO_HOME/bin"'`,
   };

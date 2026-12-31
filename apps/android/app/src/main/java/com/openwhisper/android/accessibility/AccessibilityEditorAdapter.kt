@@ -52,8 +52,7 @@ class AccessibilityEditorProvider(
 
     /** The action list is read only for an enabled, focused node that is not editable. */
     private fun isUsableEditor(node: AccessibilityNodeInfo): Boolean =
-        node.isEnabled && node.isFocused &&
-            (node.isEditable || node.actionList.any { it.id == ACTION_SET_TEXT })
+        node.isEnabled && node.isFocused && acceptsText(node)
 
     private companion object {
         // A child lookup that misses Android's cache is a slow call into the other app.
@@ -63,11 +62,12 @@ class AccessibilityEditorProvider(
     }
 }
 
+private fun acceptsText(node: AccessibilityNodeInfo): Boolean =
+    node.isEditable || node.actionList.any { it.id == ACTION_SET_TEXT }
+
 private class AccessibilityEditableNode(
     private val node: AccessibilityNodeInfo,
 ) : EditableNode {
-    override val stableId: String = buildStableId(node)
-
     override val availability: EditorAvailability
         get() = EditorAvailability(
             isPassword = node.isPassword,
@@ -75,11 +75,14 @@ private class AccessibilityEditableNode(
         )
 
     override fun snapshot() = EditorSnapshot(
-        // An empty field reports its hint as its text.
+        // An empty box reports its grey hint as its text.
         text = if (node.isShowingHintText) "" else node.text?.toString().orEmpty(),
         selectionStart = node.textSelectionStart,
         selectionEnd = node.textSelectionEnd,
     )
+
+    override fun refresh(): Boolean =
+        node.refresh() && node.isVisibleToUser && node.isEnabled && acceptsText(node)
 
     override fun setText(text: String): Boolean {
         val arguments = Bundle().apply {
@@ -101,12 +104,9 @@ private class AccessibilityEditableNode(
  * Identifies the field that has input focus: the same field keeps the same key
  * while the user types in it, so its flags can be remembered.
  */
-internal fun focusKey(node: AccessibilityNodeInfo): String =
-    "${node.windowId}|${buildStableId(node)}"
-
-private fun buildStableId(node: AccessibilityNodeInfo): String {
+internal fun focusKey(node: AccessibilityNodeInfo): String {
     if (Build.VERSION.SDK_INT >= 33) {
-        node.uniqueId?.takeIf { it.isNotBlank() }?.let { return "unique:$it" }
+        node.uniqueId?.takeIf { it.isNotBlank() }?.let { return "${node.windowId}|unique:$it" }
     }
     val bounds = Rect().also(node::getBoundsInScreen)
     return listOf(

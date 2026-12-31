@@ -19,11 +19,12 @@ case "$platform" in
   *) echo "usage: $0 all|core|linux|windows|macos [cargo arguments]" >&2; exit 2 ;;
 esac
 shift
-if ! command -v cargo >/dev/null && [ "$(uname)" = Linux ]; then
+# rustup's cargo is on PATH even with no toolchain installed, so ask it to run.
+if ! cargo --version >/dev/null 2>&1 && [ "$(uname)" = Linux ]; then
   rust_cache="${OPENWHISPER_RUST_CACHE:-$HOME/.cache/openwhisper-rust}"
   export RUSTUP_HOME="$rust_cache/rustup" CARGO_HOME="$rust_cache/cargo"
   export PATH="$CARGO_HOME/bin:$PATH"
-  if ! command -v cargo >/dev/null; then
+  if ! cargo --version >/dev/null 2>&1; then
     echo "Installing Rust in $rust_cache"
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
   fi

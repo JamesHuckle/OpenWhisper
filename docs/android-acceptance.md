@@ -8,7 +8,8 @@ repeatable in the automated demo environment and on a Samsung device:
    are both present.
 2. The control never appears for password or platform-sensitive fields.
 3. A tap starts recording, another tap finalizes it, and cancellation is always safe.
-4. Final text replaces only the current selection or inserts at the current cursor.
+4. Final text goes into the box focused when it arrives, replaces only the current
+   selection or inserts at the current cursor, and leaves the cursor after it.
 5. Existing text is never silently discarded.
 6. A deterministic demo transcriber exercises partial and final transcript handling
    without a network connection or API key.

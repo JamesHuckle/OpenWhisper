@@ -14,8 +14,8 @@ the selected IME:
 1. Focus a normal editable field and let Samsung Keyboard appear.
 2. OpenWhisper docks its compact mic key in the left gutter beside the A key.
 3. Tap once to record and again to finish.
-4. The transcript is inserted at the captured cursor or replaces only the
-   captured selection.
+4. The transcript goes into the box that has focus when it arrives, at its
+   cursor or over its selection, and the cursor ends up after the new text.
 
 The control is hidden when no keyboard is visible, focus is not editable, or
 the platform marks a field as password/sensitive.
@@ -33,14 +33,19 @@ looks up each window's root and each child only when it reaches it, since a
 lookup Android has not cached is a slow call into the other app.
 
 On Android 13 and newer, OpenWhisper also registers as an accessibility input
-method editor. If a rich-text app provides a real keyboard `InputConnection`
-but no editable accessibility node, OpenWhisper uses that same connection to
-detect the editor and commit only the dictated text at its current selection.
-Password input types remain suppressed, and focus or surrounding-text changes
-during dictation still cancel insertion. That is not an error: a short notice
-says why, the transcript is on the clipboard, and the microphone is ready for the
-next dictation at once. Only a transcript that could not be copied either is an
-error.
+method editor and types the transcript through the keyboard's own
+`InputConnection`, as a keyboard would: only the new text is sent, and every app
+leaves the cursor after it. Replacing the whole text through the accessibility
+tree is the fallback, for Android 12 and older and for boxes whose connection
+cannot be read; web rich-text boxes then move the cursor to their start.
+
+The transcript follows the user: it goes into whichever box has focus when it
+arrives, even if that box moved, its text changed, or another box was tapped
+while recording. If no box has focus any more, it goes into the box dictation
+started in, while that is still on screen. Password and sensitive boxes are never
+read or written. When there is no box to write to, a short notice says why, the
+transcript is on the clipboard, and the microphone is ready for the next
+dictation at once. Only a transcript that could not be copied either is an error.
 
 ## Spelling and grammar checks (OpenProof)
 
@@ -76,9 +81,9 @@ openproof-core`.
 
 - `OpenWhisperAccessibilityService` observes focus and IME windows, owns the
   overlay, and coordinates dictation.
-- `EditorSessionController` snapshots stable editor identity, text, and
-  selection. Commit is refused if focus or content changed during dictation,
-  or if the field became a password or sensitive field. `EditorAvailability`
+- `EditorSessionController` picks the box and the way to write into it when the
+  transcript arrives, and refuses password and sensitive boxes.
+  `EditorAvailability`
   holds that password/sensitive rule for the overlay and for dictation.
 - `AndroidAudioRecorder` captures mono 16 kHz PCM and `WavEncoder` writes every
   WAV header: the saved recording's and each WAV upload's. While recording,

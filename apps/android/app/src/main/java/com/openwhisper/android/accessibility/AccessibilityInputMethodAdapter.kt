@@ -16,16 +16,12 @@ class OpenWhisperInputMethod(
     /** Called with true when input moves to another field, false when only the selection moves. */
     private val onEditorStateChanged: (inputChanged: Boolean) -> Unit,
 ) : InputMethod(service) {
-    private var generation = 0L
-
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
-        generation += 1
         onEditorStateChanged(true)
     }
 
     override fun onFinishInput() {
-        generation += 1
         onEditorStateChanged(true)
         super.onFinishInput()
     }
@@ -47,13 +43,6 @@ class OpenWhisperInputMethod(
         if (editorInfo.inputType == InputType.TYPE_NULL) return null
         val connection = currentInputConnection ?: return null
         return AndroidInputConnectionEditor(
-            stableId = listOf(
-                "input",
-                generation,
-                editorInfo.packageName,
-                editorInfo.fieldId,
-                editorInfo.inputType,
-            ).joinToString(":"),
             availability = EditorAvailability(
                 isPassword = isPasswordInputType(editorInfo.inputType),
             ),
@@ -80,7 +69,6 @@ class OpenWhisperInputMethod(
     }
 
     private class AndroidInputConnectionEditor(
-        override val stableId: String,
         override val availability: EditorAvailability,
         private val connection: AccessibilityInputConnection,
     ) : InputConnectionEditor {

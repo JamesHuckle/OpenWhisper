@@ -11,7 +11,7 @@ import org.junit.Test
 class ProofreadControllerTest {
     private class Field(var text: String, override var availability: EditorAvailability = EditorAvailability()) : EditableNode {
         var reads = 0
-        override val stableId = "field"
+        override fun refresh() = true
         override fun snapshot() = EditorSnapshot(text, text.length, text.length).also { reads += 1 }
         override fun setText(text: String) = true.also { this.text = text }
         override fun setSelection(cursor: Int) = true

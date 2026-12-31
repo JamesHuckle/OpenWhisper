@@ -15,7 +15,6 @@ class FixWriterTest {
     private open class Connection(var text: String, private val offset: Int = 0) : InputConnectionEditor {
         var selection = text.length to text.length
         var ignoresSelecting = false
-        override val stableId = "connection"
         override val availability = EditorAvailability()
         override fun surroundingText() = EditorSnapshot(text, selection.first, selection.second, offset)
         override fun select(start: Int, end: Int) {

@@ -107,6 +107,18 @@ pub fn decide_live(obs: &Observation, draft_written: bool) -> Option<Blocked> {
     }
 }
 
+/// Where the final text goes: `last_used`, the window (on macOS, the app) the
+/// user was in last outside OpenWhisper, or `locked`, the recording's own, when
+/// none is known (0). True with it when the user moved: the text then also
+/// stays on the clipboard, since the new place may have no text field.
+pub fn final_target<T: Copy + PartialEq + Default>(locked: T, last_used: T) -> (T, bool) {
+    if last_used == T::default() || last_used == locked {
+        (locked, false)
+    } else {
+        (last_used, true)
+    }
+}
+
 /// The live draft is deleted only when it is provably still where it was
 /// typed: live typing never stopped, the field is the same and the user has
 /// not pressed a key or clicked since the last piece. Otherwise the final
@@ -271,7 +283,17 @@ mod tests {
     }
 
     #[test]
-    fn final_text_is_copied_when_the_target_window_is_gone_or_left() {
+    fn final_text_follows_the_user_to_the_window_used_last() {
+        assert_eq!(final_target(7, 9), (9, true));
+        assert_eq!(final_target(7, 7), (7, false));
+        // No window outside OpenWhisper is known.
+        assert_eq!(final_target(7, 0), (7, false));
+        // The recording started with none, then the user clicked into one.
+        assert_eq!(final_target(0, 9), (9, true));
+    }
+
+    #[test]
+    fn final_text_is_copied_when_the_target_cannot_be_brought_to_the_front() {
         let other_window = Observation {
             foreground_is_target: false,
             ..steady()

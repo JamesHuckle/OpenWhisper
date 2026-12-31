@@ -1,7 +1,6 @@
 package com.openwhisper.android.dictation
 
 import com.openwhisper.android.editor.EditorCommitResult
-import com.openwhisper.android.editor.EditorSession
 import com.openwhisper.android.editor.EditorSessionPort
 
 interface DictationBackend {
@@ -26,7 +25,6 @@ class DictationCoordinator(
     private val onNotInserted: (String) -> Unit = {},
 ) : DictationBackend.Listener {
     private var state: DictationState = DictationState.Idle
-    private var session: EditorSession? = null
     private var backend: DictationBackend? = null
 
     val currentState: DictationState
@@ -47,7 +45,6 @@ class DictationCoordinator(
             backend?.cancel()
             backend = null
         }
-        session = null
         transition(DictationState.Idle)
     }
 
@@ -56,32 +53,28 @@ class DictationCoordinator(
         val copied = onTranscriptReady(text)
         // The transcript callback may have cancelled the session; then nothing is inserted.
         if (state !is DictationState.Finalizing) return
-        val notInserted = when (session?.let { editor.commit(it, text) }) {
+        val notInserted = when (editor.commit(text)) {
             EditorCommitResult.Committed -> null
-            EditorCommitResult.ContentChanged -> "Text changed while recording; transcript was not inserted"
+            EditorCommitResult.NoField -> "No text box is open; transcript was copied, not inserted"
+            EditorCommitResult.ProtectedField -> "Password and private boxes are not typed into; transcript was not inserted"
             EditorCommitResult.Unsupported -> "This field does not support safe text insertion"
-            EditorCommitResult.FocusChanged, null -> "Focused field changed; transcript was not inserted"
         }
         if (notInserted != null && !copied) return onError("The transcript could not be inserted or copied")
-        // Text that is copied but not inserted (the user moved to another field, say) is no
+        // Text that is copied but not inserted (no box is open any more, say) is no
         // error: the user is told why, and the microphone is ready for the next dictation.
-        session = null
         transition(DictationState.Idle)
         notInserted?.let(onNotInserted)
     }
 
     override fun onError(message: String) {
-        session = null
         transition(DictationState.Failed(message))
     }
 
     private fun start() {
-        val captured = editor.begin()
-        if (captured == null) {
+        if (!editor.begin()) {
             transition(DictationState.Failed("No safe editable field is focused"))
             return
         }
-        session = captured
         transition(DictationState.Listening)
         backend?.cancel()
         backend = selectBackend().also { it.start(this) }

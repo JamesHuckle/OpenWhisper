@@ -687,7 +687,8 @@ describe("release workflow", () => {
     const dispatch = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'";
     for (const name of ["build-windows", "build-macos", "build-android"]) {
       for (const line of [
-        "needs: [plan, test-web, test-desktop, test-android]",
+        // The Android build waits for the tests through its proofreading engine, checked below.
+        name === "build-android" ? "needs: [plan, build-android-proofreader]" : "needs: [plan, test-web, test-desktop, test-android]",
         dispatch,
         "needs.plan.outputs.release == 'true'",
         `needs.plan.outputs.reuse != '${name === "build-android" ? "android" : "desktop"}'`,
@@ -695,6 +696,9 @@ describe("release workflow", () => {
       ]) {
         assert.ok(job(name).includes(line), `${name}: ${line}`);
       }
+    }
+    for (const line of ["needs: [plan, test-web, test-desktop, test-android]", dispatch, "needs.plan.outputs.reuse != 'android'"]) {
+      assert.ok(job("build-android-proofreader").includes(line), `build-android-proofreader: ${line}`);
     }
     assert.ok(job("publish").includes(dispatch));
     assert.match(job("publish"), /!cancelled\(\)[\s\S]*needs.build-windows.result == 'success' && needs.build-macos.result == 'success'/);
