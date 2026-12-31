@@ -183,21 +183,42 @@ fn key_held(vk: VIRTUAL_KEY) -> bool {
     state < 0
 }
 
+/// Windows only starts the switch in `SetForegroundWindow`: for a moment no
+/// window is in front, and a `SetFocus` in that moment cancels it (Chrome then
+/// never comes back). So the control is focused only once the window is in
+/// front, and only when the app did not focus it again by itself.
 fn restore_target_focus(session: &PasteSession) {
     let _ = unsafe { SetForegroundWindow(to_hwnd(session.hwnd)) };
-    let focus_hwnd = session.focus_hwnd;
-    if focus_hwnd != 0 && unsafe { IsWindow(Some(to_hwnd(focus_hwnd))) }.as_bool() {
-        let target_thread = unsafe { GetWindowThreadProcessId(to_hwnd(session.hwnd), None) };
-        let current_thread = unsafe { GetCurrentThreadId() };
-        let attached = target_thread != 0
-            && target_thread != current_thread
-            && unsafe { AttachThreadInput(current_thread, target_thread, true) }.as_bool();
-        let _ = unsafe { SetFocus(Some(to_hwnd(focus_hwnd))) };
-        if attached {
-            let _ = unsafe { AttachThreadInput(current_thread, target_thread, false) };
-        }
+    let in_front = wait_until_in_front(session.hwnd);
+    if in_front && focused_control(session.hwnd) != session.focus_hwnd {
+        focus_control(session);
     }
     std::thread::sleep(Duration::from_millis(80));
+}
+
+/// False when another window came to the front, or none within half a second.
+fn wait_until_in_front(hwnd: isize) -> bool {
+    for _ in 0..50 {
+        let foreground = foreground_window();
+        if foreground != 0 && !is_own_process(foreground) {
+            return foreground == hwnd;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+fn focus_control(session: &PasteSession) {
+    let focus_hwnd = to_hwnd(session.focus_hwnd);
+    if session.focus_hwnd == 0 || !unsafe { IsWindow(Some(focus_hwnd)) }.as_bool() {
+        return;
+    }
+    let target_thread = unsafe { GetWindowThreadProcessId(to_hwnd(session.hwnd), None) };
+    let current_thread = unsafe { GetCurrentThreadId() };
+    if unsafe { AttachThreadInput(current_thread, target_thread, true) }.as_bool() {
+        let _ = unsafe { SetFocus(Some(focus_hwnd)) };
+        let _ = unsafe { AttachThreadInput(current_thread, target_thread, false) };
+    }
 }
 
 /// The target keeps focus, or gets it back when the user only clicked
