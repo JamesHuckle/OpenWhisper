@@ -70,6 +70,7 @@ const EVENT_KEY_DOWN: u32 = 10;
 const EVENT_KEY_UP: u32 = 11;
 const EVENT_FLAGS_CHANGED: u32 = 12;
 // IOLLEvent.h: NX_MOUSEMOVED and the left, right and other mouse drags.
+const EVENT_LEFT_MOUSE_DOWN: u32 = 1;
 const EVENT_MOUSE_MOVED: u32 = 5;
 const EVENT_LEFT_MOUSE_DRAGGED: u32 = 6;
 const EVENT_RIGHT_MOUSE_DRAGGED: u32 = 7;
@@ -231,14 +232,16 @@ pub fn type_live(_text: &str) -> WriteOutcome {
 
 /// Write the final transcript and end the recording's target lock.
 pub fn insert_final(text: &str) -> Result<WriteOutcome, String> {
-    let Some(pid) = lock(&SESSION).take() else {
+    let Some(locked) = lock(&SESSION).take() else {
         return copy_instead(text, Blocked::NoTarget);
     };
+    track_foreground();
+    let (pid, moved) = paste_target::final_target(locked, TRACKED_PID.load(Ordering::Relaxed));
     match paste_target::decide_final(&observe(pid), "", true, text) {
         FinalWrite::Copy(blocked) => copy_instead(text, blocked),
         FinalWrite::KeepDraft => Ok(WriteOutcome::Kept),
         // No draft is typed on macOS, so the final text is always pasted.
-        FinalWrite::Paste | FinalWrite::Replace { .. } => paste_restoring_clipboard(text, pid),
+        FinalWrite::Paste | FinalWrite::Replace { .. } => paste_with_clipboard(text, pid, moved),
     }
 }
 
@@ -260,11 +263,12 @@ fn put_text_on_pasteboard(pasteboard: &NSPasteboard, text: &str) -> Result<isize
 }
 
 /// Puts `text` on the clipboard, presses Cmd+V, then puts back everything
-/// that was on the clipboard, unless something else was copied meanwhile.
+/// that was on the clipboard, unless `keep_text` or something else was copied
+/// meanwhile.
 /// Without Accessibility access, when the user left the target app or entered
 /// a password field, or when Cmd+V cannot be made, the text stays on the
 /// clipboard. Something copied before Cmd+V is kept and nothing is pasted.
-fn paste_restoring_clipboard(text: &str, pid: i32) -> Result<WriteOutcome, String> {
+fn paste_with_clipboard(text: &str, pid: i32, keep_text: bool) -> Result<WriteOutcome, String> {
     if !unsafe { CGPreflightPostEventAccess() } {
         log_line!(
             "paste",
@@ -296,7 +300,7 @@ fn paste_restoring_clipboard(text: &str, pid: i32) -> Result<WriteOutcome, Strin
     // Both key events were sent; the target reads the clipboard later, so a
     // copy in the meantime can still be pasted instead.
     std::thread::sleep(PASTE_SETTLE);
-    if let Some(saved) = saved {
+    if let Some(saved) = saved.filter(|_| !keep_text) {
         if pasteboard.changeCount() == ours {
             restore_pasteboard(&pasteboard, &saved);
         }
@@ -412,9 +416,9 @@ fn reenable_if_disabled(tap: &AtomicPtr<c_void>, kind: u32, name: &str) -> bool 
     true
 }
 
-/// Sees every cursor move: finds its display and wakes the pill's follower
-/// only when that changes, so it stays cheap. Listen-only: never delays or
-/// changes the event.
+/// Sees every click and cursor move. A move finds its display and wakes the
+/// pill's follower only when that changes, so it stays cheap. Listen-only:
+/// never delays or changes the event.
 extern "C" fn mouse_tap_callback(
     _proxy: *mut c_void,
     kind: u32,
@@ -422,6 +426,12 @@ extern "C" fn mouse_tap_callback(
     _info: *mut c_void,
 ) -> CGEventRef {
     if reenable_if_disabled(&MOUSE_TAP, kind, "cursor") {
+        return event;
+    }
+    if kind == EVENT_LEFT_MOUSE_DOWN {
+        // The app in front before this click takes effect: a click on the pill
+        // to stop still knows which app the user was in.
+        track_foreground();
         return event;
     }
     let (mut display, mut count) = (0u32, 0u32);
@@ -438,7 +448,8 @@ extern "C" fn mouse_tap_callback(
 /// Adds the listen-only cursor tap to the current thread's run loop. Without
 /// it the follower still checks every 5 s.
 unsafe fn install_cursor_tap() {
-    let mask = (1u64 << EVENT_MOUSE_MOVED)
+    let mask = (1u64 << EVENT_LEFT_MOUSE_DOWN)
+        | (1u64 << EVENT_MOUSE_MOVED)
         | (1u64 << EVENT_LEFT_MOUSE_DRAGGED)
         | (1u64 << EVENT_RIGHT_MOUSE_DRAGGED)
         | (1u64 << EVENT_OTHER_MOUSE_DRAGGED);

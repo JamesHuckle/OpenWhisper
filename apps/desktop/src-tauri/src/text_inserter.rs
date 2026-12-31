@@ -4,7 +4,8 @@
 //! A background loop tracks the last focused window outside OpenWhisper, so
 //! that clicking the pill still knows where the user was. When a recording
 //! starts, `capture_target` locks that window and its focused control for the
-//! whole recording; the loop never changes a locked target. Before every write
+//! whole recording; the loop never changes a locked target. The final text goes
+//! to the window the user was in last instead, when they moved. Before every write
 //! the target is checked again (same window and control, not a password field,
 //! no key press or click since the last write) and `paste_target` decides what
 //! may be written. Live pieces are typed as Unicode keystrokes. The final text
@@ -18,6 +19,7 @@ use openwhisper_core::paste_target::{self, Blocked, FinalWrite, Observation, Wri
 use openwhisper_core::sync::lock;
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
@@ -126,14 +128,18 @@ pub fn track_foreground() {
 /// Lock the window and control the user was in for this recording.
 pub fn capture_target() {
     track_foreground();
-    let session = PasteSession {
-        hwnd: TRACKED_HWND.load(Ordering::Relaxed),
+    *lock(&SESSION) = Some(new_session(TRACKED_HWND.load(Ordering::Relaxed)));
+}
+
+/// `hwnd`, the tracked window, with its focused control and no draft yet.
+fn new_session(hwnd: isize) -> PasteSession {
+    PasteSession {
+        hwnd,
         focus_hwnd: TRACKED_FOCUS_HWND.load(Ordering::Relaxed),
         draft: String::new(),
         live_stopped: None,
         input_seen: USER_INPUT_COUNT.load(Ordering::SeqCst),
-    };
-    *lock(&SESSION) = Some(session);
+    }
 }
 
 /// Returns the executable name (without `.exe`) of the tracked foreground
@@ -283,9 +289,20 @@ pub fn type_live(text: &str) -> WriteOutcome {
     WriteOutcome::Typed
 }
 
+/// The session for the window the user was in last, and true when that is not
+/// the locked one: a live draft then stays in the window it was typed into.
+fn follow_user(locked: PasteSession) -> (PasteSession, bool) {
+    track_foreground();
+    let last_used = TRACKED_HWND.load(Ordering::Relaxed);
+    match paste_target::final_target(locked.hwnd, last_used) {
+        (_, false) => (locked, false),
+        (hwnd, true) => (new_session(hwnd), true),
+    }
+}
+
 /// Write the final transcript and end the recording's target lock.
 pub fn insert_final(text: &str) -> Result<WriteOutcome, String> {
-    let Some(session) = lock(&SESSION).take() else {
+    let Some((session, moved)) = lock(&SESSION).take().map(follow_user) else {
         return copy_instead(text, Blocked::NoTarget);
     };
     let (observation, _) = observe(&session);
@@ -299,7 +316,7 @@ pub fn insert_final(text: &str) -> Result<WriteOutcome, String> {
         FinalWrite::Replace { delete_chars } => {
             // The draft is deleted only once the final text is ready on
             // the clipboard, so a clipboard failure leaves it in place.
-            let pasted = paste_restoring_clipboard(text, session.hwnd, || {
+            let pasted = paste_with_clipboard(text, session.hwnd, moved, || {
                 // The user may have moved on while the clipboard was being
                 // prepared; then nothing is deleted and the text stays copied.
                 let (now, _) = observe(&session);
@@ -322,7 +339,7 @@ pub fn insert_final(text: &str) -> Result<WriteOutcome, String> {
             })
         }
         FinalWrite::Paste => {
-            let pasted = paste_restoring_clipboard(text, session.hwnd, || true)?;
+            let pasted = paste_with_clipboard(text, session.hwnd, moved, || true)?;
             Ok(if pasted {
                 WriteOutcome::Pasted
             } else {
@@ -413,13 +430,14 @@ fn paste_shortcut() -> bool {
 // ----- Clipboard paste that puts the user's clipboard back -----
 
 /// Paste `text` with Ctrl+V, then restore what the user had copied,
-/// unless something else changed the clipboard in the meantime.
+/// unless `keep_text` or something else changed the clipboard in the meantime.
 /// `before_paste` runs once `text` is on the clipboard. Returns false,
 /// leaving `text` on the clipboard, when `before_paste` or Windows refused
 /// the keys, or the target did not handle them in time.
-fn paste_restoring_clipboard(
+fn paste_with_clipboard(
     text: &str,
     target: isize,
+    keep_text: bool,
     before_paste: impl FnOnce() -> bool,
 ) -> Result<bool, String> {
     let (saved, ours) = {
@@ -443,14 +461,21 @@ fn paste_restoring_clipboard(
         // The target may still paste later; it must find the transcript.
         return Ok(false);
     }
+    if !keep_text {
+        restore_clipboard_if_unchanged(&saved, ours);
+    }
+    Ok(true)
+}
+
+/// Puts `saved` back unless something was copied since item number `ours`.
+fn restore_clipboard_if_unchanged(saved: &[(u32, Vec<u8>)], ours: Option<NonZeroU32>) {
     if let Ok(_open) = clipboard_win::Clipboard::new_attempts(CLIPBOARD_OPEN_ATTEMPTS) {
         // Checked while the clipboard is open, so no other app can copy
         // between this check and the restore.
         if clipboard_win::raw::seq_num() == ours {
-            restore_clipboard(&saved);
+            restore_clipboard(saved);
         }
     }
-    Ok(true)
 }
 
 /// False when the target did not handle its waiting input in time.

@@ -218,7 +218,7 @@ with the write rules in `paste_target.rs`:
    fails, a visible pill is shown again where it was and the move is retried
    after 1 s. A pill hidden on purpose stays hidden.
 2. When a recording starts, `capture_paste_target` locks that window and its
-   focused control for the whole recording. Focus tracking never changes it.
+   focused control for live typing. Focus tracking never changes it.
 3. Before every write the target is checked again:
    - the locked window still exists and has focus; it gets focus back only
      when the user merely clicked OpenWhisper, never from another app;
@@ -234,9 +234,12 @@ with the write rules in `paste_target.rs`:
    live typing stops for the rest of the recording.
 5. The final text (`insert_final_text`) replaces the live draft with Backspace
    only when every check passed and live typing never stopped. Otherwise it
-   is pasted after the draft and nothing is deleted. If the window is gone,
-   the user moved to another app, or the field is a password field, the
-   transcript is put on the clipboard instead and the user is told why.
+   is pasted after the draft and nothing is deleted. If the user moved to
+   another window (on macOS, another app), the text is pasted there instead
+   (`final_target`) and stays on the clipboard, in case no text field has
+   focus; a live draft stays where it was typed. If the window cannot be
+   written to or the field is a password field, the transcript is only put on
+   the clipboard and the user is told why.
 6. The final paste saves the clipboard, sets the text marked to stay out of
    clipboard history, cloud sync and clipboard monitors, only then deletes
    the draft, presses Ctrl+V, waits for the target to handle it, then
