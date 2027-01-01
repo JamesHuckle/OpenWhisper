@@ -4,6 +4,7 @@
 - Merge finished, tested work into `main` promptly: an unmerged build James is testing is lost the moment another agent installs from `main`.
 - Before merging a change to the desktop's Rust, run `scripts/check-desktop-rust.sh all` (the `core`, `linux`, `windows` and `macos` checks in turn; on Linux with no cargo it installs Rust once into `~/.cache/openwhisper-rust`, shared by every worktree; from Linux, `macos` skips the CoreAudio microphone in `native_microphone.rs`; check that on a Mac): CI compiles Windows and macOS only in release builds, after the code is on `main`.
 - On Linux, run the Android unit tests with `scripts/test-android-linux.sh [--robolectric] [--clean] [test filters]`: it keeps JDK 21, the Android SDK and Gradle's downloads in `~/.cache/openwhisper-android-linux` between runs (`--clean` deletes them when done) and removes the build folders after each run. `--robolectric` also runs `MainActivityViewsTest` without an emulator, except its API-key cases.
+- After changing Android dictation, run `scripts/test-android-linux.sh --emulator [class or class#method ...]` on a Linux machine with `/dev/kvm` (the Boss Games PCs have it; the cloud desktops do not): it runs the end-to-end dictation tests in `OpenWhisperAccessibilityE2ETest` on its own emulator and saves a screen recording. Never write another emulator script.
 - Never quit James's installed OpenWhisper to run a dev build (`tauri dev`) while he is using it without telling him; restart the installed app when done.
 
 ## Several agents work here at once

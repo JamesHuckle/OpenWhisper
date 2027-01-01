@@ -336,12 +336,15 @@ class OpenWhisperAccessibilityE2ETest {
                 editor.requestFocus()
                 if (editor is EditText) editor.setSelection(editor.text.length)
                 focused = activity.currentFocus?.id == id
-                activity.getSystemService(InputMethodManager::class.java)
-                    .showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
             }
             focused
         })
         assertTrue("The software keyboard did not become visible", eventually(5_000) {
+            // Asked again each time: Android drops a request made while the last screen's keyboard is still closing.
+            instrumentation.runOnMainSync {
+                activity.getSystemService(InputMethodManager::class.java)
+                    .showSoftInput(activity.findViewById(id), InputMethodManager.SHOW_IMPLICIT)
+            }
             shell("dumpsys window").contains("mImeShowing=true")
         })
     }

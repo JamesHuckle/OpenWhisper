@@ -238,6 +238,22 @@ when there is one), the Android SDK and Gradle's downloads in
 `scripts/android-robolectric.init.gradle`, except its API-key cases, which need
 an Android Keystore Robolectric lacks.
 
+On a Linux machine with `/dev/kvm`, one command builds the app and runs the
+end-to-end dictation tests on a windowless emulator:
+
+```bash
+scripts/test-android-linux.sh --emulator
+scripts/test-android-linux.sh --emulator com.openwhisper.android.OpenWhisperAccessibilityE2ETest#insertsBesideTextTypedWhileRecording
+```
+
+It takes any instrumentation classes or `class#method`s. The first run also
+downloads the emulator and a 2 GB API 36 phone image into the same cache and
+creates the phone there; later runs boot it again, in about 25 seconds. It fails
+on a failed test, a crash, no tests or a phone that does not boot, and stops its
+own emulator, never another one. The result, phone log and screen recording stay
+for 30 days in the folder it prints, under
+`~/.cache/openwhisper-android-linux-results`, which `--clean` leaves.
+
 ## Install on a Galaxy S26 Ultra
 
 The public beta is a signed, non-debuggable APK:
